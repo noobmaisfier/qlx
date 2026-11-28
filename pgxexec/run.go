@@ -225,7 +225,7 @@ func allR[R any](ctx context.Context, db Querier, r resolver, binds []qlx.Bindin
 	defer rows.Close()
 	sc, err := newRowScanner[R](rows)
 	if err != nil {
-		return nil, err
+		return nil, realErr(rows, err)
 	}
 	var out []R
 	for rows.Next() {
@@ -249,7 +249,7 @@ func first[R any](ctx context.Context, db Querier, rs resolver, binds []qlx.Bind
 	defer rows.Close()
 	sc, err := newRowScanner[R](rows)
 	if err != nil {
-		return r, 0, err
+		return r, 0, realErr(rows, err)
 	}
 	for n < 2 && rows.Next() {
 		if n == 0 {
@@ -324,7 +324,7 @@ func eachR[R any](ctx context.Context, db Querier, rs resolver, binds []qlx.Bind
 		defer rows.Close()
 		sc, err := newRowScanner[R](rows)
 		if err != nil {
-			yield(zero, err)
+			yield(zero, realErr(rows, err))
 			return
 		}
 		for rows.Next() {
@@ -359,4 +359,16 @@ func OneScan[T any, PT Scannable[T]](ctx context.Context, db Querier, st qlx.Stm
 // EachScan is Each for a type with ScanTargets.
 func EachScan[T any, PT Scannable[T]](ctx context.Context, db Querier, st qlx.Stmt, binds ...qlx.Binding) iter.Seq2[T, error] {
 	return Each[T](ctx, db, st, binds...)
+}
+
+// realErr returns the server error when column mapping failed only because
+// PostgreSQL aborted before sending field descriptions (for example, a unique
+// violation inside an INSERT/CTE). pgx only exposes that error once the rows
+// are closed.
+func realErr(rows pgx.Rows, mapErr error) error {
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return mapErr
 }
