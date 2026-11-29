@@ -3,6 +3,21 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.5.0 - 2026-11-29
+
+### Added
+
+- **PostgreSQL 19 GA catalog sync (`pgcat`)**: synchronized `pgcat.json`, generated `pgcat/sys` wrappers (`BinaryUpgradeSetNextAttributeVersions`), and docs with PostgreSQL 19 GA, plus CI verification of `pgcat-19` ledger diffs and PG 19 extension wrappers (`pg_trgm`, `hstore`, `citext`, `ltree`, `pgvector`, `postgis`).
+- **`pgxexec` transactions & runtime types**: added `(*Tx).RunPipeline`, traced `SendBatch` delegation on `tracedStarter`/`tracedTx` and `observedStarter`/`observedTx`, composite type loading (`typtype = 'c'`) and PG 19 `oid8`/`regdatabase` mappings, plus `TestPostGISExtension` in CI.
+
+### Fixed
+
+- **Core SQL builder, renderer & casts**: fixed `ShapeCache` hash identifier escaping, typed-nil pointer normalization, cast type lookup (`pgTypeName` / `pgNameOfType`) for `::date`, `::timestamptz`, `::time`, `::timetz`, and `qt.JSONB[T]`, `wrapIfCompound` for `arrayHasNode` and `rowCmpNode`, `InsertQuery.Chunks` parameter budgeting, `InlineArgs` / `SQLJSON` temporal/pointer handling, and nil/`ErrShape` guards.
+- **`pgxexec` & `VerifyRow`**: preserved DSN `default_query_exec_mode` when `ConnectOptions.Mode` is zero (`CacheStatements`), skipped array-guard wrapping on named slice types (`qt.Vector` / `qt.HalfVector`) and `sql.Scanner` targets, loaded DB types into `VerifyRow`, aligned single-column struct/codec and `qt.Null[T]` nullability checks, made `WithSavepoint` panic-safe (`context.WithoutCancel`), ensured `UNLISTEN *` cleanup in `Listen`, closed `ListenChan` on 0 channels without backoff overflow, and rejected pipeline additions after `Run`.
+- **`qt`, `pgtext`, `qpage`, `qjson`, `textval` & `qext`**: guarded typed-nil pointers in `pgtext` and `qpage.newSorts`, rejected empty/whitespace intervals in `ParseInterval`, handled `*Char` and JSON null resetting in `qt.Null[T]`, rejected nil slices in `isNullKeyValue`, restricted `+json` content-type matching to `application/`, unwrapped `qt.Opt[T]` in `textval.Supported`, qualified `qext/pgvector` types, and removed double casts in `qext/ltree.Matches`.
+- **`analyzer/qlxvet`, `catalog`, `codegen` & `sql2go`**: fixed operator precedence in `mapping.go` and extended V018 nullability checks, checked `!selReassigned` and `JSONObjectAgg`/`JSONArrayAgg`/`.As(...)` in `qlxvet`, covered `Merge` in V026, checked leading `ORDER BY` terms in V029, distinguished `json:"-"` vs `json:"-,"` in `optfield.go`, fixed 0-column fingerprints and extension function exclusions in `catalog`, avoided name collisions in `codegen`, and hardened `sql2go` variable tracking, literals, `NowTZ()`, ranges, locks, and `VALUES` scopes.
+- **Docs**: updated `llms-full.txt` (`VerifyRow` signature, `ConnectOptions.Mode`, `Tx.RunPipeline`, session/maintenance commands).
+
 ## v1.4.0 - 2026-11-29
 
 ### Breaking
