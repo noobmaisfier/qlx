@@ -96,6 +96,11 @@ jobs:
           for i in $(seq 1 30); do docker exec pg19 pg_isready -U postgres && break; sleep 1; done
           DATABASE_URL=postgres://postgres:q@localhost:5432/postgres go run ./cmd/pgcat extract -o /tmp/pgcat-19.json
           go run ./cmd/pgcat diff pgcat.json /tmp/pgcat-19.json
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: pgcat-19-candidate
+          path: /tmp/pgcat-19.json
 
   extensions:
     name: extensions (${{ matrix.pack }}, ${{ matrix.pkg }}, ${{ matrix.image }})
