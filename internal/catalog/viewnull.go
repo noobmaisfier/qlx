@@ -33,7 +33,7 @@ import (
 
 const viewNullSQL = `
 SELECT json_build_object(
- 'views', COALESCE((SELECT json_agg(json_build_object('oid', c.oid::int, 'schema', n.nspname, 'name', c.relname, 'tree', r.ev_action::text,
+ 'views', COALESCE((SELECT json_agg(json_build_object('oid', c.oid::bigint, 'schema', n.nspname, 'name', c.relname, 'tree', r.ev_action::text,
       'updatable', CASE WHEN c.relkind = 'v' THEN pg_relation_is_updatable(c.oid, true) ELSE 0 END,
       'writable', CASE WHEN c.relkind = 'v' THEN (SELECT COALESCE(json_agg(a.attnum), '[]'::json) FROM pg_attribute a
                     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND pg_column_is_updatable(c.oid, a.attnum, true)) ELSE '[]'::json END))
@@ -41,14 +41,14 @@ SELECT json_build_object(
     JOIN pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_rewrite r ON r.ev_class = c.oid AND r.rulename = '_RETURN'
     WHERE c.relkind IN ('v', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'), '[]'::json),
- 'attrs', COALESCE((SELECT json_agg(json_build_array(a.attrelid::int, a.attnum, a.atthasdef, a.attidentity::text, a.attgenerated::text))
+ 'attrs', COALESCE((SELECT json_agg(json_build_array(a.attrelid::bigint, a.attnum, a.atthasdef, a.attidentity::text, a.attgenerated::text))
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     LEFT JOIN pg_constraint nn ON nn.conrelid = a.attrelid AND nn.contype = 'n' AND nn.conkey = ARRAY[a.attnum]
     WHERE a.attnotnull AND COALESCE(nn.convalidated, true) AND a.attnum > 0 AND NOT a.attisdropped
       AND c.relkind IN ('r', 'p', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'), '[]'::json),
- 'domains', COALESCE((SELECT json_agg(t.oid::int) FROM pg_type t WHERE t.typtype = 'd' AND t.typnotnull), '[]'::json)
+ 'domains', COALESCE((SELECT json_agg(t.oid::bigint) FROM pg_type t WHERE t.typtype = 'd' AND t.typnotnull), '[]'::json)
 )::text;
 `
 
@@ -150,9 +150,11 @@ func applyViewNullability(c pgtool.Conn, s *Schema) {
 			col := &t.Columns[j]
 			col.Updatable = writable[col.Num]
 			vc, ok := cols[col.Num]
-			if !ok || vc.Name != col.Name {
+			if !ok {
 				continue
 			}
+			// Match by attnum == resno rather than vc.Name: ALTER VIEW ... RENAME
+			// COLUMN changes pg_attribute.attname without rewriting :resname.
 			col.NotNull = true
 			// An INSERT through a simple view takes the view's own default, else
 			// the base column's: copy what the base says, so a required column
@@ -245,7 +247,16 @@ func (in *inferer) analyzeTree(tree string) map[int]viewCol {
 	targets, _ := q.f["targetList"].([]any)
 	for _, te := range targets {
 		t, ok := te.(*treeNode)
-		if !ok || t.name != "TARGETENTRY" || atom(t.f["resjunk"]) != "false" {
+		if !ok || t.name != "TARGETENTRY" {
+			return nil
+		}
+		switch atom(t.f["resjunk"]) {
+		case "true":
+			// Hidden sort/distinct expressions are not output columns and do not
+			// affect output nullability.
+			continue
+		case "false":
+		default:
 			return nil
 		}
 		resno, err := strconv.Atoi(atom(t.f["resno"]))

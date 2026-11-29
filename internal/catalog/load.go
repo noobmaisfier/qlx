@@ -26,13 +26,14 @@ var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*$`)
 // citext or an enum.
 const FingerprintSQL = `SELECT n.nspname || '.' || c.relname AS tbl,
        md5(string_agg(a.attname || ':' || tn.nspname || '.' || t.typname || '(' || a.atttypmod || ')' || ':' ||
-           a.attnotnull::text || ':' || a.atthasdef::text || ':' || a.attidentity::text || ':' ||
+           (a.attnotnull AND COALESCE(nn.convalidated, true))::text || ':' || a.atthasdef::text || ':' || a.attidentity::text || ':' ||
            a.attgenerated::text, ',' ORDER BY a.attnum)) AS fp
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 JOIN pg_type t ON t.oid = a.atttypid
 JOIN pg_namespace tn ON tn.oid = t.typnamespace
+LEFT JOIN pg_constraint nn ON nn.conrelid = a.attrelid AND nn.contype = 'n' AND nn.conkey = ARRAY[a.attnum]
 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname = ANY($1::text[]) AND NOT c.relispartition
 GROUP BY 1 ORDER BY 1`
 
@@ -94,7 +95,7 @@ SELECT json_build_object(
  'tables', COALESCE((SELECT json_agg(json_build_object(
      'schema', rel.schema, 'name', rel.name, 'kind', rel.kind,
      'columns', COALESCE((SELECT json_agg(json_build_object(
-          'num', a.attnum, 'name', a.attname, 'type_oid', a.atttypid::int,
+          'num', a.attnum, 'name', a.attname, 'type_oid', a.atttypid::bigint,
           'type_name', format_type(a.atttypid, a.atttypmod),
           'not_null', (a.attnotnull AND COALESCE(nn.convalidated, true)),
           'has_default', a.atthasdef, 'identity', a.attidentity::text, 'generated', a.attgenerated::text
@@ -121,9 +122,9 @@ SELECT json_build_object(
         FROM pg_constraint co WHERE co.conrelid = rel.oid AND co.contype IN ('p', 'u', 'f', 'x')), '[]'::json)
    ) ORDER BY rel.schema, rel.name) FROM rel), '[]'::json),
  'types', COALESCE((SELECT json_agg(json_build_object(
-     'oid', t.oid::int, 'schema', n.nspname, 'name', t.typname, 'kind', t.typtype::text,
-     'category', t.typcategory::text, 'elem', t.typelem::int, 'base', t.typbasetype::int,
-     'range_subtype', COALESCE(r.rngsubtype, 0)::int, 'multi_of', COALESCE(mr.rngtypid, 0)::int,
+     'oid', t.oid::bigint, 'schema', n.nspname, 'name', t.typname, 'kind', t.typtype::text,
+     'category', t.typcategory::text, 'elem', t.typelem::bigint, 'base', t.typbasetype::bigint,
+     'range_subtype', COALESCE(r.rngsubtype, 0)::bigint, 'multi_of', COALESCE(mr.rngtypid, 0)::bigint,
      'extension', COALESCE((SELECT e.extname FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
                             WHERE d.objid = t.oid AND d.deptype = 'e' LIMIT 1), '')
    ) ORDER BY t.oid)
@@ -131,18 +132,18 @@ SELECT json_build_object(
    LEFT JOIN pg_range r ON r.rngtypid = t.oid
    LEFT JOIN pg_range mr ON mr.rngmultitypid = t.oid
    WHERE t.oid IN (SELECT oid FROM ref)), '[]'::json),
- 'enums', COALESCE((SELECT json_agg(json_build_object('type_oid', x.typ::int, 'labels', x.labels) ORDER BY x.typ)
+ 'enums', COALESCE((SELECT json_agg(json_build_object('type_oid', x.typ::bigint, 'labels', x.labels) ORDER BY x.typ)
    FROM (SELECT e.enumtypid AS typ, json_agg(e.enumlabel ORDER BY e.enumsortorder) AS labels
          FROM pg_enum e WHERE e.enumtypid IN (SELECT oid FROM ref) GROUP BY e.enumtypid) x), '[]'::json),
  'funcs', COALESCE((SELECT json_agg(json_build_object(
      'schema', fn.schema, 'name', fn.name, 'kind', fn.kind,
-     'arg_types', CASE WHEN fn.proargtypes::text = '' THEN '[]'::json ELSE to_json(string_to_array(fn.proargtypes::text, ' ')::int[]) END,
+     'arg_types', CASE WHEN fn.proargtypes::text = '' THEN '[]'::json ELSE to_json(string_to_array(fn.proargtypes::text, ' ')::bigint[]) END,
      'arg_names', COALESCE(to_json(fn.proargnames), '[]'::json),
      'arg_modes', COALESCE(to_json(fn.proargmodes), '[]'::json),
-     'return_type', fn.prorettype::int, 'returns_set', fn.proretset, 'strict', fn.proisstrict,
+     'return_type', fn.prorettype::bigint, 'returns_set', fn.proretset, 'strict', fn.proisstrict,
      'volatility', fn.provolatile::text, 'has_variadic', fn.provariadic <> 0, 'has_defaults', fn.pronargdefaults > 0,
-     'all_arg_types', CASE WHEN fn.proallargtypes IS NULL THEN NULL ELSE to_json(fn.proallargtypes::int[]) END,
-     'defaults', fn.pronargdefaults, 'variadic_type', fn.provariadic::int
+     'all_arg_types', CASE WHEN fn.proallargtypes IS NULL THEN NULL ELSE to_json(fn.proallargtypes::bigint[]) END,
+     'defaults', fn.pronargdefaults, 'variadic_type', fn.provariadic::bigint
    ) ORDER BY fn.schema, fn.name, fn.oid) FROM fn), '[]'::json)
 )::text;
 `
@@ -235,8 +236,9 @@ func Load(c pgtool.Conn, schemas []string) (*Schema, error) {
 	}
 	fps := map[string]string{}
 	for _, line := range strings.Split(string(fp), "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), "|"); ok {
-			fps[k] = v
+		line = strings.TrimSpace(line)
+		if i := strings.LastIndexByte(line, '|'); i >= 0 {
+			fps[line[:i]] = line[i+1:]
 		}
 	}
 	for i := range s.Tables {

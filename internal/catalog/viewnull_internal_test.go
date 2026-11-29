@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -112,4 +113,48 @@ func nn(rel int64, nums ...int) []attrFact {
 		out = append(out, attrFact{Rel: rel, Num: n})
 	}
 	return out
+}
+
+func TestInferSkipsResjunkTargets(t *testing.T) {
+	tree := "({QUERY :commandType 1 :rtable ({RANGETBLENTRY :rtekind 0 :relid 10}) " +
+		":targetList (" +
+		"{TARGETENTRY :expr {VAR :varno 1 :varattno 1 :varnullingrels (b) :varlevelsup 0} :resno 1 :resname id :resjunk false} " +
+		"{TARGETENTRY :expr {VAR :varno 1 :varattno 2 :varnullingrels (b) :varlevelsup 0} :resno 2 :resname <> :resjunk true}" +
+		")})"
+	got := inferViewNotNull(viewFacts{
+		Views: []viewDef{{OID: 1, Name: "v", Tree: tree}},
+		Attrs: nn(10, 1),
+	})[1]
+	if len(got) != 1 || got[1].Name != "id" {
+		t.Fatalf("expected column 1 (id) to remain proven despite resjunk target, got %v", got)
+	}
+
+	bad := strings.Replace(tree, ":resjunk true", ":resjunk maybe", 1)
+	if res := inferViewNotNull(viewFacts{Views: []viewDef{{OID: 1, Name: "v", Tree: bad}}, Attrs: nn(10, 1)}); len(res) != 0 {
+		t.Fatalf("expected invalid resjunk value to bail out, got %v", res)
+	}
+}
+
+func TestViewFactsLargeOIDs(t *testing.T) {
+	const bigRel = int64(4294967290)
+	const bigView = uint32(2147483648)
+	raw := `{"views":[{"oid":2147483648,"schema":"s","name":"v","tree":""}],"attrs":[[4294967290,1,false,"",""]],"domains":[4294967295]}`
+	var decoded viewFacts
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatalf("viewFacts failed on >=2^31 OIDs: %v", err)
+	}
+	if decoded.Views[0].OID != bigView || decoded.Attrs[0].Rel != bigRel || decoded.Domains[0] != 4294967295 {
+		t.Fatalf("unexpected decoded high OIDs: %+v", decoded)
+	}
+
+	tree := "({QUERY :commandType 1 :rtable ({RANGETBLENTRY :rtekind 0 :relid 4294967290}) " +
+		":targetList ({TARGETENTRY :expr {VAR :varno 1 :varattno 1 :varnullingrels (b) :varlevelsup 0} :resno 1 :resname id :resjunk false})})"
+	got := inferViewNotNull(viewFacts{
+		Views:   []viewDef{{OID: bigView, Name: "v", Tree: tree}},
+		Attrs:   nn(bigRel, 1),
+		Domains: []uint32{bigView},
+	})[bigView]
+	if len(got) != 1 || got[1].Name != "id" || got[1].Src != [2]int64{bigRel, 1} {
+		t.Fatalf("expected high OID view column to be proven with src, got %v", got)
+	}
 }

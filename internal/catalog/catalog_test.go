@@ -279,3 +279,94 @@ CREATE FUNCTION fs.series(n int) RETURNS SETOF int LANGUAGE sql AS 'SELECT gener
 		t.Errorf("series: %+v", p)
 	}
 }
+
+func TestCatalogFixesFromTheServer(t *testing.T) {
+	srv := server(t)
+	sql := `
+CREATE SCHEMA fixes;
+CREATE TABLE fixes.accounts (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email text NOT NULL,
+  note text
+);
+CREATE VIEW fixes.v_ordered AS SELECT id FROM fixes.accounts ORDER BY email;
+CREATE VIEW fixes.v_distinct AS SELECT DISTINCT ON (email) id FROM fixes.accounts ORDER BY email, id;
+CREATE VIEW fixes.v_renamed AS SELECT id, email FROM fixes.accounts;
+ALTER VIEW fixes.v_renamed RENAME COLUMN id TO user_id;
+CREATE TABLE fixes."pipe|tbl" (id int NOT NULL PRIMARY KEY);
+`
+	f := t.TempDir() + "/fixes.sql"
+	if err := os.WriteFile(f, []byte(sql), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Conn().ExecFile(f); err != nil {
+		t.Fatal(err)
+	}
+	s, err := catalog.Load(srv.Conn(), []string{"fixes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]catalog.Table{}
+	for _, tb := range s.Tables {
+		byName[tb.Name] = tb
+	}
+	for _, vn := range []string{"v_ordered", "v_distinct"} {
+		cols := byName[vn].Columns
+		if len(cols) != 1 || !cols[0].NotNull {
+			t.Errorf("%s: expected id to be NOT NULL despite resjunk ORDER BY/DISTINCT ON, got %+v", vn, cols)
+		}
+	}
+	ren := byName["v_renamed"].Columns
+	if len(ren) != 2 || ren[0].Name != "user_id" || !ren[0].NotNull || ren[0].Identity != "a" || !ren[1].NotNull {
+		t.Errorf("v_renamed: expected renamed column user_id to keep NotNull and Identity, got %+v", ren)
+	}
+	if fp := byName["pipe|tbl"].Fingerprint; fp == "" {
+		t.Errorf("pipe|tbl: expected non-empty Fingerprint")
+	}
+
+	if s.Major() >= 18 {
+		nvSQL := `
+CREATE TABLE fixes.nv_t (id int PRIMARY KEY, x int);
+ALTER TABLE fixes.nv_t ADD CONSTRAINT nn_x NOT NULL x NOT VALID;
+`
+		f2 := t.TempDir() + "/nv.sql"
+		if err := os.WriteFile(f2, []byte(nvSQL), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := srv.Conn().ExecFile(f2); err != nil {
+			t.Fatal(err)
+		}
+		s1, err := catalog.Load(srv.Conn(), []string{"fixes"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before catalog.Table
+		for _, tb := range s1.Tables {
+			if tb.Name == "nv_t" {
+				before = tb
+			}
+		}
+		if before.Columns[1].NotNull {
+			t.Fatalf("nv_t.x before VALIDATE: want NotNull=false, got true")
+		}
+		if err := srv.Conn().Exec("ALTER TABLE fixes.nv_t VALIDATE CONSTRAINT nn_x"); err != nil {
+			t.Fatal(err)
+		}
+		s2, err := catalog.Load(srv.Conn(), []string{"fixes"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var after catalog.Table
+		for _, tb := range s2.Tables {
+			if tb.Name == "nv_t" {
+				after = tb
+			}
+		}
+		if !after.Columns[1].NotNull {
+			t.Fatalf("nv_t.x after VALIDATE: want NotNull=true, got false")
+		}
+		if before.Fingerprint == after.Fingerprint {
+			t.Errorf("nv_t.Fingerprint did not change after VALIDATE CONSTRAINT (%s)", before.Fingerprint)
+		}
+	}
+}
