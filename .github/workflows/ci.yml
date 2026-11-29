@@ -87,18 +87,33 @@ jobs:
         run: go test -run TestCommandLedger .
       - name: generated code is current
         run: go test ./cmd/pgcat -run TestGeneratedPackagesAreUpToDate
+      - name: install psql
+        run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+      - name: catalog ledger matches PG 19
+        run: |
+          docker run -d --name pg19 -e POSTGRES_PASSWORD=q -p 5432:5432 postgres:19
+          trap 'docker rm -f pg19 >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do docker exec pg19 pg_isready -U postgres && break; sleep 1; done
+          DATABASE_URL=postgres://postgres:q@localhost:5432/postgres go run ./cmd/pgcat extract -o /tmp/pgcat-19.json
+          go run ./cmd/pgcat diff pgcat.json /tmp/pgcat-19.json
 
   extensions:
+    name: extensions (${{ matrix.pack }}, ${{ matrix.pkg }}, ${{ matrix.image }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { pack: pgvector, pkg: vector, image: "pgvector/pgvector:pg18" }
-          - { pack: pg_trgm, pkg: pgtrgm, image: "postgres:18" }
-          - { pack: hstore, pkg: hstore, image: "postgres:18" }
-          - { pack: ltree, pkg: ltree, image: "postgres:18" }
-          - { pack: citext, pkg: citext, image: "postgres:18" }
+          - { pack: pgvector, pkg: vector, pg: "18", image: "pgvector/pgvector:pg18" }
+          - { pack: pg_trgm, pkg: pgtrgm, pg: "18", image: "postgres:18" }
+          - { pack: hstore, pkg: hstore, pg: "18", image: "postgres:18" }
+          - { pack: ltree, pkg: ltree, pg: "18", image: "postgres:18" }
+          - { pack: citext, pkg: citext, pg: "18", image: "postgres:18" }
+          - { pack: pgvector, pkg: vector, pg: "19", image: "pgvector/pgvector:pg19" }
+          - { pack: pg_trgm, pkg: pgtrgm, pg: "19", image: "postgres:19" }
+          - { pack: hstore, pkg: hstore, pg: "19", image: "postgres:19" }
+          - { pack: ltree, pkg: ltree, pg: "19", image: "postgres:19" }
+          - { pack: citext, pkg: citext, pg: "19", image: "postgres:19" }
           # postgis has its own 16-19 workflow (.github/workflows/postgis.yml):
           # its ledger comes from PostGIS 3.7.0 installed from PGDG, and no
           # postgis/<major>-3.7 image exists for the 16-18 images.
@@ -108,7 +123,7 @@ jobs:
         with: { go-version: "1.27.x" }
       - name: install psql
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
-      - name: start ${{ matrix.pack }} on PG 18
+      - name: start ${{ matrix.pack }} on PG ${{ matrix.pg }}
         run: |
           docker run -d --name pg -e POSTGRES_PASSWORD=q -p 5432:5432 ${{ matrix.image }}
           for i in $(seq 1 30); do docker exec pg pg_isready -U postgres && break; sleep 1; done
@@ -117,7 +132,7 @@ jobs:
           DATABASE_URL=postgres://postgres:q@localhost:5432/postgres go run ./cmd/pgcat extract -ext ${{ matrix.pack }} -o /tmp/${{ matrix.pack }}.json
           if [ -f ledgers/${{ matrix.pack }}.json ]; then
             # Every committed extension ledger is merged over 16-19, so any
-            # drift on 18 fails the job through pgcat diff's exit status.
+            # drift on 18 or 19 fails the job through pgcat diff's exit status.
             go run ./cmd/pgcat diff ledgers/${{ matrix.pack }}.json /tmp/${{ matrix.pack }}.json
           fi
       - name: prepare every generated wrapper
@@ -128,7 +143,7 @@ jobs:
           QLX_PG_HOST: localhost
           QLX_PG_DB: postgres
           QLX_PG_USER: postgres
-          QLX_PG_VERSION: "18"
+          QLX_PG_VERSION: "${{ matrix.pg }}"
         run: go test -count=1 ./pgcat/ext/${{ matrix.pkg }}
       - name: pgvector round trip through pgx
         if: matrix.pack == 'pgvector'

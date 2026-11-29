@@ -256,6 +256,15 @@ job_ledgers() {
 	run_step ledgers "command ledger" go test -run TestCommandLedger . || rc=1
 	run_step ledgers "generated code is current" \
 		go test ./cmd/pgcat -run TestGeneratedPackagesAreUpToDate || rc=1
+	start_pg "qlx-ci-ledger-pg19" "postgres:19"
+	port=$CI_PG_PORT
+	export DATABASE_URL="postgres://postgres:$PGPASS@127.0.0.1:$port/postgres?sslmode=disable"
+	run_step ledgers "catalog ledger matches PG 19" bash -c '
+		set -e
+		go run ./cmd/pgcat extract -o "'"$TMP/pgcat-19.json"'"
+		go run ./cmd/pgcat diff pgcat.json "'"$TMP/pgcat-19.json"'"' || rc=1
+	unset DATABASE_URL
+	docker rm -f "qlx-ci-ledger-pg19" >/dev/null 2>&1
 	return $rc
 }
 
@@ -263,38 +272,43 @@ job_extensions() {
 	need docker extensions
 	local rc=0 bad=0
 	local -a rows=(
-		"pgvector|pgvector/pgvector:pg18|vector"
-		"pg_trgm|postgres:18|pgtrgm"
-		"hstore|postgres:18|hstore"
-		"ltree|postgres:18|ltree"
-		"citext|postgres:18|citext"
+		"18|pgvector|pgvector/pgvector:pg18|vector"
+		"18|pg_trgm|postgres:18|pgtrgm"
+		"18|hstore|postgres:18|hstore"
+		"18|ltree|postgres:18|ltree"
+		"18|citext|postgres:18|citext"
+		"19|pgvector|pgvector/pgvector:pg19|vector"
+		"19|pg_trgm|postgres:19|pgtrgm"
+		"19|hstore|postgres:19|hstore"
+		"19|ltree|postgres:19|ltree"
+		"19|citext|postgres:19|citext"
 	)
 	# postgis is in job_postgis: its ledger comes from PGDG, not from an image.
 	for row in "${rows[@]}"; do
-		IFS='|' read -r pack image pkg <<<"$row"
-		log "extensions: $pack on PG 18"
-		start_pg "qlx-ci-ext-$pack" "$image"
+		IFS='|' read -r pg pack image pkg <<<"$row"
+		log "extensions: $pack on PG $pg"
+		start_pg "qlx-ci-ext-$pg-$pack" "$image"
 		port=$CI_PG_PORT
-		export_pg "$port" 18
+		export_pg "$port" "$pg"
 		export QLX_PG_DB=postgres
 		export DATABASE_URL="postgres://postgres:$PGPASS@127.0.0.1:$port/postgres?sslmode=disable"
 
-		run_step "$pack" "extract + diff ledger" bash -c '
+		run_step "$pack-pg$pg" "extract + diff ledger" bash -c '
 			set -e
-			go run ./cmd/pgcat extract -ext "'"$pack"'" -o "'"$TMP/$pack.json"'"
+			go run ./cmd/pgcat extract -ext "'"$pack"'" -o "'"$TMP/$pack-$pg.json"'"
 			if [ -f ledgers/'"$pack"'.json ]; then
-				go run ./cmd/pgcat diff ledgers/'"$pack"'.json "'"$TMP/$pack.json"'"
+				go run ./cmd/pgcat diff ledgers/'"$pack"'.json "'"$TMP/$pack-$pg.json"'"
 			fi' || rc=1
-		run_step "$pack" "prepare every generated wrapper" \
+		run_step "$pack-pg$pg" "prepare every generated wrapper" \
 			go test -count=1 "./pgcat/ext/$pkg" || rc=1
 		if [ "$pack" = pgvector ]; then
 			# ci.yml runs this one against the "postgres" database, not qlx_test.
-			run_step "$pack" "pgvector round trip" \
+			run_step "$pack-pg$pg" "pgvector round trip" \
 				env QLX_TEST_DSN="postgres://postgres:$PGPASS@127.0.0.1:$port/postgres?sslmode=disable" \
 				bash -c 'cd pgxexec && go test -count=1 -run TestPGVectorExtension .' || rc=1
 		fi
 		unset DATABASE_URL QLX_PG_HOST QLX_PG_USER QLX_PG_DB QLX_PG_VERSION QLX_TEST_DSN PGPORT
-		docker rm -f "qlx-ci-ext-$pack" >/dev/null 2>&1
+		docker rm -f "qlx-ci-ext-$pg-$pack" >/dev/null 2>&1
 	done
 	[ $rc = 0 ] || bad=1
 	return $bad

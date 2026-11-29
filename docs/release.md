@@ -153,7 +153,9 @@ for m in pgxexec otelqlx analyzer qjson/validator; do
   git tag -a "$m/vX.Y.Z" -m "$m vX.Y.Z"
 done
 
-git push origin pgxexec/vX.Y.Z otelqlx/vX.Y.Z analyzer/vX.Y.Z qjson/validator/vX.Y.Z
+# Push in batches of <=3 tags so GitHub Actions triggers modules.yml
+git push origin pgxexec/vX.Y.Z otelqlx/vX.Y.Z
+git push origin analyzer/vX.Y.Z qjson/validator/vX.Y.Z
 ```
 
 ### 2.4 Point `bench` at the release
@@ -246,7 +248,7 @@ A candidate uses the same phases with a suffix, for example `v1.0.0-rc1`:
 - [ ] `scripts/release-modules.sh vX.Y.Z` executed cleanly (including `qjson/validator` built with `GOWORK=off`).
 - [ ] Sub-module `go.mod` / `go.sum` committed and pushed to `main`.
 - [ ] `bench` pointed at `vX.Y.Z` (internal, not tagged), committed and pushed to `main`.
-- [ ] `scripts/check_release_ci.sh --wait HEAD` green, then sub-module tags pushed (`pgxexec/vX.Y.Z`, `otelqlx/vX.Y.Z`, `analyzer/vX.Y.Z`, `qjson/validator/vX.Y.Z`).
+- [ ] `scripts/check_release_ci.sh --wait HEAD` green, then sub-module tags pushed in `<=3`-tag batches (`pgxexec/vX.Y.Z otelqlx/vX.Y.Z`, then `analyzer/vX.Y.Z qjson/validator/vX.Y.Z`).
 - [ ] GitHub release published via `gh workflow run release.yml -f version=vX.Y.Z` (verifies CI & standalone builds before creating the release).
 - [ ] CI `modules.yml` green on the four sub-module tag pushes (the root tag does not trigger it).
 - [ ] Standalone test with `go install` succeeds through the Go proxy.
