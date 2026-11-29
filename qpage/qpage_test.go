@@ -1,6 +1,7 @@
 package qpage
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"math"
@@ -221,7 +222,7 @@ func TestCursorIsRefused(t *testing.T) {
 		"body altered":   {Cursor: flip(12)},
 		"mac altered":    {Cursor: flip(len(good) - 2)},
 		"other sort":     {Sort: "email", Cursor: good},
-		"default vs not": {Sort: "", Cursor: mustSeal(t, "email")},
+		"default vs not": {Sort: "", Cursor: mustSeal(t, s.byName["email"].sig, "email")},
 	} {
 		if _, err := s.Window(c); !errors.Is(err, ErrCursor) {
 			t.Errorf("%s: got %v, want ErrCursor", name, err)
@@ -231,20 +232,20 @@ func TestCursorIsRefused(t *testing.T) {
 		t.Errorf("the untouched cursor must pass: %v", err)
 	}
 	// a cursor with the wrong number of keys, correctly signed
-	bad, _ := sealCursor("created", nil)
+	bad, _ := sealCursor(s.byName["created"].sig, "created", nil)
 	if _, err := s.Window(Request{Cursor: bad}); !errors.Is(err, ErrCursor) {
 		t.Errorf("wrong key count: %v", err)
 	}
 	// a key that does not decode into the column's type
-	bad, _ = sealCursor("created", []json.RawMessage{json.RawMessage(`"not a time"`), json.RawMessage(`1`)})
+	bad, _ = sealCursor(s.byName["created"].sig, "created", []json.RawMessage{json.RawMessage(`"not a time"`), json.RawMessage(`1`)})
 	if _, err := s.Window(Request{Cursor: bad}); !errors.Is(err, ErrCursor) {
 		t.Errorf("undecodable key: %v", err)
 	}
 }
 
-func mustSeal(t *testing.T, name string) string {
+func mustSeal(t *testing.T, sig, name string) string {
 	t.Helper()
-	c, err := sealCursor(name, []json.RawMessage{json.RawMessage(`"2026-01-01T00:00:00Z"`), json.RawMessage(`1`)})
+	c, err := sealCursor(sig, name, []json.RawMessage{json.RawMessage(`"2026-01-01T00:00:00Z"`), json.RawMessage(`1`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,5 +497,106 @@ func TestOversizedCursorRejected(t *testing.T) {
 	_, err := s.Window(Request{Cursor: strings.Repeat("A", maxCursorLen+1)})
 	if !errors.Is(err, ErrCursor) {
 		t.Fatalf("expected ErrCursor for oversized cursor, got %v", err)
+	}
+}
+
+func TestQPageFixes(t *testing.T) {
+	setup(t)
+
+	// QP-1: qualified column matching rejects another table's or aliased column.
+	s := Sorts[row](Sort("x", Asc(Users.ID)), Tiebreak(Asc(Users.Email)))
+	w, err := s.Window(Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joinedWrongTable := q.Select(Orders.ID, Users.Email).From(Users).Join(Orders).On(Orders.UserID.EqX(Users.ID))
+	if _, err := w.Apply(joinedWrongTable); err == nil {
+		t.Error("Orders.ID must not satisfy Users.ID")
+	}
+	misleadingAlias := q.Select(Users.Email.As("id"), Users.Email).From(Users)
+	if _, err := w.Apply(misleadingAlias); err == nil {
+		t.Error("Users.Email.As(\"id\") must not satisfy Users.ID")
+	}
+	exprAlias := q.Select(Users.ID.Add(1).As("id"), Users.Email).From(Users)
+	if _, err := w.Apply(exprAlias); err == nil {
+		t.Error("expression aliased to id must not satisfy Users.ID")
+	}
+	goodAlias := q.Select(Users.ID.As("id"), Users.Email).From(Users)
+	if _, err := w.Apply(goodAlias); err != nil {
+		t.Errorf("Users.ID.As(\"id\") should satisfy Users.ID: %v", err)
+	}
+
+	// QP-2: ambiguous struct fields are rejected at declaration.
+	type dupTagRow struct {
+		A int64 `db:"id"`
+		B int64 `db:"id"`
+	}
+	if _, err := newSorts[dupTagRow]([]Option{Sort("id", Asc(Users.ID))}); err == nil {
+		t.Error("duplicate db:\"id\" tag must fail")
+	}
+	type shadowedRow struct {
+		ID int64
+		embedded
+	}
+	if _, err := newSorts[shadowedRow]([]Option{Sort("id", Asc(Users.ID))}); err == nil {
+		t.Error("shadowed embedded ID field must fail")
+	}
+
+	// QP-3: cursors cannot be replayed across distinct SortSets with the same sort name.
+	//qlx:ignore test without tiebreak
+	sUsers := Sorts[row](Sort("id", Asc(Users.ID)))
+	//qlx:ignore test without tiebreak
+	sOrders := Sorts[row](Sort("id", Asc(Orders.ID)))
+	wu, _ := sUsers.Window(Request{Size: 1})
+	pu, err := sUsers.Page(wu, []row{{ID: 1}, {ID: 2}})
+	if err != nil || pu.Next == "" {
+		t.Fatalf("expected cursor: %v", err)
+	}
+	if _, err := sOrders.Window(Request{Cursor: pu.Next}); !errors.Is(err, ErrCursor) {
+		t.Errorf("cursor from another SortSet accepted: %v", err)
+	}
+
+	// QP-4: pointer/sql.Null key types rejected; NOT NULL []byte allowed; null qt.Range rejected in Page.
+	type ptrRow struct {
+		ID *int64 `db:"id"`
+	}
+	if _, err := newSorts[ptrRow]([]Option{Sort("id", Asc(q.NewCol[*int64](Users.TableRef, "id")))}); err == nil {
+		t.Error("*int64 key must be rejected")
+	}
+	type sqlNullRow struct {
+		ID sql.NullInt64 `db:"id"`
+	}
+	if _, err := newSorts[sqlNullRow]([]Option{Sort("id", Asc(q.NewCol[sql.NullInt64](Users.TableRef, "id")))}); err == nil {
+		t.Error("sql.NullInt64 key must be rejected")
+	}
+	type bytesRow struct {
+		Payload []byte `db:"payload"`
+	}
+	if _, err := newSorts[bytesRow]([]Option{Sort("p", Asc(q.NewCol[[]byte](Users.TableRef, "payload")))}); err != nil {
+		t.Errorf("NOT NULL []byte key rejected: %v", err)
+	}
+	type rangeRow struct {
+		R qt.Range[int32] `db:"r"`
+	}
+	//qlx:ignore test without tiebreak
+	sRange := Sorts[rangeRow](Sort("r", Asc(q.NewCol[qt.Range[int32]](Users.TableRef, "r"))))
+	wr, _ := sRange.Window(Request{Size: 1})
+	if _, err := sRange.Page(wr, []rangeRow{{R: qt.Range[int32]{Null: true}}, {R: qt.Range[int32]{}}}); err == nil {
+		t.Error("Page must refuse encoding a NULL qt.Range key")
+	}
+
+	// QP-5: nil or zero SortSet returns error instead of panicking.
+	var nilSet *SortSet[row]
+	if _, err := nilSet.Window(Request{}); err == nil {
+		t.Error("nil SortSet must return error")
+	}
+	var zeroSet SortSet[row]
+	if _, err := zeroSet.Window(Request{}); err == nil {
+		t.Error("zero SortSet must return error")
+	}
+
+	// QP-6: duplicate column in Tiebreak is rejected.
+	if _, err := newSorts[row]([]Option{Sort("email", Asc(Users.Email)), Tiebreak(Desc(Users.ID), Asc(Users.ID))}); err == nil {
+		t.Error("duplicate column in Tiebreak must fail")
 	}
 }

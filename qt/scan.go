@@ -112,8 +112,10 @@ func (t *LocalTime) parse(s string) error {
 }
 
 func parseTimestamp(s string) (time.Time, error) {
-	for _, layout := range []string{"2006-01-02 15:04:05.999999", "2006-01-02T15:04:05.999999", "2006-01-02"} {
-		if t, err := time.Parse(layout, s); err == nil {
+	for _, layout := range []string{"2006-01-02 15:04:05.999999999", "2006-01-02T15:04:05.999999999", "2006-01-02"} {
+		if t, err := parseWithPGYear(s, func(in string) (time.Time, error) {
+			return time.Parse(layout, in)
+		}); err == nil {
 			return t, nil
 		}
 	}
@@ -128,7 +130,9 @@ func (t LocalTime) Value() (driver.Value, error) {
 	case -1:
 		return "-infinity", nil
 	}
-	return time.Time(t).Format("2006-01-02 15:04:05.999999"), nil
+	tm := time.Time(t)
+	d, bc := formatPGDate(tm)
+	return d + " " + tm.Format("15:04:05.999999") + bc, nil
 }
 
 // Value implements driver.Valuer using units PostgreSQL always accepts.
@@ -271,11 +275,42 @@ func isUnsignedDigits(s string) bool {
 	return true
 }
 
+func addISOInt(num string, scale int64) (int64, bool, error) {
+	if strings.ContainsAny(num, ".eE") {
+		return 0, false, nil
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if err != nil {
+		return 0, false, errIntervalRange
+	}
+	scaled, err := scaleInt64(n, scale)
+	return scaled, true, err
+}
+
+func addDaysFloat(days, micros *int64, f float64) error {
+	whole, frac := math.Modf(f)
+	d, err := intervalFloat(whole, 1, false)
+	if err != nil {
+		return err
+	}
+	*days, err = addInt64(*days, d)
+	if err != nil || frac == 0 {
+		return err
+	}
+	us, err := intervalFloat(frac, 86400e6, true)
+	if err != nil {
+		return err
+	}
+	*micros, err = addInt64(*micros, us)
+	return err
+}
+
 func parseISOInterval(s string) (Interval, error) {
 	var out Interval
 	var months, days int64
 	inTime := false
 	hadUnit := false
+	hadTimeUnit := false
 	num := ""
 	for _, r := range s[1:] {
 		switch {
@@ -288,11 +323,15 @@ func parseISOInterval(s string) (Interval, error) {
 			num += string(r)
 		default:
 			f, err := strconv.ParseFloat(num, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 				return Interval{}, fmt.Errorf("qt: bad ISO interval %q", s)
 			}
+			rawNum := num
 			num = ""
 			hadUnit = true
+			if inTime {
+				hadTimeUnit = true
+			}
 			var add int64
 			switch {
 			case r == 'Y' && !inTime:
@@ -301,32 +340,39 @@ func parseISOInterval(s string) (Interval, error) {
 					months, err = addInt64(months, add)
 				}
 			case r == 'M' && !inTime:
-				add, err = intervalFloat(f, 1, false)
+				whole, frac := math.Modf(f)
+				add, err = intervalFloat(whole, 1, false)
 				if err == nil {
 					months, err = addInt64(months, add)
 				}
+				if err == nil && frac != 0 {
+					err = addDaysFloat(&days, &out.Micros, frac*30)
+				}
 			case r == 'W' && !inTime:
-				add, err = intervalFloat(f, 7, false)
-				if err == nil {
-					days, err = addInt64(days, add)
-				}
+				err = addDaysFloat(&days, &out.Micros, f*7)
 			case r == 'D' && !inTime:
-				add, err = intervalFloat(f, 1, false)
-				if err == nil {
-					days, err = addInt64(days, add)
-				}
+				err = addDaysFloat(&days, &out.Micros, f)
 			case r == 'H' && inTime:
-				add, err = intervalFloat(f, 3600e6, false)
+				var exact bool
+				if add, exact, err = addISOInt(rawNum, 3600_000_000); !exact {
+					add, err = intervalFloat(f, 3600e6, true)
+				}
 				if err == nil {
 					out.Micros, err = addInt64(out.Micros, add)
 				}
 			case r == 'M' && inTime:
-				add, err = intervalFloat(f, 60e6, false)
+				var exact bool
+				if add, exact, err = addISOInt(rawNum, 60_000_000); !exact {
+					add, err = intervalFloat(f, 60e6, true)
+				}
 				if err == nil {
 					out.Micros, err = addInt64(out.Micros, add)
 				}
 			case r == 'S' && inTime:
-				add, err = intervalFloat(f, 1e6, true)
+				var exact bool
+				if add, exact, err = addISOInt(rawNum, 1_000_000); !exact {
+					add, err = intervalFloat(f, 1e6, true)
+				}
 				if err == nil {
 					out.Micros, err = addInt64(out.Micros, add)
 				}
@@ -338,7 +384,7 @@ func parseISOInterval(s string) (Interval, error) {
 			}
 		}
 	}
-	if !hadUnit || num != "" {
+	if !hadUnit || (inTime && !hadTimeUnit) || num != "" {
 		return Interval{}, fmt.Errorf("qt: bad ISO interval %q", s)
 	}
 	var err error

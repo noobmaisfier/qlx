@@ -1,6 +1,7 @@
 package qt_test
 
 import (
+	"bytes"
 	"net/netip"
 	"testing"
 
@@ -35,5 +36,40 @@ func TestNullScanTextSources(t *testing.T) {
 	var s qt.Null[string]
 	if err := s.Scan("x"); err != nil || s.V != "x" {
 		t.Fatal(err)
+	}
+}
+
+func TestNullValueExtendedTypes(t *testing.T) {
+	if v, err := qt.Some(netip.MustParseAddr("10.0.0.1")).Value(); err != nil || v != "10.0.0.1" {
+		t.Errorf("netip.Addr: %v %v", v, err)
+	}
+	if _, err := qt.Some(netip.Addr{}).Value(); err == nil {
+		t.Error("invalid netip.Addr must fail")
+	}
+	if v, err := qt.Some(netip.MustParsePrefix("10.0.0.0/8")).Value(); err != nil || v != "10.0.0.0/8" {
+		t.Errorf("netip.Prefix: %v %v", v, err)
+	}
+	var uuid [16]byte
+	uuid[0], uuid[15] = 0x12, 0xef
+	if v, err := qt.Some(uuid).Value(); err != nil || v != "12000000-0000-0000-0000-0000000000ef" {
+		t.Errorf("[16]byte: %v %v", v, err)
+	}
+	if v, err := qt.Some([]int32{1, 2}).Value(); err != nil || v != `{"1","2"}` {
+		t.Errorf("[]int32: %v %v", v, err)
+	}
+	if v, err := qt.Some([]qt.Null[int32]{qt.Some(int32(1)), qt.None[int32]()}).Value(); err != nil || v != `{"1",NULL}` {
+		t.Errorf("[]qt.Null[int32]: %v %v", v, err)
+	}
+	if v, err := qt.Some([]byte{1, 2}).Value(); err != nil || !bytes.Equal(v.([]byte), []byte{1, 2}) {
+		t.Errorf("[]byte: %v %v", v, err)
+	}
+	if v, err := qt.Some([]int32(nil)).Value(); err != nil || v != nil {
+		t.Errorf("nil slice: %v %v", v, err)
+	}
+	if _, err := qt.Some(map[string]int{"a": 1}).Value(); err == nil {
+		t.Error("map should fail Value()")
+	}
+	if v, err := qt.Some(qt.Numeric("12.34")).Value(); err != nil || v != "12.34" {
+		t.Errorf("qt.Numeric: %v %v", v, err)
 	}
 }

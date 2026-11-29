@@ -54,6 +54,22 @@ func (k KeyCol[T]) Column() string {
 	return ""
 }
 
+// ColumnSource returns the qualified source (schema, table-or-alias, column)
+// of the key, or empty strings when the key is an expression.
+func (k KeyCol[T]) ColumnSource() (schema, table, col string) {
+	return colRefSource(k.n)
+}
+
+func colRefSource(n node) (schema, table, col string) {
+	if c, ok := n.(colRef); ok {
+		if c.t.Alias != "" {
+			return "", c.t.Alias, c.name
+		}
+		return c.t.Schema, c.t.Name, c.name
+	}
+	return "", "", ""
+}
+
 // Key is a key column with the value of the last row seen.
 type Key struct {
 	n    node

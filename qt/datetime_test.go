@@ -2,6 +2,7 @@ package qt
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 )
@@ -105,5 +106,66 @@ func TestTimeTZ(t *testing.T) {
 		if _, err := ParseTimeTZ(in); err == nil {
 			t.Errorf("%q: overflowing offset accepted", in)
 		}
+	}
+}
+
+func TestExtendedYearsBCAndOverflow(t *testing.T) {
+	// Years > 9999 and BC round-trip across Date, LocalTime and Timestamptz.
+	d10k := DateOf(10000, time.January, 1)
+	if d10k.String() != "10000-01-01" {
+		t.Fatalf("DateOf(10000): %q", d10k.String())
+	}
+	if got, err := ParseDate(d10k.String()); err != nil || got != d10k {
+		t.Fatalf("ParseDate(10000): %v %v", got, err)
+	}
+	bc := DateOf(0, time.February, 29) // 0001-02-29 BC (astronomical year 0, leap)
+	if bc.String() != "0001-02-29 BC" {
+		t.Fatalf("BC date string = %q", bc.String())
+	}
+	if got, err := ParseDate("0001-02-29 BC"); err != nil || got != bc {
+		t.Fatalf("ParseDate(BC): %v %v", got, err)
+	}
+	if _, err := ParseDate("0002-02-29 BC"); err == nil {
+		t.Error("0002 BC is not a leap year")
+	}
+	if _, err := ParseDate("0000-01-01 BC"); err == nil {
+		t.Error("0000 BC must be rejected")
+	}
+
+	lt10k := LocalTime(time.Date(10000, 1, 1, 12, 30, 0, 0, time.UTC))
+	var ltBack LocalTime
+	if err := ltBack.UnmarshalText([]byte(lt10k.String())); err != nil || !ltBack.Time().Equal(lt10k.Time()) {
+		t.Fatalf("LocalTime 10000: %v %v", ltBack, err)
+	}
+	ltBC := LocalTime(time.Date(-1, 6, 15, 8, 0, 0, 0, time.UTC)) // 0002 BC
+	if ltBC.String() != "0002-06-15T08:00:00 BC" {
+		t.Fatalf("LocalTime BC String = %q", ltBC.String())
+	}
+	if err := ltBack.Scan(ltBC.String()); err != nil || !ltBack.Time().Equal(ltBC.Time()) {
+		t.Fatalf("LocalTime BC Scan: %v %v", ltBack, err)
+	}
+
+	tz10k := TimestamptzOf(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))
+	var tzBack Timestamptz
+	if err := tzBack.UnmarshalText([]byte(tz10k.String())); err != nil || !tzBack.Equal(tz10k) {
+		t.Fatalf("Timestamptz 10000: %v %v", tzBack, err)
+	}
+	tzBC := TimestamptzOf(time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err := tzBack.Scan("0001-01-01 00:00:00+00 BC"); err != nil || !tzBack.Equal(tzBC) {
+		t.Fatalf("Timestamptz BC Scan: %v %v", tzBack, err)
+	}
+
+	// Overflow saturates instead of wrapping int32.
+	if got := DateOf(10_000_000, 1, 1); got != DateInfinity {
+		t.Fatalf("DateOf(10M) = %v, want DateInfinity", got)
+	}
+	if got := DateOf(-10_000_000, 1, 1); got != DateNegInfinity {
+		t.Fatalf("DateOf(-10M) = %v, want DateNegInfinity", got)
+	}
+	if got := d10k.AddDays(math.MaxInt); got != DateInfinity {
+		t.Fatalf("AddDays(MaxInt) = %v, want DateInfinity", got)
+	}
+	if got := d10k.AddDays(math.MinInt); got != DateNegInfinity {
+		t.Fatalf("AddDays(MinInt) = %v, want DateNegInfinity", got)
 	}
 }

@@ -1,7 +1,9 @@
 package qpage
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,26 +12,46 @@ import (
 	"strings"
 
 	q "github.com/noobmaisfier/qlx"
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 // Key is one column of a sort, with its direction.
 type Key struct {
+	schema string
+	table  string
 	col    string
+	desc   bool
 	typ    reflect.Type
 	def    q.KeyDef
 	decode func(json.RawMessage) (q.Key, error)
 }
 
+func formatQual(schema, table, col string) string {
+	switch {
+	case schema != "" && table != "":
+		return schema + "." + table + "." + col
+	case table != "":
+		return table + "." + col
+	default:
+		return col
+	}
+}
+
+func (k Key) qualName() string { return formatQual(k.schema, k.table, k.col) }
+func (k Key) id() string       { return k.schema + "\x00" + k.table + "\x00" + k.col }
+
 // Asc and Desc declare a key column. The column must be NOT NULL; its Go type
 // is the type of the matching field of the row.
-func Asc[T any](col q.Operand[T]) Key { return newKey(q.KeyAsc(col)) }
+func Asc[T any](col q.Operand[T]) Key { return newKey(q.KeyAsc(col), false) }
 
 // Desc declares a key ordered descending.
-func Desc[T any](col q.Operand[T]) Key { return newKey(q.KeyDesc(col)) }
+func Desc[T any](col q.Operand[T]) Key { return newKey(q.KeyDesc(col), true) }
 
-func newKey[T any](kc q.KeyCol[T]) Key {
+func newKey[T any](kc q.KeyCol[T], desc bool) Key {
+	schema, table, col := kc.ColumnSource()
 	return Key{
-		col: kc.Column(), typ: reflect.TypeFor[T](), def: kc,
+		schema: schema, table: table, col: col, desc: desc,
+		typ: reflect.TypeFor[T](), def: kc,
 		decode: func(raw json.RawMessage) (q.Key, error) {
 			var v T
 			if err := json.Unmarshal(raw, &v); err != nil {
@@ -76,6 +98,7 @@ func Sizes(def, max int) Option {
 }
 
 type sortDef struct {
+	sig    string
 	name   string
 	keys   []Key
 	fields [][]int        // by name: index path of each key's field in the row
@@ -120,6 +143,7 @@ func newSorts[R any](opts []Option) (*SortSet[R], error) {
 	// found by position; any other struct is scanned by name (db tag or field
 	// name). qpage follows the rule pgxexec follows for the same type.
 	var cols []reflect.Type
+	var fields map[string][]int
 	if tg, ok := any(new(R)).(targeter); ok {
 		for i, ptr := range tg.ScanTargets() {
 			pt := reflect.TypeOf(ptr)
@@ -128,8 +152,13 @@ func newSorts[R any](opts []Option) (*SortSet[R], error) {
 			}
 			cols = append(cols, pt.Elem())
 		}
+	} else {
+		var err error
+		fields, err = rowFields(rt)
+		if err != nil {
+			return nil, err
+		}
 	}
-	fields := rowFields(rt)
 	if d.def <= 0 {
 		d.def = DefaultSize
 	}
@@ -141,6 +170,16 @@ func newSorts[R any](opts []Option) (*SortSet[R], error) {
 	}
 	if d.def > d.max {
 		d.def = d.max
+	}
+	seenTie := map[string]bool{}
+	for _, k := range d.tiebreak {
+		if k.col == "" {
+			return nil, errors.New("qpage: tiebreak: a key must be a plain column, not an expression")
+		}
+		if seenTie[k.id()] {
+			return nil, fmt.Errorf("qpage: tiebreak: column %s is a key twice", k.col)
+		}
+		seenTie[k.id()] = true
 	}
 	s := &SortSet[R]{byName: map[string]*sortDef{}, def: d.def, max: d.max}
 	for _, ns := range d.sorts {
@@ -155,66 +194,110 @@ func newSorts[R any](opts []Option) (*SortSet[R], error) {
 		}
 		sd := &sortDef{name: ns.name, cols: cols}
 		seen := map[string]bool{}
-		for _, k := range append(append([]Key(nil), ns.keys...), d.tiebreak...) {
+		addKey := func(k Key, fromTiebreak bool) error {
 			if k.col == "" {
-				return nil, fmt.Errorf("qpage: sort %q: a key must be a plain column, not an expression", ns.name)
+				return fmt.Errorf("qpage: sort %q: a key must be a plain column, not an expression", ns.name)
 			}
-			if seen[k.col] {
-				if containsKey(ns.keys, k.col) {
-					return nil, fmt.Errorf("qpage: sort %q: column %s is a key twice", ns.name, k.col)
+			if seen[k.id()] {
+				if fromTiebreak {
+					return nil // the tiebreak column is already a key of this sort
 				}
-				continue // the tiebreak column is already a key of this sort
+				return fmt.Errorf("qpage: sort %q: column %s is a key twice", ns.name, k.col)
 			}
-			seen[k.col] = true
+			seen[k.id()] = true
 			if isNullType(k.typ) {
-				return nil, fmt.Errorf("qpage: sort %q: %s is nullable (%s); a key must be NOT NULL", ns.name, k.col, k.typ)
+				return fmt.Errorf("qpage: sort %q: %s is nullable (%s); a key must be NOT NULL", ns.name, k.col, k.typ)
 			}
 			if cols != nil {
 				sd.keys = append(sd.keys, k) // the position is known once the SELECT is
-				continue
+				return nil
 			}
 			idx, ok := fields[strings.ToLower(k.col)]
 			if !ok {
-				return nil, fmt.Errorf("qpage: sort %q: %s has no field for column %s (tag a field with `db:\"%s\"`)", ns.name, rt, k.col, k.col)
+				return fmt.Errorf("qpage: sort %q: %s has no field for column %s (tag a field with `db:\"%s\"`)", ns.name, rt, k.col, k.col)
 			}
 			if ft := rt.FieldByIndex(idx).Type; ft != k.typ {
-				return nil, fmt.Errorf("qpage: sort %q: column %s is %s but the field of %s is %s", ns.name, k.col, k.typ, rt, ft)
+				return fmt.Errorf("qpage: sort %q: column %s is %s but the field of %s is %s", ns.name, k.col, k.typ, rt, ft)
 			}
 			sd.keys = append(sd.keys, k)
 			sd.fields = append(sd.fields, idx)
+			return nil
+		}
+		for _, k := range ns.keys {
+			if err := addKey(k, false); err != nil {
+				return nil, err
+			}
+		}
+		for _, k := range d.tiebreak {
+			if err := addKey(k, true); err != nil {
+				return nil, err
+			}
 		}
 		s.sorts = append(s.sorts, sd)
 		s.byName[sd.name] = sd
 	}
+	sig := sortSetSig(s.sorts)
+	for _, sd := range s.sorts {
+		sd.sig = sig
+	}
 	return s, nil
 }
 
-func containsKey(keys []Key, col string) bool {
-	n := 0
-	for _, k := range keys {
-		if k.col == col {
-			n++
+func sortSetSig(sorts []*sortDef) string {
+	h := sha256.New()
+	for _, sd := range sorts {
+		h.Write([]byte(sd.name))
+		h.Write([]byte{0})
+		for _, k := range sd.keys {
+			dir := byte('a')
+			if k.desc {
+				dir = 'd'
+			}
+			h.Write([]byte{dir, 0})
+			h.Write([]byte(k.id()))
+			h.Write([]byte{0})
+			h.Write([]byte(k.typ.String()))
+			h.Write([]byte{0})
 		}
+		h.Write([]byte{1})
 	}
-	return n > 1
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8])
 }
 
 func isNullType(t reflect.Type) bool {
-	return t.PkgPath() == "github.com/noobmaisfier/qlx/qt" && strings.HasPrefix(t.Name(), "Null[")
+	if t.Kind() == reflect.Pointer {
+		return true
+	}
+	pkg, name := t.PkgPath(), t.Name()
+	if pkg == "github.com/noobmaisfier/qlx/qt" && strings.HasPrefix(name, "Null[") {
+		return true
+	}
+	if pkg == "database/sql" && strings.HasPrefix(name, "Null") {
+		return true
+	}
+	if strings.HasPrefix(pkg, "github.com/jackc/pgx/") && strings.HasSuffix(pkg, "/pgtype") && t.Kind() == reflect.Struct {
+		if f, ok := t.FieldByName("Valid"); ok && f.Type.Kind() == reflect.Bool {
+			return true
+		}
+	}
+	return false
 }
 
 // rowFields maps a lower-cased column name to the index path of its field, the
 // way pgxexec scans a row: the `db` tag or the field name; an embedded struct
 // without a tag is flattened; unexported fields and "-" are skipped.
-func rowFields(rt reflect.Type) map[string][]int {
+func rowFields(rt reflect.Type) (map[string][]int, error) {
 	out := map[string][]int{}
-	var walk func(t reflect.Type, path []int)
-	walk = func(t reflect.Type, path []int) {
+	var walk func(t reflect.Type, path []int) error
+	walk = func(t reflect.Type, path []int) error {
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
 			at := append(append([]int(nil), path...), i)
 			if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("db") == "" {
-				walk(f.Type, at)
+				if err := walk(f.Type, at); err != nil {
+					return err
+				}
 				continue
 			}
 			if !f.IsExported() {
@@ -227,11 +310,18 @@ func rowFields(rt reflect.Type) map[string][]int {
 				}
 				name = tag
 			}
-			out[strings.ToLower(name)] = at
+			key := strings.ToLower(name)
+			if _, dup := out[key]; dup {
+				return fmt.Errorf("qpage: %s: two struct fields map to column %s (tag one `db:\"-\"` or give it a distinct `db:\"...\"` tag)", rt, key)
+			}
+			out[key] = at
 		}
+		return nil
 	}
-	walk(rt, nil)
-	return out
+	if err := walk(rt, nil); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Names lists the sorts a client may ask for, the default first.
@@ -247,6 +337,9 @@ func (s *SortSet[R]) Names() []string {
 // an error wrapping ErrSort; a cursor that does not belong is ErrCursor; a
 // missing SetSecret is ErrCursorKey, whatever the page.
 func (s *SortSet[R]) Window(req Request) (Window, error) {
+	if s == nil || len(s.sorts) == 0 {
+		return Window{}, errors.New("qpage: SortSet has no sorts (build one with Sorts)")
+	}
 	if err := CheckSecret(); err != nil {
 		return Window{}, err // on the first page too: a cursor is made only when a next page exists
 	}
@@ -275,7 +368,7 @@ func (s *SortSet[R]) Window(req Request) (Window, error) {
 	if req.Cursor == "" {
 		return w, nil
 	}
-	raws, err := openCursor(req.Cursor, sd.name)
+	raws, err := openCursor(req.Cursor, sd.sig, sd.name)
 	if err != nil {
 		return Window{}, err
 	}
@@ -326,31 +419,51 @@ func (s *SortSet[R]) Page(w Window, rows []R) (Page[R], error) {
 		} else {
 			v = last.FieldByIndex(w.sort.fields[i]).Interface()
 		}
+		if isNullKeyValue(v) {
+			return Page[R]{}, fmt.Errorf("qpage: key %s is NULL; a key must be NOT NULL", w.sort.keys[i].col)
+		}
 		b, err := json.Marshal(v)
 		if err != nil {
 			return Page[R]{}, fmt.Errorf("qpage: key %s is not encodable: %w", w.sort.keys[i].col, err)
 		}
 		vals[i] = b
 	}
-	next, err := sealCursor(w.sort.name, vals)
+	next, err := sealCursor(w.sort.sig, w.sort.name, vals)
 	if err != nil {
 		return Page[R]{}, err
 	}
 	return Page[R]{Items: items, Next: next}, nil
 }
 
-// The cursor is base64url(version | JSON{n: sort name, k: key values} | MAC):
-// signed, so a client cannot forge key values, and bound to its sort, so it
-// cannot be replayed against another.
+func isNullKeyValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch x := v.(type) {
+	case interface{ IsNull() bool }:
+		return x.IsNull()
+	case qt.RangeReader:
+		return x.RangeIsNull()
+	case qt.MultirangeReader:
+		return x.MultirangeIsNull()
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
+// The cursor is base64url(version | JSON{s: sort set sig, n: sort name, k: key values} | MAC):
+// signed, so a client cannot forge key values, and bound to its SortSet and
+// sort name, so it cannot be replayed against another.
 const version = 1
 
 type cursorBody struct {
+	S string            `json:"s,omitempty"`
 	N string            `json:"n"`
 	K []json.RawMessage `json:"k"`
 }
 
-func sealCursor(sortName string, vals []json.RawMessage) (string, error) {
-	body, err := json.Marshal(cursorBody{N: sortName, K: vals})
+func sealCursor(sig, sortName string, vals []json.RawMessage) (string, error) {
+	body, err := json.Marshal(cursorBody{S: sig, N: sortName, K: vals})
 	if err != nil {
 		return "", err
 	}
@@ -366,7 +479,7 @@ func sealCursor(sortName string, vals []json.RawMessage) (string, error) {
 // allocation on untrusted requests.
 const maxCursorLen = 16384
 
-func openCursor(s, sortName string) ([]json.RawMessage, error) {
+func openCursor(s, sig, sortName string) ([]json.RawMessage, error) {
 	if len(s) > maxCursorLen {
 		return nil, ErrCursor
 	}
@@ -383,7 +496,7 @@ func openCursor(s, sortName string) ([]json.RawMessage, error) {
 		return nil, ErrCursor
 	}
 	var b cursorBody
-	if json.Unmarshal(signed[1:], &b) != nil || b.N != sortName {
+	if json.Unmarshal(signed[1:], &b) != nil || b.N != sortName || b.S != sig {
 		return nil, ErrCursor
 	}
 	return b.K, nil

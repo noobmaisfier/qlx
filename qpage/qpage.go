@@ -122,6 +122,13 @@ func (w *Window) Apply(sel q.SelectQuery) (q.SelectQuery, error) {
 		case p < 0:
 			return sel, errors.New("qpage: sort " + w.sort.name + ": the SELECT returns " + k.col + " twice")
 		}
+		ss, st, sc := sel.OutputColumn(p)
+		if ss != k.schema || st != k.table || sc != k.col {
+			if sc == "" {
+				return sel, fmt.Errorf("qpage: sort %s: column %s in the SELECT is an expression, not %s", w.sort.name, k.col, k.qualName())
+			}
+			return sel, fmt.Errorf("qpage: sort %s: column %s in the SELECT comes from %s, not %s", w.sort.name, k.col, formatQual(ss, st, sc), k.qualName())
+		}
 		if cols := w.sort.cols; cols != nil {
 			if p >= len(cols) {
 				return sel, fmt.Errorf("qpage: sort %s: %s is column %d of the SELECT, but the row type scans only %d columns", w.sort.name, k.col, p+1, len(cols))

@@ -2,6 +2,7 @@ package qt_test
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/noobmaisfier/qlx/qt"
@@ -49,6 +50,14 @@ func TestIntervalParse(t *testing.T) {
 		"-1 days +02:03:04":               {Days: -1, Micros: 2*3600e6 + 3*60e6 + 4e6},
 		"00:00:00":                        {},
 		"P1Y2M3DT4H5M6S":                  {Months: 14, Days: 3, Micros: 4*3600e6 + 5*60e6 + 6e6},
+		"P0.5D":                           {Micros: 12 * 3600e6},
+		"P-0.5D":                          {Micros: -12 * 3600e6},
+		"P1.5W":                           {Days: 10, Micros: 12 * 3600e6},
+		"P0.5M":                           {Days: 15},
+		"P1.5M":                           {Months: 1, Days: 15},
+		"P-1.5M":                          {Months: -1, Days: -15},
+		"P0.05M":                          {Days: 1, Micros: 12 * 3600e6},
+		"P0.5Y":                           {Months: 6},
 	}
 	for in, want := range cases {
 		got, err := qt.ParseInterval(in)
@@ -82,9 +91,20 @@ func TestIntervalParse(t *testing.T) {
 		"PT1T2H",
 		"P",
 		"PT",
+		"P1YT",
 	} {
 		if _, err := qt.ParseInterval(in); err == nil {
 			t.Errorf("%q: invalid or overflowing interval accepted", in)
 		}
+	}
+
+	minIv := qt.Interval{Micros: math.MinInt64}
+	s := minIv.String()
+	if s != "PT-2562047788H-54.775808S" {
+		t.Fatalf("MinInt64 Interval.String() = %q", s)
+	}
+	back, err := qt.ParseInterval(s)
+	if err != nil || back != minIv {
+		t.Fatalf("ParseInterval(%q) = %+v, %v; want %+v", s, back, err, minIv)
 	}
 }

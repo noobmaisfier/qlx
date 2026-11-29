@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
 
 	"github.com/noobmaisfier/qlx/internal/textval"
@@ -101,10 +100,13 @@ func (i Interval) String() string {
 	writeUnit(&b, int64(i.Days), 'D')
 	if i.Micros != 0 {
 		b.WriteByte('T')
-		us := i.Micros
+		var us uint64
 		sign := ""
-		if us < 0 {
-			sign, us = "-", -us
+		if i.Micros < 0 {
+			sign = "-"
+			us = uint64(-i.Micros)
+		} else {
+			us = uint64(i.Micros)
 		}
 		h := us / 3_600_000_000
 		us %= 3_600_000_000
@@ -117,8 +119,11 @@ func (i Interval) String() string {
 			fmt.Fprintf(&b, "%s%dM", sign, m)
 		}
 		if us != 0 {
-			b.WriteString(sign)
-			b.WriteString(strconv.FormatFloat(float64(us)/1e6, 'f', -1, 64))
+			fmt.Fprintf(&b, "%s%d", sign, us/1_000_000)
+			if frac := us % 1_000_000; frac != 0 {
+				b.WriteByte('.')
+				b.WriteString(strings.TrimRight(fmt.Sprintf("%06d", frac), "0"))
+			}
 			b.WriteByte('S')
 		}
 	}

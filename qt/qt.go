@@ -9,9 +9,13 @@ import (
 	"encoding"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"strings"
+
+	"github.com/noobmaisfier/qlx/internal/pgtext"
 )
 
 // Null is a nullable value. The zero value is NULL.
@@ -124,7 +128,48 @@ func parseUUIDText(s string) ([16]byte, error) {
 
 // Value implements driver.Valuer.
 func (n Null[T]) Value() (driver.Value, error) {
-	return sql.Null[T]{V: n.V, Valid: n.Valid}.Value()
+	if !n.Valid {
+		return nil, nil
+	}
+	if valuer, ok := any(n.V).(driver.Valuer); ok {
+		if rv := reflect.ValueOf(n.V); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return nil, nil
+		}
+		return valuer.Value()
+	}
+	if dv, err := driver.DefaultParameterConverter.ConvertValue(n.V); err == nil {
+		return dv, nil
+	}
+	switch x := any(n.V).(type) {
+	case netip.Addr:
+		if !x.IsValid() {
+			return nil, errors.New("qt: invalid netip.Addr")
+		}
+		return x.String(), nil
+	case netip.Prefix:
+		if !x.IsValid() {
+			return nil, errors.New("qt: invalid netip.Prefix")
+		}
+		return x.String(), nil
+	case [16]byte:
+		h := hex.EncodeToString(x[:])
+		return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
+	}
+	if rv := reflect.ValueOf(n.V); rv.Kind() == reflect.Slice {
+		if rv.IsNil() {
+			return nil, nil
+		}
+		parts := make([]string, rv.Len())
+		for i := range parts {
+			s, err := pgtext.ArrayElem(rv.Index(i).Interface())
+			if err != nil {
+				return nil, fmt.Errorf("qt: Null[%T].Value element %d: %w", n.V, i, err)
+			}
+			parts[i] = s
+		}
+		return "{" + strings.Join(parts, ",") + "}", nil
+	}
+	return sql.Null[T]{V: n.V, Valid: true}.Value()
 }
 
 // MarshalJSON encodes NULL as null and a value as the value itself.

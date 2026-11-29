@@ -37,16 +37,28 @@ func DateOf(year int, month time.Month, day int) Date {
 }
 
 // DateFromTime takes the calendar date t shows in its own location.
+// Out-of-range dates saturate to DateInfinity / DateNegInfinity.
 func DateFromTime(t time.Time) Date {
 	y, m, d := t.Date()
 	u := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	return Date{int32(u.Unix() / 86400)}
+	return dateFromDays(u.Unix() / 86400)
+}
+
+func dateFromDays(days int64) Date {
+	if days >= dateInf {
+		return DateInfinity
+	}
+	if days <= dateNegInf {
+		return DateNegInfinity
+	}
+	return Date{int32(days)}
 }
 
 // Today is the current date in loc.
 func Today(loc *time.Location) Date { return DateFromTime(time.Now().In(loc)) }
 
-// ParseDate parses YYYY-MM-DD (and "infinity" / "-infinity").
+// ParseDate parses YYYY-MM-DD (including years > 9999 and " BC", plus
+// "infinity" / "-infinity").
 func ParseDate(s string) (Date, error) {
 	switch s {
 	case "infinity":
@@ -54,11 +66,63 @@ func ParseDate(s string) (Date, error) {
 	case "-infinity":
 		return DateNegInfinity, nil
 	}
-	t, err := time.Parse("2006-01-02", s)
+	t, err := parseWithPGYear(s, func(in string) (time.Time, error) {
+		return time.Parse("2006-01-02", in)
+	})
 	if err != nil {
 		return Date{}, fmt.Errorf("qt: invalid date %q", s)
 	}
 	return DateFromTime(t), nil
+}
+
+func isLeapYear(y int) bool {
+	return y%4 == 0 && (y%100 != 0 || y%400 == 0)
+}
+
+func formatPGDate(t time.Time) (string, string) {
+	y := t.Year()
+	bc := ""
+	if y <= 0 {
+		y = 1 - y
+		bc = " BC"
+	}
+	return fmt.Sprintf("%04d-%02d-%02d", y, t.Month(), t.Day()), bc
+}
+
+func parseWithPGYear(s string, parse func(string) (time.Time, error)) (time.Time, error) {
+	orig := s
+	bc := false
+	if rest, ok := strings.CutSuffix(s, " BC"); ok {
+		bc = true
+		s = rest
+	}
+	dash := strings.IndexByte(s, '-')
+	if dash < 4 || dash > 9 {
+		return time.Time{}, fmt.Errorf("invalid date prefix in %q", orig)
+	}
+	yStr := s[:dash]
+	for i := 0; i < len(yStr); i++ {
+		if yStr[i] < '0' || yStr[i] > '9' {
+			return time.Time{}, fmt.Errorf("invalid year in %q", orig)
+		}
+	}
+	y, err := strconv.Atoi(yStr)
+	if err != nil || (bc && y == 0) {
+		return time.Time{}, fmt.Errorf("invalid year in %q", orig)
+	}
+	goYear := y
+	if bc {
+		goYear = 1 - y
+	}
+	dummy := "2001"
+	if isLeapYear(goYear) {
+		dummy = "2000"
+	}
+	t, err := parse(dummy + s[dash:])
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Date(goYear, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location()), nil
 }
 
 // IsInfinite reports whether d is infinity or -infinity.
@@ -84,10 +148,16 @@ func (d Date) Month() time.Month     { return d.Time().Month() }
 func (d Date) Day() int              { return d.Time().Day() }
 func (d Date) Weekday() time.Weekday { return d.Time().Weekday() }
 
-// AddDays moves by n days; infinite dates stay infinite.
+// AddDays moves by n days; infinite dates stay infinite and overflow saturates.
 func (d Date) AddDays(n int) Date {
 	if d.IsInfinite() {
 		return d
+	}
+	if n > 0 && int64(n) >= int64(dateInf)-int64(d.days) {
+		return DateInfinity
+	}
+	if n < 0 && int64(n) <= int64(dateNegInf)-int64(d.days) {
+		return DateNegInfinity
 	}
 	return Date{d.days + int32(n)}
 }
@@ -128,7 +198,8 @@ func (d Date) String() string {
 	case dateNegInf:
 		return "-infinity"
 	}
-	return d.Time().Format("2006-01-02")
+	s, bc := formatPGDate(d.Time())
+	return s + bc
 }
 
 // MarshalText and UnmarshalText make Date a JSON string "2006-01-02".

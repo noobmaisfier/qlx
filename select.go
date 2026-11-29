@@ -64,6 +64,16 @@ func (q SelectQuery) outNames() []string {
 // check that a column is selected.
 func (q SelectQuery) OutputNames() []string { return q.outNames() }
 
+// OutputColumn returns the qualified source (schema, table-or-alias, column)
+// of the i-th selected item when it is a column reference (with or without
+// As), or empty strings for an expression or out-of-range index.
+func (q SelectQuery) OutputColumn(i int) (schema, table, col string) {
+	if i < 0 || i >= len(q.items) {
+		return "", "", ""
+	}
+	return colRefSource(q.items[i].selectNode().n)
+}
+
 // HasOrderOrLimit reports whether the query already has an ORDER BY, LIMIT,
 // OFFSET or FETCH FIRST clause. Pagination helpers such as qpage use it to
 // refuse base queries whose order or bounds would conflict with cursor paging.

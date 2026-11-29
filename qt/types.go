@@ -51,7 +51,9 @@ func (t LocalTime) String() string {
 	case -1:
 		return "-infinity"
 	}
-	return time.Time(t).Format("2006-01-02T15:04:05.999999999")
+	tm := time.Time(t)
+	d, bc := formatPGDate(tm)
+	return d + "T" + tm.Format("15:04:05.999999999") + bc
 }
 
 // MarshalText makes LocalTime a JSON string.

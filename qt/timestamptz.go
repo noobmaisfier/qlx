@@ -85,7 +85,9 @@ func (x Timestamptz) String() string {
 	case -1:
 		return "-infinity"
 	}
-	return x.Time().Format(time.RFC3339Nano)
+	t := x.Time()
+	d, bc := formatPGDate(t)
+	return d + "T" + t.Format("15:04:05.999999999Z07:00") + bc
 }
 
 // Value implements driver.Valuer: a time.Time, or the text of an infinity.
@@ -129,7 +131,9 @@ func (x *Timestamptz) parse(s string) error {
 		return nil
 	}
 	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999Z07"} {
-		if t, err := time.Parse(layout, s); err == nil {
+		if t, err := parseWithPGYear(s, func(in string) (time.Time, error) {
+			return time.Parse(layout, in)
+		}); err == nil {
 			*x = TimestamptzOf(t)
 			return nil
 		}
