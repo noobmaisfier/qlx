@@ -1182,8 +1182,7 @@ your `-targets` is caught by V009 and by the renderer.
 | Analyzer | real `analysistest`, including Go 1.27 generic methods |
 | Executor | integration suite green on all four majors |
 
-GitHub Actions is green on the same PostgreSQL 16–19 matrix, including the
-v1.3.1 release. PostgreSQL 19 is verified on a release candidate.
+GitHub Actions runs on the PostgreSQL 16–19 matrix (`postgres:16`..`postgres:19`); the v1.3.1 release passed on 16.15, 17.11, 18.6 and 19rc1.
 
 ## Documentation
 
@@ -1202,7 +1201,6 @@ v1.3.1 release. PostgreSQL 19 is verified on a release candidate.
 - No raw SQL escape hatch, by design.
 - `COPY (query)` and `COPY ... WHERE` cannot take parameters (the server refuses them): `.InlineArgs()` writes plain values as literals (integers, bools, floats, times, uuids, bytes, NULL and printable-ASCII strings without quote or backslash); anything else is refused, never escaped.
 - No DDL builders; migrations stay SQL.
-- PostgreSQL 19 support is verified on a release candidate.
 - PostGIS wrappers follow the committed ledger; the remaining functions need a
   regenerated ledger.
 

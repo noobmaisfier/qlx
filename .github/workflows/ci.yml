@@ -30,7 +30,7 @@ jobs:
           - pg: "18"
             image: postgres:18
           - pg: "19"
-            image: postgres:19rc1
+            image: postgres:19
     services:
       postgres:
         image: ${{ matrix.image }}
@@ -81,7 +81,7 @@ jobs:
       - name: grammar ledger (18 and 19)
         run: |
           go run ./cmd/pgcat grammar \
-            -y https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/parser/gram.y,https://raw.githubusercontent.com/postgres/postgres/master/src/backend/parser/gram.y \
+            -y https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/parser/gram.y,https://raw.githubusercontent.com/postgres/postgres/REL_19_STABLE/src/backend/parser/gram.y \
             -map ledgers/grammar_map.json
       - name: command ledger
         run: go test -run TestCommandLedger .

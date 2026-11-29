@@ -9,7 +9,7 @@ import (
 
 // The committed mapping must be internally complete. Comparing it with the
 // real gram.y needs network access; CI does that with
-// `pgcat grammar -y <REL_18_STABLE url>,<master url>`.
+// `pgcat grammar -y <REL_18_STABLE url>,<REL_19_STABLE url>`.
 func TestGrammarMapIsComplete(t *testing.T) {
 	m, err := grammar.LoadMap("../../ledgers/grammar_map.json")
 	if err != nil {

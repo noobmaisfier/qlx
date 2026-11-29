@@ -29,7 +29,7 @@ jobs:
           - { major: "16", image: "postgres:16-bookworm" }
           - { major: "17", image: "postgres:17-bookworm" }
           - { major: "18", image: "postgres:18-bookworm" }
-          - { major: "19", image: "postgres:19rc1" }
+          - { major: "19", image: "postgres:19-bookworm" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

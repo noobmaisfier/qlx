@@ -172,10 +172,7 @@ job_test() {
 	need docker test
 	local pg pgx image port rc bad=0 tag
 	for pg in "${PG_MAJORS[@]}"; do
-		case "$pg" in
-		19) image=postgres:19rc1 ;;
-		*) image="postgres:$pg" ;;
-		esac
+		image="postgres:$pg"
 		for pgx in "${PGX_MODES[@]}"; do
 			tag="pg$pg-$pgx"
 			log "test: PostgreSQL $pg, pgx $pgx"
@@ -251,10 +248,10 @@ job_ledgers() {
 	need git "a checkout"
 	local rc=0
 
-	# ci.yml: grammar ledger against PG 18 and master (network).
-	run_step ledgers "grammar ledger (18 + master)" \
+	# ci.yml: grammar ledger against PG 18 and 19 (network).
+	run_step ledgers "grammar ledger (18 + 19)" \
 		go run ./cmd/pgcat grammar \
-		-y https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/parser/gram.y,https://raw.githubusercontent.com/postgres/postgres/master/src/backend/parser/gram.y \
+		-y https://raw.githubusercontent.com/postgres/postgres/REL_18_STABLE/src/backend/parser/gram.y,https://raw.githubusercontent.com/postgres/postgres/REL_19_STABLE/src/backend/parser/gram.y \
 		-map ledgers/grammar_map.json || rc=1
 	run_step ledgers "command ledger" go test -run TestCommandLedger . || rc=1
 	run_step ledgers "generated code is current" \
@@ -372,10 +369,7 @@ job_postgis() {
 	need docker postgis
 	local rc=0 major image port
 	for major in "${PG_MAJORS[@]}"; do
-		case "$major" in
-		19) image=postgres:19rc1 ;;
-		*) image="postgres:$major-bookworm" ;;
-		esac
+		image="postgres:$major-bookworm"
 		log "postgis: extract from PostgreSQL $major"
 		start_pg "qlx-ci-postgis-$major" "$image"
 		port=$CI_PG_PORT

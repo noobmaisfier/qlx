@@ -15,7 +15,7 @@ jobs:
           - pg: "18"
             image: postgres:18
           - pg: "19"
-            image: postgres:19rc1
+            image: postgres:19
     services:
       postgres:
         image: ${{ matrix.image }}

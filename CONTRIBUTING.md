@@ -82,8 +82,8 @@ own files change on `main`.
 
 | Job | What it does |
 | --- | --- |
-| `test` | the matrix: PostgreSQL 16/17/18/19 (19 via `postgres:19rc1`) × pgx latest/min, `go vet`, the five modules, `gofmt` |
-| `ledgers` | grammar ledger against PG 18 and master, command ledger, generated code is current |
+| `test` | the matrix: PostgreSQL 16/17/18/19 (`postgres:16`..`postgres:19`) × pgx latest/min, `go vet`, the five modules, `gofmt` |
+| `ledgers` | grammar ledger against PG 18 and 19 (`REL_18_STABLE`, `REL_19_STABLE`), command ledger, generated code is current |
 | `extensions` | extracts and diffs pgvector, pg_trgm, hstore, ltree, citext, runs their wrappers |
 | `bench` | budgets and benchmarks, written to `bench/bench.txt` (or `~/.cache/qlx-ci/bench.txt` with `ci-local.sh`) |
 | `fuzz` | `FuzzQuoteIdent` and `FuzzRenderNeverPanics` (the manual workflow) |
