@@ -3,6 +3,30 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.4.0 - 2026-11-29
+
+### Breaking
+
+- **Generated `date` and `time`/`timetz` columns use `qlx.DateCol` and `qlx.ClockCol`** instead of `qlx.TimeCol`. Invalid cross-family operations (such as `AtTimeZone` on a `date` or `AddDays` on a `time`) no longer compile; `DateExpr` gains `AddDays`, `SubDays`, `AddInterval`/`SubInterval` (returning `TimeExpr[qt.Null[qt.LocalTime]]`), `Diff` (returning `Expr[qt.Null[int32]]`), and `*If` helpers, while `q.Extract` accepts any `TemporalT` operand (`TimeT`, `DateT`, `ClockT`). Regenerate (`qlx gen`); code that stores generated column fields in explicit `qlx.TimeCol[...]` variables must update those annotations.
+
+### Added
+
+- **PostgreSQL 19 stable CI & grammar support**: CI matrix, `postgis-ledger`, `toolchain-tip`, and grammar ledger checks run against `postgres:19` / `REL_19_STABLE` across PostgreSQL 16–19.
+- **Release CI gating**: `scripts/check_release_ci.sh` and `.github/workflows/release.yml` enforce green `ci.yml` runs on tagged commits before sub-module release or GitHub Release publication.
+- **`qlx.Optional` date/clock filters**: `DateExpr` and `ClockExpr` expose `GtIf`, `GteIf`, `LtIf`, `LteIf`, `BetweenIf`.
+
+### Fixed
+
+- **`qlx` builders & casts**: fixed operator precedence (including `AT TIME ZONE` / `AT LOCAL` on compound operands), window checks, `LATERAL`/scope checks, `pgNameOfType` classifying named slice types like `qt.Vector` / `qt.HalfVector` as `float4[]`, placeholder casts, negative/nil guards (`Values(nil)`, `SetPatch(nil)`, `Exists`, `InSelect`, `NotInSelect`, `AnySelect`, `AllSelect`), SQL/JSON, `JSONPath`, `XML`, `TableFunc`, `keyset`, `planadvice`, `bulk`, `cmds_copy`, and `shapecache` binding validation.
+- **`pgxexec`**: surfaced PostgreSQL query errors before mapping empty field descriptions, restricted single-column struct fallback (`isSingleValueStruct`), fixed `Preparer`, `tracedRows`, duplicate DTO field detection, `pgtype` nullability checks, backoff jitter, `Pipeline` error propagation, `ListenChan` attempt counts, and nested `Begin` wrapping.
+- **`qt` & `qpage`**: fixed `Null.Value`, ISO/year/BC parsing, date overflow, qualified sort key matching, and cursor binding.
+- **`qjson` & `qjson/validator`**: added nil/shape guards, fixed embedded struct field dominance, tag handling, and `Opt` validation checks.
+- **`qext`**: guarded nil operands in `textsearch.Weighted` and `pgvector` distance helpers so they report `ErrShape` instead of panicking.
+- **`otelqlx`**: tightened span metric recording and negative duration handling.
+- **`analyzer/qlxvet`**: aligned `V013`, `V018`, `V019`, and `V033` with runtime behavior.
+- **`catalog`, `codegen`, `pgcat`, `textval`, `cmd/qlx`**: fixed view `NOT NULL` inference with `resjunk`/renamed columns, rejected non-finite/non-decimal floats in `textval`, unified enum name reservation, removed global lock mutation in `pgcat` (`withExtension`), filtered `Ledger.At` casts, allowed `-` in `ExtractExtension`, handled `//go:build ignore` in `qlx rows`, `pg_bin` in `qlx doctor`, config changes in `qlx watch`, and removed stale PG 19 `json_table_plan_clause_opt` from `grammar_map.json`.
+- **Docs**: consolidated docs into `llms-full.txt` and `README.md`, and corrected inaccuracies in `llms-full.txt` and `docs/limits.md`.
+
 ## v1.3.1 - 2026-11-24
 
 ### Fixed

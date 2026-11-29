@@ -1,0 +1,98 @@
+name: release
+# Gated release publisher: verifies that ci.yml passed cleanly on both the
+# root tag commit and main's HEAD, checks standalone sub-module builds (GOWORK=off),
+# and only then creates/publishes the GitHub Release for vX.Y.Z.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to publish (e.g. v1.4.0 or v1.4.0-rc1)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        required: false
+        default: false
+        type: boolean
+      notes:
+        description: "Optional release notes body (default: generated notes)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Verify CI and module tags without creating a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27.x" }
+      - name: validate version and tags
+        run: |
+          v="${{ inputs.version }}"
+          [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "invalid version '$v' (expected vMAJOR.MINOR.PATCH[-suffix])" >&2
+            exit 2
+          }
+          for t in "$v" "pgxexec/$v" "otelqlx/$v" "analyzer/$v" "qjson/validator/$v"; do
+            git rev-parse -q --verify "refs/tags/$t^{commit}" >/dev/null || {
+              echo "missing tag '$t' on origin; push all 5 module tags first" >&2
+              exit 1
+            }
+          done
+      - name: verify CI is green on root tag and tagged commits
+        run: |
+          v="${{ inputs.version }}"
+          declare -A seen
+          for t in "$v" "pgxexec/$v" "otelqlx/$v" "analyzer/$v" "qjson/validator/$v"; do
+            sha="$(git rev-parse --verify "refs/tags/$t^{commit}")"
+            if [ -z "${seen[$sha]:-}" ]; then
+              seen[$sha]=1
+              echo "== Checking ci.yml for $t ($sha)"
+              scripts/check_release_ci.sh "$sha"
+            fi
+          done
+      - name: verify standalone sub-modules (GOWORK=off)
+        run: |
+          v="${{ inputs.version }}"
+          git checkout --detach "refs/tags/pgxexec/$v"
+          for m in pgxexec otelqlx analyzer qjson/validator; do
+            echo "== $m"
+            (cd "$m" && GOWORK=off go build ./... && GOWORK=off go vet ./...)
+          done
+      - name: create GitHub Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: |
+          v="${{ inputs.version }}"
+          if gh release view "$v" >/dev/null 2>&1; then
+            echo "GitHub release $v already exists" >&2
+            exit 1
+          fi
+          flags=(--title "$v")
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            flags+=(--prerelease --latest=false)
+          else
+            flags+=(--latest)
+          fi
+          if [ -n "$RELEASE_NOTES" ]; then
+            flags+=(--notes "$RELEASE_NOTES")
+          else
+            flags+=(--generate-notes)
+          fi
+          gh release create "$v" "${flags[@]}"

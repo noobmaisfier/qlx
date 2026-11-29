@@ -25,6 +25,9 @@ git rev-parse -q --verify "refs/tags/$v" >/dev/null || { echo "tag $v does not e
 if ! git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null 2>&1; then
   echo "tag $v is not on origin: push it first (git push origin $v)" >&2; exit 1
 fi
+if [ "${QLX_SKIP_CI_CHECK:-0}" != "1" ]; then
+  scripts/check_release_ci.sh "refs/tags/$v"
+fi
 
 # The proxy can lag behind a fresh tag; going direct avoids a stale "unknown revision".
 export GOPROXY="${GOPROXY:-direct}" GOWORK=off GOFLAGS=-mod=mod

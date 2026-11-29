@@ -97,11 +97,12 @@ git commit -m "Bump current release to vX.Y.Z"
 git push origin main
 ```
 
-### 1.4 Tag and push the root module
+### 1.4 Verify CI and tag the root module
 
-Tag the root module with `vX.Y.Z` and push it to GitHub:
+Every commit tagged for release must already have a green `ci.yml` run on `origin/main` (enforced by GitHub Rulesets on `main`/release tags and checked by `scripts/check_release_ci.sh`):
 
 ```bash
+scripts/check_release_ci.sh --wait HEAD
 git tag -a vX.Y.Z -m "qlx vX.Y.Z"
 git push origin vX.Y.Z
 ```
@@ -142,11 +143,12 @@ git commit -m "Bump internal module references to vX.Y.Z"
 git push origin main
 ```
 
-### 2.3 Tag and push sub-modules
+### 2.3 Verify CI, then tag and push sub-modules
 
-Tag each sub-module using its path prefix, and push the tags:
+Wait for `ci.yml` to pass on the sub-module dependency bump commit before tagging:
 
 ```bash
+scripts/check_release_ci.sh --wait HEAD
 for m in pgxexec otelqlx analyzer qjson/validator; do
   git tag -a "$m/vX.Y.Z" -m "$m vX.Y.Z"
 done
@@ -173,13 +175,15 @@ before or after the sub-module tags.
 
 ## Phase 3: GitHub Release and verification
 
-### 3.1 Create the GitHub release
+### 3.1 Create the GitHub release (gated on CI)
 
-Only the root tag gets a GitHub release object:
+Use the gated [`release.yml`](../.github/workflows/release.yml) workflow so GitHub Actions re-verifies `ci.yml` on all tagged commits and standalone sub-module builds (`GOWORK=off`) before publishing:
 
 ```bash
-gh release create vX.Y.Z --title "vX.Y.Z" --notes-file /tmp/release-notes.md --latest
+gh workflow run release.yml -f version=vX.Y.Z
 ```
+
+*(Alternatively, after `scripts/check_release_ci.sh HEAD` succeeds: `gh release create vX.Y.Z --title "vX.Y.Z" --notes-file /tmp/release-notes.md --latest`.)*
 
 Write notes summarizing user-facing changes and bug fixes, and list the five published tags.
 
@@ -237,12 +241,12 @@ A candidate uses the same phases with a suffix, for example `v1.0.0-rc1`:
 - [ ] `main` is green, working tree clean.
 - [ ] `scripts/release.sh` run (catalog & docs updated).
 - [ ] Full test suite passes across targeted PostgreSQL majors.
-- [ ] `README.md` bumped to `vX.Y.Z` and committed.
-- [ ] Root tag pushed: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+- [ ] `README.md` and `CHANGELOG.md` bumped to `vX.Y.Z`, committed and pushed to `main`.
+- [ ] `scripts/check_release_ci.sh --wait HEAD` green, then root tag pushed: `git tag -a vX.Y.Z -m "qlx vX.Y.Z" && git push origin vX.Y.Z`.
 - [ ] `scripts/release-modules.sh vX.Y.Z` executed cleanly (including `qjson/validator` built with `GOWORK=off`).
 - [ ] Sub-module `go.mod` / `go.sum` committed and pushed to `main`.
-- [ ] `bench` pointed at `vX.Y.Z` (internal, not tagged).
-- [ ] Sub-module tags pushed (`pgxexec/vX.Y.Z`, `otelqlx/vX.Y.Z`, `analyzer/vX.Y.Z`, `qjson/validator/vX.Y.Z`).
-- [ ] GitHub release created for `vX.Y.Z`.
+- [ ] `bench` pointed at `vX.Y.Z` (internal, not tagged), committed and pushed to `main`.
+- [ ] `scripts/check_release_ci.sh --wait HEAD` green, then sub-module tags pushed (`pgxexec/vX.Y.Z`, `otelqlx/vX.Y.Z`, `analyzer/vX.Y.Z`, `qjson/validator/vX.Y.Z`).
+- [ ] GitHub release published via `gh workflow run release.yml -f version=vX.Y.Z` (verifies CI & standalone builds before creating the release).
 - [ ] CI `modules.yml` green on the four sub-module tag pushes (the root tag does not trigger it).
 - [ ] Standalone test with `go install` succeeds through the Go proxy.
