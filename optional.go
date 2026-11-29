@@ -84,6 +84,24 @@ func (e TimeExpr[T]) BetweenIf(lo, hi qt.Opt[T]) Pred {
 	return And(e.GteIf(lo), e.LteIf(hi))
 }
 
+// GtIf, GteIf, LtIf, LteIf and BetweenIf: see NumExpr.
+func (e DateExpr[T]) GtIf(o qt.Opt[T]) Pred  { return When(o, e.Gt) }
+func (e DateExpr[T]) GteIf(o qt.Opt[T]) Pred { return When(o, e.Gte) }
+func (e DateExpr[T]) LtIf(o qt.Opt[T]) Pred  { return When(o, e.Lt) }
+func (e DateExpr[T]) LteIf(o qt.Opt[T]) Pred { return When(o, e.Lte) }
+func (e DateExpr[T]) BetweenIf(lo, hi qt.Opt[T]) Pred {
+	return And(e.GteIf(lo), e.LteIf(hi))
+}
+
+// GtIf, GteIf, LtIf, LteIf and BetweenIf: see NumExpr.
+func (e ClockExpr[T]) GtIf(o qt.Opt[T]) Pred  { return When(o, e.Gt) }
+func (e ClockExpr[T]) GteIf(o qt.Opt[T]) Pred { return When(o, e.Gte) }
+func (e ClockExpr[T]) LtIf(o qt.Opt[T]) Pred  { return When(o, e.Lt) }
+func (e ClockExpr[T]) LteIf(o qt.Opt[T]) Pred { return When(o, e.Lte) }
+func (e ClockExpr[T]) BetweenIf(lo, hi qt.Opt[T]) Pred {
+	return And(e.GteIf(lo), e.LteIf(hi))
+}
+
 // The text searches below are absent when the option is unset or empty.
 // ContainsIf and ContainsFoldIf escape %, _ and \ in the text, so what the user
 // typed is matched literally (use them for a search box); LikeIf and ILikeIf take

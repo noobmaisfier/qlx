@@ -29,6 +29,9 @@ func (q InsertQuery) Chunks(rows []RowAssigner, maxParams int) ([]InsertQuery, e
 	if maxParams <= 0 {
 		maxParams = MaxBindParams
 	}
+	if rows[0] == nil {
+		return nil, fmt.Errorf("%w: row 0 is nil", ErrShape)
+	}
 	live0 := live(rows[0].Assignments())
 	if len(live0) == 0 {
 		return nil, fmt.Errorf("%w: the first row assigns no column", ErrShape)
@@ -43,6 +46,9 @@ func (q InsertQuery) Chunks(rows []RowAssigner, maxParams int) ([]InsertQuery, e
 		c := q
 		c.rows = nil
 		for i, r := range rows[start:end] {
+			if r == nil {
+				return nil, fmt.Errorf("%w: row %d is nil", ErrShape, start+i)
+			}
 			as := live(r.Assignments())
 			if len(as) != len(live0) {
 				return nil, fmt.Errorf("%w: row %d assigns %d columns, the first assigns %d", ErrShape, start+i, len(as), len(live0))

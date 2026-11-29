@@ -1,5 +1,7 @@
 package qlx
 
+import "fmt"
+
 // Keyset pagination.
 //
 // A keyset page is "the rows after the last one you saw", in a total order
@@ -34,10 +36,10 @@ type KeyCol[T any] struct {
 }
 
 // KeyAsc declares a key ordered ascending.
-func KeyAsc[T any](e Operand[T]) KeyCol[T] { return KeyCol[T]{n: e.exprNode()} }
+func KeyAsc[T any](e Operand[T]) KeyCol[T] { return KeyCol[T]{n: operandNode(e)} }
 
 // KeyDesc declares a key ordered descending.
-func KeyDesc[T any](e Operand[T]) KeyCol[T] { return KeyCol[T]{n: e.exprNode(), desc: true} }
+func KeyDesc[T any](e Operand[T]) KeyCol[T] { return KeyCol[T]{n: operandNode(e), desc: true} }
 
 // After pairs the key with its value in the last row of the previous page.
 func (k KeyCol[T]) After(v T) Key { return Key{n: k.n, v: v, desc: k.desc} }
@@ -87,8 +89,12 @@ type KeyDef interface{ keyDef() (node, bool) }
 func KeyOrder(keys ...KeyDef) []OrderTerm {
 	out := make([]OrderTerm, len(keys))
 	for i, k := range keys {
+		if k == nil {
+			out[i] = OrderTerm{n: failNode{fmt.Errorf("%w: nil key in KeyOrder", ErrShape)}}
+			continue
+		}
 		n, desc := k.keyDef()
-		out[i] = OrderTerm{n: n, desc: desc}
+		out[i] = OrderTerm{n: reqNode(n, "KeyOrder"), desc: desc}
 	}
 	return out
 }
@@ -103,7 +109,7 @@ func After(keys ...Key) Pred {
 	case 0:
 		return Pred{}
 	case 1:
-		return Pred{cmpNode{l: keys[0].n, op: keyOp(keys[0]), r: argNode{keys[0].v}}}
+		return Pred{cmpNode{l: reqNode(keys[0].n, "After"), op: keyOp(keys[0]), r: argNode{keys[0].v}}}
 	}
 	same := true
 	for _, k := range keys[1:] {
@@ -115,7 +121,7 @@ func After(keys ...Key) Pred {
 	if same {
 		n := rowCmpNode{op: keyOp(keys[0])}
 		for _, k := range keys {
-			n.l = append(n.l, k.n)
+			n.l = append(n.l, reqNode(k.n, "After"))
 			n.r = append(n.r, argNode{k.v})
 		}
 		return Pred{n}
@@ -124,9 +130,9 @@ func After(keys ...Key) Pred {
 	for i := range keys {
 		parts := make([]Pred, 0, i+1)
 		for _, e := range keys[:i] {
-			parts = append(parts, Pred{cmpNode{l: e.n, op: "=", r: argNode{e.v}}})
+			parts = append(parts, Pred{cmpNode{l: reqNode(e.n, "After"), op: "=", r: argNode{e.v}}})
 		}
-		parts = append(parts, Pred{cmpNode{l: keys[i].n, op: keyOp(keys[i]), r: argNode{keys[i].v}}})
+		parts = append(parts, Pred{cmpNode{l: reqNode(keys[i].n, "After"), op: keyOp(keys[i]), r: argNode{keys[i].v}}})
 		alts[i] = And(parts...)
 	}
 	return Or(alts...)

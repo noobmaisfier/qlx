@@ -26,15 +26,19 @@ var PlanAdvice = ExplainOption{kw: "PLAN_ADVICE", min: 19}
 
 // AdviceTarget is alias_name#occurrence/partition_schema.partition_name@plan_name.
 type AdviceTarget struct {
-	alias      string
-	occurrence int
-	partSchema string
-	partName   string
-	plan       string
+	alias         string
+	occurrence    int
+	hasOccurrence bool
+	partSchema    string
+	partName      string
+	plan          string
 }
 
 // On targets a table of the query by its alias (or its name when unaliased).
 func On(t Table) AdviceTarget {
+	if t == nil {
+		return AdviceTarget{}
+	}
 	r := t.tableRef()
 	a := r.Alias
 	if a == "" {
@@ -48,7 +52,11 @@ func On(t Table) AdviceTarget {
 func OnAlias(alias string) AdviceTarget { return AdviceTarget{alias: alias} }
 
 // Occurrence selects the nth appearance of the relation within its subquery.
-func (a AdviceTarget) Occurrence(n int) AdviceTarget { a.occurrence = n; return a }
+func (a AdviceTarget) Occurrence(n int) AdviceTarget {
+	a.occurrence = n
+	a.hasOccurrence = true
+	return a
+}
 
 // Partition selects a child of a partitioned table.
 func (a AdviceTarget) Partition(schema, name string) AdviceTarget {
@@ -68,10 +76,13 @@ func (a AdviceTarget) text() (string, error) {
 		return "", fmt.Errorf("%w: advice target %q is not a plain identifier", ErrInvalidIdent, a.alias)
 	}
 	s := a.alias
-	if a.occurrence > 0 {
+	if a.hasOccurrence {
+		if a.occurrence <= 0 {
+			return "", fmt.Errorf("%w: occurrence must be >= 1, got %d", ErrShape, a.occurrence)
+		}
 		s += "#" + strconv.Itoa(a.occurrence)
 	}
-	if a.partName != "" {
+	if a.partName != "" || a.partSchema != "" {
 		if !adviceIdent.MatchString(a.partName) || (a.partSchema != "" && !adviceIdent.MatchString(a.partSchema)) {
 			return "", fmt.Errorf("%w: partition %q.%q is not a plain identifier", ErrInvalidIdent, a.partSchema, a.partName)
 		}
@@ -137,6 +148,9 @@ func indexTag(tag string, t AdviceTarget, index string) AdviceItem {
 		return AdviceItem{err: err}
 	}
 	parts := strings.Split(index, ".")
+	if len(parts) > 2 {
+		return AdviceItem{err: fmt.Errorf("%w: index name %q is not a plain identifier", ErrInvalidIdent, index)}
+	}
 	for _, p := range parts {
 		if !adviceIdent.MatchString(p) {
 			return AdviceItem{err: fmt.Errorf("%w: index name %q is not a plain identifier", ErrInvalidIdent, index)}
@@ -193,6 +207,9 @@ func Group(items ...JoinOrderItem) JoinOrderItem { return joinGroup("(", ")", it
 // contain groups.
 func Swappable(items ...JoinOrderItem) JoinOrderItem {
 	for _, it := range items {
+		if it.err != nil {
+			return it
+		}
 		if strings.ContainsAny(it.text, "({") {
 			return JoinOrderItem{err: fmt.Errorf("%w: a {swappable} list cannot contain sublists", ErrShape)}
 		}
@@ -201,6 +218,9 @@ func Swappable(items ...JoinOrderItem) JoinOrderItem {
 }
 
 func joinGroup(open, close string, items []JoinOrderItem) JoinOrderItem {
+	if len(items) < 2 {
+		return JoinOrderItem{err: fmt.Errorf("%w: join group %s...%s needs two or more items", ErrShape, open, close)}
+	}
 	parts := make([]string, len(items))
 	for i, it := range items {
 		if it.err != nil {

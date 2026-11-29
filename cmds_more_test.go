@@ -1,6 +1,7 @@
 package qlx_test
 
 import (
+	"errors"
 	"testing"
 
 	q "github.com/noobmaisfier/qlx"
@@ -36,6 +37,15 @@ func TestMoreCommands(t *testing.T) {
 	}
 	if _, _, err := q.SQL(q.Dialect{Version: q.PG18}, q.RefreshMaterializedView("", "mv").Concurrently().WithNoData()); err == nil {
 		t.Error("CONCURRENTLY + WITH NO DATA must fail")
+	}
+	for name, st := range map[string]q.Statement{
+		"nil Cluster table":        q.Cluster(nil, "users_pkey"),
+		"ReindexSchema with sch":   q.Reindex(q.ReindexSchema, "public", "app"),
+		"ReindexDatabase with sch": q.Reindex(q.ReindexDatabase, "public", "mydb"),
+	} {
+		if _, _, err := q.SQL(q.Dialect{Version: q.PG18}, st); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
+		}
 	}
 }
 

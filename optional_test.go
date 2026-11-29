@@ -64,3 +64,43 @@ func TestOptionalPredicates(t *testing.T) {
 		t.Fatalf("escaped pattern: %v", args[0])
 	}
 }
+
+func TestDateClockOptionalPredicates(t *testing.T) {
+	born := q.NewDateCol[qt.Date](Users.TableRef, "born")
+	opens := q.ClockExpr[qt.TimeOfDay]{Expr: q.NewCol[qt.TimeOfDay](Users.TableRef, "opens_at").Expr}
+	d1 := qt.DateOf(2026, 1, 2)
+	d2 := qt.DateOf(2026, 1, 9)
+	t1 := qt.TimeOfDayOf(9, 0, 0, 0)
+	t2 := qt.TimeOfDayOf(17, 30, 0, 0)
+
+	cases := []struct {
+		name string
+		pred q.Pred
+		want string
+		args int
+	}{
+		{"date unset", born.BetweenIf(qt.Unset[qt.Date](), qt.Unset[qt.Date]()), "", 0},
+		{"date gt", born.GtIf(qt.Of(d1)), `"users"."born" > $1`, 1},
+		{"date lt", born.LtIf(qt.Of(d2)), `"users"."born" < $1`, 1},
+		{"date between", born.BetweenIf(qt.Of(d1), qt.Of(d2)), `"users"."born" >= $1 AND "users"."born" <= $2`, 2},
+		{"clock unset", opens.BetweenIf(qt.Unset[qt.TimeOfDay](), qt.Unset[qt.TimeOfDay]()), "", 0},
+		{"clock gte", opens.GteIf(qt.Of(t1)), `"users"."opens_at" >= $1`, 1},
+		{"clock lte", opens.LteIf(qt.Of(t2)), `"users"."opens_at" <= $1`, 1},
+		{"clock between", opens.BetweenIf(qt.Of(t1), qt.Of(t2)), `"users"."opens_at" >= $1 AND "users"."opens_at" <= $2`, 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			st, args := renderIf(t, q.Select(Users.ID).From(Users).Where(c.pred))
+			if c.want == "" {
+				if strings.Contains(st.SQL, "WHERE") {
+					t.Fatalf("want no WHERE, got %s", st.SQL)
+				}
+			} else if !strings.Contains(st.SQL, c.want) {
+				t.Fatalf("got %s\nwant …%s…", st.SQL, c.want)
+			}
+			if len(args) != c.args {
+				t.Fatalf("args = %d, want %d", len(args), c.args)
+			}
+		})
+	}
+}

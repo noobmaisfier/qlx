@@ -1,6 +1,7 @@
 package qlx_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -32,16 +33,34 @@ func TestPlanAdvice(t *testing.T) {
 	if _, _, err := q.SQL(q.Dialect{Version: q.PG18}, adv.Set(true)); err == nil {
 		t.Fatal("PostgreSQL 18 must be refused")
 	}
-	for _, bad := range []q.AdviceItem{
-		q.SeqScan(),
-		q.SeqScan(q.OnAlias("a b")),
-		q.JoinOrder(q.Rel(q.OnAlias("a"))),
-		q.JoinOrder(q.Rel(q.OnAlias("a")), q.Swappable(q.Group(q.Rel(q.OnAlias("b"))))),
-		q.IndexScan(q.OnAlias("a"), "bad name"),
+	for _, bad := range []struct {
+		name string
+		item q.AdviceItem
+		want error
+	}{
+		{"empty seq scan", q.SeqScan(), q.ErrShape},
+		{"bad alias", q.SeqScan(q.OnAlias("a b")), q.ErrInvalidIdent},
+		{"nil table", q.SeqScan(q.On(nil)), q.ErrInvalidIdent},
+		{"occurrence 0", q.SeqScan(q.OnAlias("a").Occurrence(0)), q.ErrShape},
+		{"occurrence -1", q.SeqScan(q.OnAlias("a").Occurrence(-1)), q.ErrShape},
+		{"partition schema only", q.SeqScan(q.OnAlias("a").Partition("public", "")), q.ErrInvalidIdent},
+		{"single join order", q.JoinOrder(q.Rel(q.OnAlias("a"))), q.ErrShape},
+		{"empty group", q.JoinOrder(q.Rel(q.OnAlias("a")), q.Group()), q.ErrShape},
+		{"single item group", q.JoinOrder(q.Rel(q.OnAlias("a")), q.Group(q.Rel(q.OnAlias("b")))), q.ErrShape},
+		{"empty swappable", q.JoinOrder(q.Rel(q.OnAlias("a")), q.Swappable()), q.ErrShape},
+		{"single item swappable", q.JoinOrder(q.Rel(q.OnAlias("a")), q.Swappable(q.Rel(q.OnAlias("b")))), q.ErrShape},
+		{"swappable containing group", q.JoinOrder(q.Rel(q.OnAlias("a")), q.Swappable(q.Group(q.Rel(q.OnAlias("b")), q.Rel(q.OnAlias("c"))))), q.ErrShape},
+		{"bad index ident", q.IndexScan(q.OnAlias("a"), "bad name"), q.ErrInvalidIdent},
+		{"too many dots index", q.IndexScan(q.OnAlias("a"), "db.public.idx"), q.ErrInvalidIdent},
 	} {
-		if _, err := q.Advice(bad).String(); err == nil {
-			t.Errorf("invalid advice item accepted")
+		if _, err := q.Advice(bad.item).String(); !errors.Is(err, bad.want) {
+			t.Errorf("%s: want %v, got %v", bad.name, bad.want, err)
 		}
+	}
+	// Swappable with 2 valid items renders {b c}.
+	s2, err := q.Advice(q.JoinOrder(q.Rel(q.OnAlias("a")), q.Swappable(q.Rel(q.OnAlias("b")), q.Rel(q.OnAlias("c"))))).String()
+	if err != nil || s2 != "JOIN_ORDER(a {b c})" {
+		t.Fatalf("swappable: %q, %v", s2, err)
 	}
 	if sql, _, err := q.SQL(q.Dialect{Version: q.PG19}, q.Explain(q.Select(Users.ID).From(Users), q.PlanAdvice)); err != nil || !strings.Contains(sql, "PLAN_ADVICE") {
 		t.Fatalf("%q %v", sql, err)

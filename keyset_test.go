@@ -129,6 +129,33 @@ func TestInsertChunks(t *testing.T) {
 	if err != nil || len(cs) != 4 {
 		t.Errorf("big: %d chunks, %v", len(cs), err)
 	}
+	if _, err := base.Chunks([]q.RowAssigner{nil}, 0); !errors.Is(err, q.ErrShape) {
+		t.Errorf("nil first row: want ErrShape, got %v", err)
+	}
+	if _, err := base.Chunks([]q.RowAssigner{row(0), nil}, 0); !errors.Is(err, q.ErrShape) {
+		t.Errorf("nil later row: want ErrShape, got %v", err)
+	}
+}
+
+func TestKeysetNilGuards(t *testing.T) {
+	byID := q.KeyAsc(Users.ID)
+	byCreatedDesc := q.KeyDesc(Users.CreatedAt)
+	d := q.Dialect{Version: q.PG18}
+
+	for name, st := range map[string]q.Statement{
+		"nil KeyAsc":           q.Select(Users.ID).From(Users).OrderBy(q.KeyOrder(q.KeyAsc[int64](nil))...),
+		"nil KeyDesc":          q.Select(Users.ID).From(Users).OrderBy(q.KeyOrder(q.KeyDesc[int64](nil))...),
+		"empty Expr KeyAsc":    q.Select(Users.ID).From(Users).OrderBy(q.KeyOrder(q.KeyAsc(q.Expr[int64]{}))...),
+		"nil KeyOrder item":    q.Select(Users.ID).From(Users).OrderBy(q.KeyOrder(nil)...),
+		"zero Key in KeyOrder": q.Select(Users.ID).From(Users).OrderBy(q.KeyOrder(q.Key{})...),
+		"zero Key After 1":     q.Select(Users.ID).From(Users).Where(q.After(q.Key{})),
+		"zero Key After same":  q.Select(Users.ID).From(Users).Where(q.After(byID.After(1), q.Key{})),
+		"zero Key After mixed": q.Select(Users.ID).From(Users).Where(q.After(byCreatedDesc.After(time.Now()), q.Key{})),
+	} {
+		if _, _, err := q.SQL(d, st); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
+		}
+	}
 }
 
 // rowOf is a two-column insert row.

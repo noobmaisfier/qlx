@@ -164,7 +164,11 @@ func (s ReindexStmt) render(b *builder) {
 	if s.concurrently {
 		b.write("CONCURRENTLY ")
 	}
-	if s.schema != "" && (s.kind == ReindexIndex || s.kind == ReindexTable) {
+	if s.schema != "" {
+		if s.kind != ReindexIndex && s.kind != ReindexTable {
+			b.fail(fmt.Errorf("%w: REINDEX %s does not accept a schema", ErrShape, s.kind))
+			return
+		}
 		b.ident(s.schema)
 		b.write(".")
 	}
@@ -178,9 +182,18 @@ type ClusterStmt struct {
 }
 
 // Cluster is CLUSTER t USING index.
-func Cluster(t Table, index string) ClusterStmt { return ClusterStmt{t.tableRef(), index} }
+func Cluster(t Table, index string) ClusterStmt {
+	if t == nil {
+		return ClusterStmt{index: index}
+	}
+	return ClusterStmt{t: t.tableRef(), index: index}
+}
 
 func (s ClusterStmt) render(b *builder) {
+	if s.t.Name == "" {
+		b.fail(fmt.Errorf("%w: CLUSTER needs a table", ErrShape))
+		return
+	}
 	b.write("CLUSTER ")
 	s.t.renderNoAlias(b, "CLUSTER")
 	b.write(" USING ")
