@@ -2,6 +2,7 @@ package qlx
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/noobmaisfier/qlx/qt"
 )
@@ -77,7 +78,7 @@ func (n aggNode) render(b *builder) {
 	}
 	if n.filter != nil {
 		b.write(" FILTER (WHERE ")
-		n.filter.render(b)
+		b.withoutWindow(func() { n.filter.render(b) })
 		b.write(")")
 	}
 	if n.nullsMode != "" {
@@ -459,9 +460,13 @@ type winNode struct {
 	spec WindowSpec
 }
 
+type windowBodyNode struct{ w WindowSpec }
+
+func (n windowBodyNode) render(b *builder) { n.w.renderBody(b) }
+
 func (n winNode) render(b *builder) {
 	if b.noWindow > 0 {
-		b.fail(fmt.Errorf("%w: window function %s not allowed in WHERE, GROUP BY, HAVING or JOIN conditions", ErrShape, n.call.name))
+		b.fail(fmt.Errorf("%w: window function %s not allowed here", ErrShape, n.call.name))
 		return
 	}
 	b.winCall = true
@@ -525,14 +530,25 @@ func LagN[T any](o Operand[qt.Null[T]]) NullsWinFn[qt.Null[T]] {
 	return nullsCall[qt.Null[T]]("lag", o.exprNode())
 }
 
+type int4ArgNode struct{ n int64 }
+
+func (a int4ArgNode) render(b *builder) {
+	if a.n < math.MinInt32 || a.n > math.MaxInt32 {
+		b.fail(fmt.Errorf("%w: offset %d overflows int32", ErrParams, a.n))
+		return
+	}
+	b.arg(int32(a.n))
+	b.write("::int4")
+}
+
 // LagBy looks n rows back.
 func LagBy[T any](o Operand[T], n int64) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lag", o.exprNode(), argNode{n})
+	return nullsCall[qt.Null[T]]("lag", o.exprNode(), int4ArgNode{n})
 }
 
 // LagDefault looks n rows back and substitutes def when there is none.
 func LagDefault[T any](o Operand[T], n int64, def T) NullsWinFn[T] {
-	return nullsCall[T]("lag", o.exprNode(), argNode{n}, argNode{def})
+	return nullsCall[T]("lag", o.exprNode(), int4ArgNode{n}, argNode{def})
 }
 
 // Lead is the forward-looking counterpart of Lag.
@@ -547,12 +563,12 @@ func LeadN[T any](o Operand[qt.Null[T]]) NullsWinFn[qt.Null[T]] {
 
 // LeadBy looks n rows ahead.
 func LeadBy[T any](o Operand[T], n int64) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lead", o.exprNode(), argNode{n})
+	return nullsCall[qt.Null[T]]("lead", o.exprNode(), int4ArgNode{n})
 }
 
 // LeadDefault looks n rows ahead and substitutes def when there is none.
 func LeadDefault[T any](o Operand[T], n int64, def T) NullsWinFn[T] {
-	return nullsCall[T]("lead", o.exprNode(), argNode{n}, argNode{def})
+	return nullsCall[T]("lead", o.exprNode(), int4ArgNode{n}, argNode{def})
 }
 
 // FirstValue is first_value(expr).

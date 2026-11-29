@@ -13,6 +13,8 @@ func TestInlineLiteralEdges(t *testing.T) {
 		`0::float8`:                            0.0,
 		`(-1.5)::float8`:                       -1.5,
 		`1e+21::float8`:                        1e21,
+		`0.1::float4`:                          float32(0.1),
+		`(-1.5)::float4`:                       float32(-1.5),
 		`'NaN'::float8`:                        math.NaN(),
 		`'-Infinity'::float8`:                  math.Inf(-1),
 		`(-9223372036854775808)`:               int64(math.MinInt64),

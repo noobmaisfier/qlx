@@ -39,6 +39,8 @@ func (q MergeQuery) Using(src FromItem) MergeQuery { q.source = src; return q }
 func (q MergeQuery) On(p Pred) MergeQuery { q.on = p; return q }
 
 // Returning adds RETURNING. merge_action(), OLD and NEW are available.
+//
+// Requires PostgreSQL 17.
 func (q MergeQuery) Returning(items ...ReturningItem) MergeQuery {
 	q.returning = app(q.returning, items...)
 	return q
@@ -104,6 +106,8 @@ type BySourceBuilder struct {
 
 // WhenNotMatchedBySource starts WHEN NOT MATCHED BY SOURCE [AND cond]: a
 // target row without a source row. Only target columns are visible.
+//
+// Requires PostgreSQL 17.
 func (q MergeQuery) WhenNotMatchedBySource(cond ...Pred) BySourceBuilder {
 	return BySourceBuilder{q, And(cond...)}
 }
@@ -128,26 +132,20 @@ func (q MergeQuery) render(b *builder) {
 		b.fail(fmt.Errorf("%w: MERGE needs at least one When clause", ErrShape))
 		return
 	}
-	var ctes []string
-	for _, c := range q.ctes {
-		ctes = append(ctes, c.key())
-	}
-	tgt := append([]string{q.target.key()}, ctes...)
-	src := append([]string{q.source.scopeKey()}, ctes...)
-	both := append(append([]string{}, tgt...), q.source.scopeKey())
+	tgt := []string{q.target.key()}
+	src := []string{q.source.scopeKey()}
+	both := []string{q.target.key(), q.source.scopeKey()}
 
 	renderWith(b, q.ctes)
 	b.write("MERGE INTO ")
 	q.target.renderFrom(b)
 	b.write(" USING ")
-	b.pushScope(ctes...)
+	b.pushScope()
 	q.source.renderFrom(b)
 	b.popScope()
 	b.write(" ON ")
 	b.pushScope(both...)
-	b.noWindow++
-	q.on.n.render(b)
-	b.noWindow--
+	b.withoutWindow(func() { q.on.n.render(b) })
 	b.popScope()
 
 	for _, w := range q.whens {
@@ -167,16 +165,22 @@ func (q MergeQuery) render(b *builder) {
 			return
 		}
 	}
+	if len(q.returning) > 0 {
+		b.need(PG17, "MERGE ... RETURNING")
+	}
 	b.pushScope(both...)
 	renderReturning(b, q.returning)
 	b.popScope()
 }
 
 func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
+	if w.kind == "NOT MATCHED BY SOURCE" {
+		b.need(PG17, "WHEN NOT MATCHED BY SOURCE")
+	}
 	b.write(" WHEN " + w.kind)
 	if w.cond.valid() {
 		b.write(" AND ")
-		w.cond.n.render(b)
+		b.withoutWindow(func() { w.cond.n.render(b) })
 	}
 	b.write(" THEN ")
 	switch w.action {
@@ -191,19 +195,21 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 		}
 		b.write("UPDATE SET ")
 		seen := map[string]bool{}
-		joinParts(b, len(w.sets), func(i int) {
-			a := w.sets[i]
-			if !checkAssignTable(b, q.target, a) {
-				return
-			}
-			if seen[a.col.name] {
-				b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, a.col.name))
-				return
-			}
-			seen[a.col.name] = true
-			b.ident(a.col.name)
-			b.write(" = ")
-			a.val.render(b)
+		b.withoutWindow(func() {
+			joinParts(b, len(w.sets), func(i int) {
+				a := w.sets[i]
+				if !checkAssignTable(b, q.target, a) {
+					return
+				}
+				if seen[a.col.name] {
+					b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, a.col.name))
+					return
+				}
+				seen[a.col.name] = true
+				b.ident(a.col.name)
+				b.write(" = ")
+				a.val.render(b)
+			})
 		})
 	case "insert-default":
 		if len(q.target.Required) > 0 {
@@ -236,7 +242,9 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 		b.write("INSERT (")
 		joinParts(b, len(w.sets), func(i int) { b.ident(w.sets[i].col.name) })
 		b.write(") VALUES (")
-		joinParts(b, len(w.sets), func(i int) { w.sets[i].val.render(b) })
+		b.withoutWindow(func() {
+			joinParts(b, len(w.sets), func(i int) { w.sets[i].val.render(b) })
+		})
 		b.write(")")
 	}
 }

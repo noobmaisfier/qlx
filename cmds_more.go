@@ -182,7 +182,7 @@ func Cluster(t Table, index string) ClusterStmt { return ClusterStmt{t.tableRef(
 
 func (s ClusterStmt) render(b *builder) {
 	b.write("CLUSTER ")
-	s.t.renderFrom(b)
+	s.t.renderNoAlias(b, "CLUSTER")
 	b.write(" USING ")
 	b.ident(s.index)
 }

@@ -265,9 +265,15 @@ func LocalTimestampP(precision int32) TimeExpr[time.Time] {
 
 // ---- subquery forms -------------------------------------------------------
 
-type arraySubNode struct{ q Query }
+type arraySubNode struct {
+	q    Query
+	name string
+}
 
 func (n arraySubNode) render(b *builder) {
+	if !checkSingleColSubquery(b, n.q, n.name, "ArrayFromQuery") {
+		return
+	}
 	b.write("ARRAY(")
 	n.q.render(b)
 	b.write(")")
@@ -275,8 +281,11 @@ func (n arraySubNode) render(b *builder) {
 
 // ArrayFromQuery is ARRAY(SELECT ...): the single output column as an array.
 func ArrayFromQuery[T any](q Query, col typedName[T]) Expr[[]T] {
-	_ = col
-	return Expr[[]T]{arraySubNode{q}}
+	var name string
+	if col != nil {
+		name = col.outName()
+	}
+	return Expr[[]T]{arraySubNode{q: q, name: name}}
 }
 
 type quantNode struct {
@@ -327,20 +336,27 @@ const (
 
 // ---- boolean tests on predicates -----------------------------------------
 
+func boolTestPred(p Pred, op string) Pred {
+	if !p.valid() {
+		return Pred{}
+	}
+	return Pred{boolTestNode{p.n, op}}
+}
+
 // IsNotTrue is p IS NOT TRUE.
-func (p Pred) IsNotTrue() Pred { return Pred{boolTestNode{p.n, "IS NOT TRUE"}} }
+func (p Pred) IsNotTrue() Pred { return boolTestPred(p, "IS NOT TRUE") }
 
 // IsNotFalse is p IS NOT FALSE.
-func (p Pred) IsNotFalse() Pred { return Pred{boolTestNode{p.n, "IS NOT FALSE"}} }
+func (p Pred) IsNotFalse() Pred { return boolTestPred(p, "IS NOT FALSE") }
 
 // IsNotUnknown is p IS NOT UNKNOWN.
-func (p Pred) IsNotUnknown() Pred { return Pred{boolTestNode{p.n, "IS NOT UNKNOWN"}} }
+func (p Pred) IsNotUnknown() Pred { return boolTestPred(p, "IS NOT UNKNOWN") }
 
 // IsUnknown is p IS UNKNOWN.
-func (p Pred) IsUnknown() Pred { return Pred{boolTestNode{p.n, "IS UNKNOWN"}} }
+func (p Pred) IsUnknown() Pred { return boolTestPred(p, "IS UNKNOWN") }
 
 // IsTrue is p IS TRUE.
-func (p Pred) IsTrue() Pred { return Pred{boolTestNode{p.n, "IS TRUE"}} }
+func (p Pred) IsTrue() Pred { return boolTestPred(p, "IS TRUE") }
 
 // IsFalse is p IS FALSE.
-func (p Pred) IsFalse() Pred { return Pred{boolTestNode{p.n, "IS FALSE"}} }
+func (p Pred) IsFalse() Pred { return boolTestPred(p, "IS FALSE") }

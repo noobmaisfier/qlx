@@ -1,0 +1,328 @@
+package qlx_test
+
+import (
+	"errors"
+	"math"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	q "github.com/noobmaisfier/qlx"
+	. "github.com/noobmaisfier/qlx/fixture"
+	"github.com/noobmaisfier/qlx/qt"
+)
+
+func TestPrecedenceAndDoubleNegationFixes(t *testing.T) {
+	d18 := q.Dialect{Version: q.PG18}
+
+	// Test(Pred) inside Eq/Ne must parenthesise comparisons and NOT.
+	st, err := q.Render(d18, q.Select(Users.ID).From(Users).Where(q.Test(Users.ID.Eq(1)).Eq(true)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.SQL, `("users"."id" = $1) = $2`) {
+		t.Errorf("Test(Eq).Eq missing parens: %s", st.SQL)
+	}
+
+	// Not(pred).IsTrue() must parenthesise NOT (...) because IS TRUE binds tighter in PostgreSQL.
+	st, err = q.Render(d18, q.Select(Users.ID).From(Users).Where(q.Not(Users.ID.Eq(1)).IsTrue()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.SQL, `(NOT ("users"."id" = $1)) IS TRUE`) {
+		t.Errorf("Not(Eq).IsTrue missing parens: %s", st.SQL)
+	}
+
+	// Absent Pred.IsTrue() should stay absent rather than panicking.
+	st, err = q.Render(d18, q.Select(Users.ID).From(Users).Where(q.Pred{}.IsTrue()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(st.SQL, "WHERE") {
+		t.Errorf("absent Pred.IsTrue should drop WHERE: %s", st.SQL)
+	}
+
+	// NotNull on PG < 19 unwraps its inner node, so compound arithmetic must still parenthesise.
+	nn := q.NotNull(q.Nullable(Users.Balance.Add(1)))
+	st, err = q.Render(d18, q.Select(q.NumExpr[int64]{Expr: nn}.Mul(2)).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.SQL, `("users"."balance" + $1) * $2`) {
+		t.Errorf("NotNull arithmetic precedence broken on PG18: %s", st.SQL)
+	}
+
+	// Neg().Neg() must never emit "--" (an SQL line comment).
+	st, err = q.Render(d18, q.Select(Users.Balance.Neg().Neg(), Users.ID).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(st.SQL, "--") {
+		t.Errorf("Neg().Neg() emitted SQL comment: %s", st.SQL)
+	}
+	if !strings.Contains(st.SQL, `-(-"users"."balance")`) {
+		t.Errorf("unexpected Neg().Neg() SQL: %s", st.SQL)
+	}
+}
+
+func TestWindowStateAndGroupingFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+
+	// Nested SELECT inside WHERE must reset noWindow so legal subquery windows render.
+	subWin := q.Select(Users.ID).From(Users).Where(
+		q.Exists(q.Select(q.RowNumber().Over(q.Window())).From(Orders)),
+	)
+	if _, err := q.Render(d, subWin); err != nil {
+		t.Fatalf("window in EXISTS subquery failed: %v", err)
+	}
+
+	// Disallowed window positions must fail with ErrShape.
+	badWin := map[string]q.Statement{
+		"UPDATE SET": q.Update(Users).Set(Users.Balance.ToX(q.RowNumber().Over(q.Window()))).Where(Users.ID.Eq(1)),
+		"RETURNING":  q.Update(Users).Set(Users.Balance.To(1)).Where(Users.ID.Eq(1)).Returning(q.RowNumber().Over(q.Window()).As("rn")),
+		"INSERT VALUES": q.InsertInto(Users).Row(Users.Email.To("a@b"), Users.Balance.ToX(q.RowNumber().Over(q.Window()))),
+		"ON CONFLICT DO UPDATE": q.InsertInto(Users).Row(Users.Email.To("a@b")).
+			OnConflict(Users.Email).DoUpdate(Users.Balance.ToX(q.RowNumber().Over(q.Window()))),
+		"FILTER": q.Select(q.CountAll().Filter(q.RowNumber().Over(q.Window()).Eq(1))).From(Users),
+		"MERGE WHEN": q.Merge(Accounts).Using(Users).On(Accounts.ID.EqX(Users.ID)).
+			WhenMatched(q.RowNumber().Over(q.Window()).Eq(1)).ThenDelete(),
+		"MERGE UPDATE": q.Merge(Accounts).Using(Users).On(Accounts.ID.EqX(Users.ID)).
+			WhenMatched().ThenUpdate(Accounts.Balance.ToX(q.RowNumber().Over(q.Window()))),
+		"MERGE INSERT": q.Merge(Accounts).Using(Users).On(Accounts.ID.EqX(Users.ID)).
+			WhenNotMatched().ThenInsert(Accounts.ID.ToX(q.RowNumber().Over(q.Window())), Accounts.Balance.To(0)),
+		"COPY WHERE": q.CopyIn(Users).Where(q.RowNumber().Over(q.Window()).Eq(1)),
+	}
+	for name, st := range badWin {
+		if _, err := q.Render(d, st); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s with window: want ErrShape, got %v", name, err)
+		}
+	}
+
+	// checkGrouping must check WINDOW definitions and DISTINCT ON.
+	w := q.NewWindow("w", q.Window().PartitionBy(Users.Email))
+	if _, err := q.Render(d, q.Select(q.CountAll(), q.RowNumber().Over(w.Spec())).From(Users).Windows(w)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("ungrouped column in named WINDOW: want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.Select(Orders.UserID, q.CountAll()).DistinctOn(Orders.Total).From(Orders).GroupBy(Orders.UserID)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("ungrouped column in DISTINCT ON: want ErrShape, got %v", err)
+	}
+}
+
+func TestCTEAndImplicitLateralScopeFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+	c := q.NewCTE("c", q.Select(Users.ID).From(Users))
+
+	// CTEs not in FROM/JOIN/USING (or only present under a different alias) are out of scope.
+	if _, err := q.Render(d, q.Select(q.RefNum(c, Users.ID)).With(c).From(Orders)); !errors.Is(err, q.ErrScope) {
+		t.Errorf("unreferenced CTE: want ErrScope, got %v", err)
+	}
+	if _, err := q.Render(d, q.Select(q.RefNum(c, Users.ID)).With(c).From(c.As("c2"))); !errors.Is(err, q.ErrScope) {
+		t.Errorf("unaliased ref to aliased CTE: want ErrScope, got %v", err)
+	}
+
+	// Referencing via the alias in FROM works.
+	c2 := c.As("c2")
+	if _, err := q.Render(d, q.Select(q.RefNum(c2, Users.ID)).With(c).From(c2)); err != nil {
+		t.Errorf("aliased CTE in FROM: %v", err)
+	}
+
+	// TableFunc / JSONTable / XMLTable are implicitly LATERAL: cannot see items after them.
+	nField := q.NewField[int64]("n")
+	tf := q.GenerateSeries(q.Val[int64](1), Users.ID).As("g", nField)
+	if _, err := q.Render(d, q.Select(q.Ref(tf, nField)).From(tf).Join(Users).On(q.True)); !errors.Is(err, q.ErrScope) {
+		t.Errorf("TableFunc before Users: want ErrScope, got %v", err)
+	}
+	if _, err := q.Render(d, q.Select(q.Ref(tf, nField)).From(Users).CrossJoin(tf)); err != nil {
+		t.Errorf("TableFunc after Users: %v", err)
+	}
+
+	jtCol := q.JSONColOrdinality(nField)
+	docCol := q.NewCol[qt.RawJSON](Orders.TableRef, "payload")
+	jt := q.JSONTable(docCol, q.Root(), "jt", jtCol)
+	if _, err := q.Render(d, q.Select(q.Ref(jt, nField)).From(jt).Join(Orders).On(q.True)); !errors.Is(err, q.ErrScope) {
+		t.Errorf("JSONTable before Orders: want ErrScope, got %v", err)
+	}
+
+	xmlCol := q.NewCol[qt.XML](Orders.TableRef, "xdoc")
+	xt := q.XMLTable(q.Val("/r"), xmlCol, "xt", q.XMLColOrdinality(nField))
+	if _, err := q.Render(d, q.Select(q.Ref(xt, nField)).From(xt).Join(Orders).On(q.True)); !errors.Is(err, q.ErrScope) {
+		t.Errorf("XMLTable before Orders: want ErrScope, got %v", err)
+	}
+}
+
+func TestParamCastsAndUtilityAliasesFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+
+	// LagBy/LeadBy/LagDefault/LeadDefault cast offset to ::int4 and bind int32.
+	st, err := q.Render(d, q.Select(
+		q.LagBy(Users.Email, 2).Over(q.Window()),
+		q.LeadDefault(Users.Email, 3, "none").Over(q.Window()),
+	).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.SQL, `$1::int4`) || !strings.Contains(st.SQL, `$2::int4`) {
+		t.Errorf("lag/lead offset missing ::int4 cast: %s", st.SQL)
+	}
+	args, err := st.Args()
+	if err != nil || args[0] != int32(2) || args[1] != int32(3) {
+		t.Errorf("lag/lead args = %#v, err=%v; want int32(2), int32(3)", args, err)
+	}
+	if _, err := q.Render(d, q.Select(q.LagBy(Users.Email, math.MaxInt64).Over(q.Window())).From(Users)); !errors.Is(err, q.ErrParams) {
+		t.Errorf("lag overflow: want ErrParams, got %v", err)
+	}
+
+	// pgTypeName supports Interval, Timestamptz, netip.Addr/Prefix, slices.
+	iv := q.NewField[qt.Interval]("iv")
+	ip := q.NewField[netip.Addr]("ip")
+	arr := q.NewField[[]int32]("a")
+	ts := q.NewField[qt.Timestamptz]("ts")
+	vt := q.Values4("v", iv, ip, arr, ts, q.Row4[qt.Interval, netip.Addr, []int32, qt.Timestamptz]{
+		A: qt.Interval{Days: 1},
+		B: netip.MustParseAddr("127.0.0.1"),
+		C: []int32{1, 2},
+		D: qt.TimestamptzOf(time.Unix(0, 0).UTC()),
+	})
+	st, err = q.Render(d, q.Select(q.Ref(vt, iv)).From(vt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`$1::interval`, `$2::inet`, `$3::int4[]`, `$4::timestamptz`} {
+		if !strings.Contains(st.SQL, want) {
+			t.Errorf("VALUES missing cast %s in %s", want, st.SQL)
+		}
+	}
+
+	// ArgT(Val(qt.None[T]()), ...) still casts to target PgType.
+	st, err = q.Render(d, q.Select(q.FuncCall[qt.Null[int32]]("pg_catalog", "length", q.ArgT(q.Val(qt.None[string]()), q.PgText))).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.SQL, `CAST($1 AS text)`) {
+		t.Errorf("ArgT(Val(None)) missing CAST: %s", st.SQL)
+	}
+
+	// Utility commands reject aliased tables.
+	u := Users.As("u")
+	for name, stmt := range map[string]q.Statement{
+		"Truncate":  q.Truncate(u),
+		"LockTable": q.LockTable(q.LockAccessShare, false, u),
+		"Vacuum":    q.Vacuum(nil, q.Target(u)),
+		"CopyIn":    q.CopyIn(u),
+		"CopyOut":   q.CopyTableOut(u),
+		"Grant":     q.Grant(q.PrivSelect).OnTables(u).To(q.PublicRole),
+		"Cluster":   q.Cluster(u, "idx"),
+		"Repack":    q.Repack(nil, u, ""),
+	} {
+		if _, err := q.Render(q.Dialect{Version: q.PG19}, stmt); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s with aliased table: want ErrShape, got %v", name, err)
+		}
+	}
+}
+
+func TestShapeValidationAndNilGuardFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+
+	if _, err := q.Render(d, q.Select(q.JSONArray(Users.ID).OrderBy(Users.ID.Asc()).Expr()).From(Users)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("JSONArray.OrderBy: want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.InsertInto(Users).Row(Users.Email.To("a@b")).
+		OnConflict(Users.Email).DoUpdate(Users.Balance.To(1), Users.Balance.To(2))); !errors.Is(err, q.ErrShape) {
+		t.Errorf("DoUpdate duplicate col: want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.InsertInto(Users).Row(Users.Email.To("a@b")).
+		OnConflict(Users.Email).DoNothing().ForUpdate()); !errors.Is(err, q.ErrShape) {
+		t.Errorf("DoNothing.ForUpdate: want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.InsertInto(Users).Row(Users.Email.To("a@b")).ForUpdate()); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Insert.ForUpdate without OnConflict: want ErrShape, got %v", err)
+	}
+
+	treeSearch := q.Recursive("t", q.Select(Users.ID).From(Users), func(self q.CTE) q.Query {
+		return q.Select(Users.ID).From(Users)
+	}).SearchDepthFirst("ord")
+	if _, err := q.Render(d, q.Select(q.RefNum(treeSearch, Users.ID)).With(treeSearch).From(treeSearch)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("SearchDepthFirst without BY columns: want ErrShape, got %v", err)
+	}
+	treeCycle := q.Recursive("t", q.Select(Users.ID).From(Users), func(self q.CTE) q.Query {
+		return q.Select(Users.ID).From(Users)
+	}).Cycle("mark", "path")
+	if _, err := q.Render(d, q.Select(q.RefNum(treeCycle, Users.ID)).With(treeCycle).From(treeCycle)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Cycle without BY columns: want ErrShape, got %v", err)
+	}
+
+	// Nil statements / operands must return ErrShape rather than panic.
+	if _, _, err := q.DefaultShapes.Resolve(d, nil); !errors.Is(err, q.ErrShape) {
+		t.Errorf("DefaultShapes.Resolve(nil): want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.Prepare("p", nil)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Prepare(nil): want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.Explain(nil)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Explain(nil): want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.Tagged("t", nil)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Tagged(nil): want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.Union(nil, q.Select(Users.ID).From(Users))); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Union(nil, ...): want ErrShape, got %v", err)
+	}
+	badRec := q.Recursive("t", nil, nil)
+	if _, err := q.Render(d, q.Select(Users.ID).With(badRec).From(Users)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Recursive(nil, nil): want ErrShape, got %v", err)
+	}
+
+	// Distinct + DistinctOn must fail with ErrShape.
+	if _, err := q.Render(d, q.Select(Users.ID).From(Users).Distinct().DistinctOn(Users.Email)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("Distinct + DistinctOn: want ErrShape, got %v", err)
+	}
+
+	// ArrayFromQuery validates single column name/count like Scalar.
+	if _, err := q.Render(d, q.Select(q.ArrayFromQuery(q.Select(Users.ID, Users.Email).From(Users), Users.Email).As("es"))); !errors.Is(err, q.ErrShape) {
+		t.Errorf("ArrayFromQuery with 2 columns: want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.Select(q.ArrayFromQuery(q.Select(Users.ID).From(Users), Users.Email).As("es"))); !errors.Is(err, q.ErrShape) {
+		t.Errorf("ArrayFromQuery with wrong column: want ErrShape, got %v", err)
+	}
+	if _, err := q.Render(d, q.Select(q.ArrayFromQuery(q.Select(Users.Email).From(Users), Users.Email).As("es"))); err != nil {
+		t.Errorf("ArrayFromQuery valid: %v", err)
+	}
+
+	// MERGE RETURNING and WHEN NOT MATCHED BY SOURCE require PostgreSQL 17.
+	d16 := q.Dialect{Version: q.PG16}
+	if _, err := q.Render(d16, q.Merge(Accounts).Using(Users).On(Accounts.ID.EqX(Users.ID)).WhenMatched().ThenDelete().Returning(Accounts.ID)); !errors.Is(err, q.ErrUnsupportedByServer) {
+		t.Errorf("MERGE RETURNING on PG16: want ErrUnsupportedByServer, got %v", err)
+	}
+	if _, err := q.Render(d16, q.Merge(Accounts).Using(Users).On(Accounts.ID.EqX(Users.ID)).WhenNotMatchedBySource().ThenDelete()); !errors.Is(err, q.ErrUnsupportedByServer) {
+		t.Errorf("WHEN NOT MATCHED BY SOURCE on PG16: want ErrUnsupportedByServer, got %v", err)
+	}
+}
+
+func TestCoreFixesAcceptOnPostgres(t *testing.T) {
+	env, _ := pgEnv(t)
+	d := q.Dialect{Version: q.PG18}
+
+	iv := q.NewField[qt.Interval]("iv")
+	vt := q.Values1("v", iv, qt.Interval{Days: 1})
+
+	stmts := map[string]q.Statement{
+		"Test(Eq).Eq":     q.Select(Users.ID).From(Users).Where(q.Test(Users.ID.Eq(1)).Eq(true)),
+		"Not(Eq).IsTrue":  q.Select(Users.ID).From(Users).Where(q.Not(Users.ID.Eq(1)).IsTrue()),
+		"NotNull arith":   q.Select(q.NumExpr[int64]{Expr: q.NotNull(q.Nullable(Users.Balance.Add(1)))}.Mul(2)).From(Users),
+		"Neg().Neg()":     q.Select(Users.Balance.Neg().Neg(), Users.ID).From(Users),
+		"EXISTS(window)":  q.Select(Users.ID).From(Users).Where(q.Exists(q.Select(q.RowNumber().Over(q.Window())).From(Orders))),
+		"LagBy/LeadBy":    q.Select(q.LagBy(Users.Email, 2).Over(q.Window()), q.LeadDefault(Users.Email, 3, "x").Over(q.Window())).From(Users),
+		"Values Interval": q.Select(q.Ref(vt, iv)).From(vt),
+		"ArgT(Val(None))": q.Select(q.FuncCall[qt.Null[int32]]("pg_catalog", "length", q.ArgT(q.Val(qt.None[string]()), q.PgText))).From(Users),
+	}
+	for name, stmt := range stmts {
+		st, err := q.Render(d, stmt)
+		if err != nil {
+			t.Fatalf("%s render: %v", name, err)
+		}
+		if err := prepare(env, st.SQL); err != nil {
+			t.Errorf("%s rejected by PostgreSQL:\n%s\n%v", name, st.SQL, err)
+		}
+	}
+}

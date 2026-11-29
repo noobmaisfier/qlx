@@ -236,7 +236,7 @@ func (c CopyFromStdin) render(b *builder) {
 	b.pushScope(c.t.key())
 	defer b.popScope()
 	b.write("COPY ")
-	c.t.renderFrom(b)
+	c.t.renderNoAlias(b, "COPY")
 	if len(c.cols) > 0 {
 		b.write(" (")
 		b.identList(colNamesOf(c.t, c.cols, b))
@@ -246,7 +246,9 @@ func (c CopyFromStdin) render(b *builder) {
 	renderCopyOptions(b, c.opts, true)
 	if c.where.valid() {
 		b.write(" WHERE ")
-		b.noParams(c.inline, "COPY FROM ... WHERE", func() { c.where.n.render(b) })
+		b.withoutWindow(func() {
+			b.noParams(c.inline, "COPY FROM ... WHERE", func() { c.where.n.render(b) })
+		})
 	}
 }
 
@@ -285,7 +287,7 @@ func (c CopyOut) render(b *builder) {
 		b.noParams(c.inline, "COPY (query)", func() { c.q.render(b) })
 		b.write(")")
 	} else {
-		c.t.renderFrom(b)
+		c.t.renderNoAlias(b, "COPY")
 		if len(c.cols) > 0 {
 			b.write(" (")
 			b.identList(colNamesOf(*c.t, c.cols, b))
@@ -322,7 +324,7 @@ func (m MaintTarget) render(b *builder) {
 		b.need(PG18, "ONLY with VACUUM/ANALYZE")
 		b.write("ONLY ")
 	}
-	m.t.renderFrom(b)
+	m.t.renderNoAlias(b, "VACUUM/ANALYZE")
 	if len(m.cols) > 0 {
 		b.write(" (")
 		b.identList(colNamesOf(m.t, m.cols, b))
@@ -420,7 +422,7 @@ func Repack(opts []RepackOption, t Table, usingIndex string) Command {
 		}
 		if t != nil {
 			b.write(" ")
-			t.tableRef().renderFrom(b)
+			t.tableRef().renderNoAlias(b, "REPACK")
 			if usingIndex != "" {
 				b.write(" USING INDEX ")
 				b.ident(usingIndex)
@@ -493,7 +495,7 @@ func (s TruncateStmt) render(b *builder) {
 		if s.only {
 			b.write("ONLY ")
 		}
-		t.renderFrom(b)
+		t.renderNoAlias(b, "TRUNCATE")
 	}
 	if s.restart {
 		b.write(" RESTART IDENTITY")
@@ -530,7 +532,7 @@ func LockTable(mode LockMode, noWait bool, ts ...Table) Command {
 			return
 		}
 		b.write("LOCK TABLE ")
-		joinParts(b, len(ts), func(i int) { ts[i].tableRef().renderFrom(b) })
+		joinParts(b, len(ts), func(i int) { ts[i].tableRef().renderNoAlias(b, "LOCK TABLE") })
 		b.write(" IN " + string(mode) + " MODE")
 		if noWait {
 			b.write(" NOWAIT")
@@ -632,7 +634,7 @@ func (g GrantStmt) render(b *builder) {
 		b.write(string(p))
 	}
 	b.write(" ON ")
-	joinParts(b, len(g.tables), func(i int) { g.tables[i].renderFrom(b) })
+	joinParts(b, len(g.tables), func(i int) { g.tables[i].renderNoAlias(b, "GRANT/REVOKE") })
 	if g.revoke {
 		b.write(" FROM ")
 	} else {

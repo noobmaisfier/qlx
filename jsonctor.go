@@ -34,6 +34,10 @@ func (n jsonCtor) render(b *builder) {
 		b.fail(fmt.Errorf("%w: FILTER on %s", ErrShape, n.fn))
 		return
 	}
+	if len(n.order) > 0 && n.fn != "JSON_ARRAYAGG" {
+		b.fail(fmt.Errorf("%w: ORDER BY on %s", ErrShape, n.fn))
+		return
+	}
 	if n.fn == "JSON_OBJECTAGG" || n.fn == "JSON_ARRAYAGG" {
 		b.sawAgg = true
 		b.aggDepth++
@@ -79,7 +83,7 @@ func (n jsonCtor) render(b *builder) {
 	b.write(")")
 	if n.filter != nil {
 		b.write(" FILTER (WHERE ")
-		n.filter.render(b)
+		b.withoutWindow(func() { n.filter.render(b) })
 		b.write(")")
 	}
 }

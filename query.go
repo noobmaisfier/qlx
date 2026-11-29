@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"time"
 
 	"github.com/noobmaisfier/qlx/qt"
 )
@@ -155,10 +154,15 @@ type SetQuery struct {
 	offset *int64
 }
 
-func (SetQuery) queryNode()                         {}
-func (SetQuery) cteBody()                           {}
-func (s SetQuery) outNames() []string               { return s.l.outNames() }
-func (s SetQuery) needsParens() bool                { return true }
+func (SetQuery) queryNode() {}
+func (SetQuery) cteBody()   {}
+func (s SetQuery) outNames() []string {
+	if s.l == nil {
+		return nil
+	}
+	return s.l.outNames()
+}
+func (s SetQuery) needsParens() bool { return true }
 func (s SetQuery) OrderBy(ts ...OrderTerm) SetQuery { s.order = app(s.order, ts...); return s }
 func (s SetQuery) Limit(n int64) SetQuery           { s.limit = &n; return s }
 func (s SetQuery) Offset(n int64) SetQuery          { s.offset = &n; return s }
@@ -190,6 +194,10 @@ func renderOperand(b *builder, q Query) {
 }
 
 func (s SetQuery) render(b *builder) {
+	if s.l == nil || s.r == nil {
+		b.fail(fmt.Errorf("%w: %s requires two queries", ErrShape, s.op))
+		return
+	}
 	if ln, rn := len(s.l.outNames()), len(s.r.outNames()); ln != rn {
 		b.fail(fmt.Errorf("%w: %s operands have %d and %d columns", ErrShape, s.op, ln, rn))
 		return
@@ -286,8 +294,13 @@ func NewCTE(name string, body CTEBody) CTE { return CTE{name: name, body: body} 
 // receives the CTE itself so it can select from it. Every column of the
 // anchor needs a name (an alias, or a plain column).
 func Recursive(name string, anchor Query, step func(self CTE) Query) CTE {
-	self := CTE{name: name, recursive: true, anchor: anchor, unionAll: true, cols: anchor.outNames()}
-	self.step = step(self)
+	self := CTE{name: name, recursive: true, anchor: anchor, unionAll: true}
+	if anchor != nil {
+		self.cols = anchor.outNames()
+	}
+	if step != nil {
+		self.step = step(self)
+	}
 	return self
 }
 
@@ -404,6 +417,10 @@ func (c CTE) renderDef(b *builder) {
 	}
 	b.write("(")
 	if c.recursive {
+		if c.anchor == nil || c.step == nil {
+			b.fail(fmt.Errorf("%w: recursive CTE %q needs both an anchor and a step query", ErrShape, c.name))
+			return
+		}
 		renderOperand(b, c.anchor)
 		if c.unionAll {
 			b.write(" UNION ALL ")
@@ -424,6 +441,10 @@ func (c CTE) renderDef(b *builder) {
 			b.fail(fmt.Errorf("%w: SEARCH needs a recursive CTE", ErrShape))
 			return
 		}
+		if len(s.by) == 0 {
+			b.fail(fmt.Errorf("%w: SEARCH requires at least one BY column", ErrShape))
+			return
+		}
 		if s.breadth {
 			b.write(" SEARCH BREADTH FIRST BY ")
 		} else {
@@ -436,6 +457,10 @@ func (c CTE) renderDef(b *builder) {
 	if cy := c.cycle; cy != nil {
 		if !c.recursive {
 			b.fail(fmt.Errorf("%w: CYCLE needs a recursive CTE", ErrShape))
+			return
+		}
+		if len(cy.by) == 0 {
+			b.fail(fmt.Errorf("%w: CYCLE requires at least one BY column", ErrShape))
 			return
 		}
 		b.write(" CYCLE ")
@@ -554,125 +579,13 @@ func Values4[A, B, C, D any](alias string, a Field[A], b Field[B], c Field[C], d
 // placeholder where the server cannot infer one (VALUES lists).
 func pgTypeName(v any) (string, bool) {
 	v = normalizeArg(v)
-	switch v.(type) {
-	case int16:
-		return "int2", true
-	case int32:
-		return "int4", true
-	case int64, int:
-		return "int8", true
-	case float32:
-		return "float4", true
-	case float64:
-		return "float8", true
-	case string:
-		return "text", true
-	case bool:
-		return "bool", true
-	case []byte:
-		return "bytea", true
-	case time.Time:
-		return "timestamptz", true
-	case qt.LocalTime:
-		return "timestamp", true
-	case qt.Date:
-		return "date", true
-	case qt.XML:
-		return "xml", true
-	case qt.Char:
-		return `"char"`, true
-	case qt.TSVector:
-		return "tsvector", true
-	case qt.TSQuery:
-		return "tsquery", true
-	case qt.Bit:
-		return "varbit", true
-	case qt.Point:
-		return "point", true
-	case qt.Line:
-		return "line", true
-	case qt.Lseg:
-		return "lseg", true
-	case qt.Box:
-		return "box", true
-	case qt.Path:
-		return "path", true
-	case qt.Polygon:
-		return "polygon", true
-	case qt.Circle:
-		return "circle", true
-	case qt.Money:
-		return "money", true
-	case qt.MacAddr:
-		return "macaddr", true
-	case qt.MacAddr8:
-		return "macaddr8", true
-	case qt.LSN:
-		return "pg_lsn", true
-	case qt.RegClass:
-		return "regclass", true
-	case qt.RegType:
-		return "regtype", true
-	case qt.RegProc:
-		return "regproc", true
-	case qt.RegProcedure:
-		return "regprocedure", true
-	case qt.RegOper:
-		return "regoper", true
-	case qt.RegOperator:
-		return "regoperator", true
-	case qt.RegNamespace:
-		return "regnamespace", true
-	case qt.RegRole:
-		return "regrole", true
-	case qt.RegConfig:
-		return "regconfig", true
-	case qt.RegDict:
-		return "regdictionary", true
-	case qt.Xid:
-		return "xid", true
-	case qt.Xid8:
-		return "xid8", true
-	case qt.Cid:
-		return "cid", true
-	case qt.Tid:
-		return "tid", true
-	case qt.JSONPath:
-		return "jsonpath", true
-	case qt.ACLItem:
-		return "aclitem", true
-	case qt.OIDVector:
-		return "oidvector", true
-	case qt.Int2Vector:
-		return "int2vector", true
-	case qt.Oid8:
-		return "oid8", true
-	case qt.Snapshot:
-		return "pg_snapshot", true
-	case qt.NodeTree:
-		return "pg_node_tree", true
-	case qt.RefCursor:
-		return "refcursor", true
-	case qt.RegCollation:
-		return "regcollation", true
-	case qt.RegDatabase:
-		return "regdatabase", true
-	case qt.NDistinct:
-		return "pg_ndistinct", true
-	case qt.Dependencies:
-		return "pg_dependencies", true
-	case qt.MCVList:
-		return "pg_mcv_list", true
-	case qt.TimeOfDay:
-		return "time", true
-	case qt.TimeTZ:
-		return "timetz", true
-	case qt.Numeric:
-		return "numeric", true
-	case nil:
+	if v == nil {
 		return "", false
 	}
 	rt := reflect.TypeOf(v)
+	if name, ok := pgNameOfType(rt); ok {
+		return name, true
+	}
 	switch rt.Kind() {
 	case reflect.Int16:
 		return "int2", true
@@ -680,14 +593,14 @@ func pgTypeName(v any) (string, bool) {
 		return "int4", true
 	case reflect.Int64, reflect.Int:
 		return "int8", true
+	case reflect.Float32:
+		return "float4", true
+	case reflect.Float64:
+		return "float8", true
 	case reflect.String:
 		return "text", true
 	case reflect.Bool:
 		return "bool", true
-	case reflect.Array:
-		if rt.Len() == 16 && rt.Elem().Kind() == reflect.Uint8 {
-			return "uuid", true // [16]byte and the standard library's uuid.UUID
-		}
 	}
 	return "", false
 }
@@ -750,15 +663,26 @@ func (s SampledTable) renderFrom(b *builder) {
 // Scalar subqueries
 // ---------------------------------------------------------------------------
 
+func checkSingleColSubquery(b *builder, q Query, name, what string) bool {
+	if q == nil {
+		b.fail(fmt.Errorf("%w: %s has nil query", ErrShape, what))
+		return false
+	}
+	cols := q.outNames()
+	if name == "" || len(cols) != 1 || cols[0] != name {
+		b.fail(fmt.Errorf("%w: %s must select exactly the column %q", ErrShape, what, name))
+		return false
+	}
+	return true
+}
+
 type scalarNode struct {
 	q    Query
 	name string
 }
 
 func (n scalarNode) render(b *builder) {
-	cols := n.q.outNames()
-	if len(cols) != 1 || cols[0] != n.name {
-		b.fail(fmt.Errorf("%w: scalar subquery must select exactly the column %q", ErrShape, n.name))
+	if !checkSingleColSubquery(b, n.q, n.name, "scalar subquery") {
 		return
 	}
 	b.write("(")

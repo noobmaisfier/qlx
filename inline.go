@@ -67,18 +67,22 @@ func inlineLiteral(v any) (string, error) {
 		return strconv.FormatUint(rv.Uint(), 10), nil
 	case reflect.Float32, reflect.Float64:
 		f := rv.Float()
+		bits, cast := 64, "::float8"
+		if rv.Kind() == reflect.Float32 {
+			bits, cast = 32, "::float4"
+		}
 		switch {
 		case math.IsNaN(f):
-			return "'NaN'::float8", nil
+			return "'NaN'" + cast, nil
 		case math.IsInf(f, 1):
-			return "'Infinity'::float8", nil
+			return "'Infinity'" + cast, nil
 		case math.IsInf(f, -1):
-			return "'-Infinity'::float8", nil
+			return "'-Infinity'" + cast, nil
 		}
 		if f == 0 && math.Signbit(f) { // (-0)::float8 would be an integer 0, which has no sign
-			return "'-0'::float8", nil
+			return "'-0'" + cast, nil
 		}
-		return parenNeg(strconv.FormatFloat(f, 'g', -1, 64)) + "::float8", nil
+		return parenNeg(strconv.FormatFloat(f, 'g', -1, bits)) + cast, nil
 	case reflect.String:
 		s := rv.String()
 		if !safeLit.MatchString(s) || strings.ContainsAny(s, `'\`) {

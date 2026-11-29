@@ -205,6 +205,10 @@ func (q SelectQuery) render(b *builder) {
 		b.fail(fmt.Errorf("%w: JOIN without FROM", ErrShape))
 		return
 	}
+	if q.distinct && len(q.distinctOn) > 0 {
+		b.fail(fmt.Errorf("%w: Distinct and DistinctOn cannot be combined", ErrShape))
+		return
+	}
 	if q.limit != nil && q.fetch != nil {
 		b.fail(fmt.Errorf("%w: Limit and FetchFirst cannot be combined", ErrShape))
 		return
@@ -224,10 +228,7 @@ func (q SelectQuery) render(b *builder) {
 	}
 	renderWith(b, q.ctes)
 
-	keys := make([]string, 0, len(q.ctes)+len(q.joins)+1) // one allocation, not one per append
-	for _, c := range q.ctes {
-		keys = append(keys, c.key())
-	}
+	keys := make([]string, 0, len(q.joins)+1)
 	if q.from != nil {
 		keys = append(keys, q.from.scopeKey())
 	}
@@ -237,9 +238,11 @@ func (q SelectQuery) render(b *builder) {
 	b.pushScope(keys...)
 	defer b.popScope()
 
-	savedHook, savedDepth, savedAgg := b.colHook, b.aggDepth, b.sawAgg
-	b.colHook, b.aggDepth, b.sawAgg = nil, 0, false // a nested SELECT is checked on its own
-	defer func() { b.colHook, b.aggDepth, b.sawAgg = savedHook, savedDepth, savedAgg }()
+	savedHook, savedDepth, savedAgg, savedNoWin := b.colHook, b.aggDepth, b.sawAgg, b.noWindow
+	b.colHook, b.aggDepth, b.sawAgg, b.noWindow = nil, 0, false, 0 // a nested SELECT is checked on its own
+	defer func() {
+		b.colHook, b.aggDepth, b.sawAgg, b.noWindow = savedHook, savedDepth, savedAgg, savedNoWin
+	}()
 	savedWin := b.windows
 	b.windows = nil
 	for _, w := range q.windows {
@@ -260,35 +263,30 @@ func (q SelectQuery) render(b *builder) {
 
 	if q.from != nil {
 		b.write(" FROM ")
-		nc := len(q.ctes)
-		b.renderFromItem(q.from, keys[:nc]) // a LATERAL first item sees nothing of this FROM
+		b.renderFromItem(q.from, nil) // a LATERAL first item sees nothing of this FROM
 		for ji, j := range q.joins {
 			b.write(" " + j.kind + " ")
-			b.renderFromItem(j.item, keys[:nc+1+ji])
+			b.renderFromItem(j.item, keys[:1+ji])
 			if j.kind != "CROSS JOIN" {
 				if !j.on.valid() {
 					b.fail(fmt.Errorf("%w: %s needs a condition", ErrShape, j.kind))
 					return
 				}
 				b.write(" ON ")
-				b.noWindow++
 				// an ON clause sees the items up to and including its own join
-				b.withVisible(keys[:nc+2+ji], func() { j.on.n.render(b) })
-				b.noWindow--
+				b.withoutWindow(func() {
+					b.withVisible(keys[:2+ji], func() { j.on.n.render(b) })
+				})
 			}
 		}
 	}
 	if renderAndBegin(q.where) {
 		b.write(" WHERE ")
-		b.noWindow++
-		renderAnd(b, q.where)
-		b.noWindow--
+		b.withoutWindow(func() { renderAnd(b, q.where) })
 	}
 	if len(q.group) > 0 {
 		b.write(" GROUP BY ")
-		b.noWindow++
-		joinParts(b, len(q.group), func(i int) { q.group[i].valueNode().render(b) })
-		b.noWindow--
+		b.withoutWindow(func() { joinParts(b, len(q.group), func(i int) { q.group[i].valueNode().render(b) }) })
 	}
 	var hvBuf [4]node
 	hv := hvBuf[:0]
@@ -299,13 +297,13 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if len(hv) > 0 {
 		b.write(" HAVING ")
-		b.noWindow++
-		if len(hv) == 1 {
-			hv[0].render(b)
-		} else {
-			renderLogic(b, "AND", hv)
-		}
-		b.noWindow--
+		b.withoutWindow(func() {
+			if len(hv) == 1 {
+				hv[0].render(b)
+			} else {
+				renderLogic(b, "AND", hv)
+			}
+		})
 	}
 	if len(q.windows) > 0 {
 		b.write(" WINDOW ")
@@ -382,10 +380,16 @@ func (q SelectQuery) checkGrouping(b *builder) {
 	for _, it := range q.items {
 		exprs = append(exprs, it.selectNode())
 	}
+	for _, d := range q.distinctOn {
+		exprs = append(exprs, d.valueNode())
+	}
 	for _, h := range q.having {
 		if n := h.havingNode(); n != nil {
 			exprs = append(exprs, n)
 		}
+	}
+	for _, w := range q.windows {
+		exprs = append(exprs, windowBodyNode{w.spec})
 	}
 	for _, o := range q.order {
 		exprs = append(exprs, o.n)

@@ -441,6 +441,13 @@ type unaryNode struct {
 
 func (n unaryNode) render(b *builder) {
 	b.write(n.op)
+	if _, neg := n.n.(unaryNode); neg {
+		// Parenthesise nested unary "-" so "--" never turns into an SQL comment.
+		b.write("(")
+		n.n.render(b)
+		b.write(")")
+		return
+	}
 	wrapIfCompound(b, n.n)
 }
 

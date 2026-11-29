@@ -115,6 +115,10 @@ func Explain(s Statement, opts ...ExplainOption) Command {
 			b.write(")")
 		}
 		b.write(" ")
+		if s == nil {
+			b.fail(fmt.Errorf("%w: nil statement", ErrShape))
+			return
+		}
 		s.render(b)
 	})
 }
@@ -145,6 +149,10 @@ func Declare[T any](p Param[T], t PgType[T]) ParamDecl { return ParamDecl{p.id, 
 func Prepare(name string, s Statement, decls ...ParamDecl) Command {
 	decls = slices.Clone(decls)
 	return cmd(func(b *builder) {
+		if s == nil {
+			b.fail(fmt.Errorf("%w: nil statement", ErrShape))
+			return
+		}
 		nb := newBuilder(Dialect{Version: b.version})
 		s.render(nb)
 		if nb.err != nil {

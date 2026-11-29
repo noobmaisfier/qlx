@@ -150,6 +150,10 @@ func (n namedStmt) render(b *builder) {
 		b.fail(fmt.Errorf("%w: query name %q", ErrInvalidIdent, n.name))
 		return
 	}
+	if n.s == nil {
+		b.fail(fmt.Errorf("%w: nil statement", ErrShape))
+		return
+	}
 	b.write("/* qlx: " + n.name + " */ ")
 	n.s.render(b)
 }

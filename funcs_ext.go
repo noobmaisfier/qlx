@@ -2,6 +2,7 @@ package qlx
 
 import (
 	"fmt"
+	"net/netip"
 	"reflect"
 	"strings"
 	"time"
@@ -108,9 +109,15 @@ type placeholderTyped struct {
 }
 
 func (p placeholderTyped) render(b *builder) {
-	switch p.n.(type) {
+	switch n := p.n.(type) {
 	case argNode, paramNode:
 		castNode{p.n, p.t}.render(b)
+	case typedArgNode:
+		if _, ok := pgTypeName(n.v); ok {
+			n.render(b)
+		} else {
+			castNode{argNode{n.v}, p.t}.render(b)
+		}
 	default:
 		p.n.render(b)
 	}
@@ -169,12 +176,18 @@ func pgNameOfType(t reflect.Type) (string, bool) {
 		return "bool", true
 	case reflect.TypeFor[[]byte]():
 		return "bytea", true
-	case reflect.TypeFor[time.Time]():
+	case reflect.TypeFor[time.Time](), reflect.TypeFor[qt.Timestamptz]():
 		return "timestamptz", true
 	case reflect.TypeFor[qt.LocalTime]():
 		return "timestamp", true
 	case reflect.TypeFor[qt.Date]():
 		return "date", true
+	case reflect.TypeFor[qt.Interval]():
+		return "interval", true
+	case reflect.TypeFor[netip.Addr]():
+		return "inet", true
+	case reflect.TypeFor[netip.Prefix]():
+		return "cidr", true
 	case reflect.TypeFor[qt.XML]():
 		return "xml", true
 	case reflect.TypeFor[qt.Char]():

@@ -37,7 +37,9 @@ func renderReturning(b *builder, items []ReturningItem) {
 		return
 	}
 	b.write(" RETURNING ")
-	joinParts(b, len(items), func(i int) { items[i].returningNode().render(b) })
+	b.withoutWindow(func() {
+		joinParts(b, len(items), func(i int) { items[i].returningNode().render(b) })
+	})
 }
 
 func renderWhere(b *builder, ps []Pred) bool {
@@ -46,17 +48,12 @@ func renderWhere(b *builder, ps []Pred) bool {
 		return false
 	}
 	b.write(" WHERE ")
-	b.noWindow++
-	w.n.render(b)
-	b.noWindow--
+	b.withoutWindow(func() { w.n.render(b) })
 	return true
 }
 
-func scopeKeysOf(ctes []CTE, t TableRef, items []FromItem) []string {
+func scopeKeysOf(t TableRef, items []FromItem) []string {
 	keys := []string{t.key()}
-	for _, c := range ctes {
-		keys = append(keys, c.key())
-	}
 	for _, it := range items {
 		keys = append(keys, it.scopeKey())
 	}
@@ -188,6 +185,7 @@ func (c ConflictBuilder) DoSelect() InsertQuery { return c.with(conflictClause{a
 
 func (q InsertQuery) lockExisting(strength string) InsertQuery {
 	if q.conflict == nil {
+		q.conflict = &conflictClause{lock: strength}
 		return q
 	}
 	cc := *q.conflict
@@ -214,8 +212,7 @@ func (q InsertQuery) checkRequired(b *builder, have map[string]bool) bool {
 
 func (q InsertQuery) render(b *builder) {
 	renderWith(b, q.ctes)
-	keys := scopeKeysOf(q.ctes, q.table, nil)
-	b.pushScope(keys...)
+	b.pushScope(q.table.key())
 	defer b.popScope()
 
 	switch {
@@ -349,7 +346,9 @@ func (q InsertQuery) renderRows(b *builder) bool {
 		for _, a := range r {
 			ordered[pos[a.col.name]] = a
 		}
-		joinParts(b, len(ordered), func(i int) { ordered[i].val.render(b) })
+		b.withoutWindow(func() {
+			joinParts(b, len(ordered), func(i int) { ordered[i].val.render(b) })
+		})
 		b.write(")")
 	}
 	return true
@@ -359,6 +358,10 @@ func (q InsertQuery) renderConflict(b *builder) bool {
 	c := q.conflict
 	if c == nil {
 		return true
+	}
+	if c.lock != "" && c.action != "select" {
+		b.fail(fmt.Errorf("%w: FOR %s only applies to ON CONFLICT DO SELECT", ErrShape, c.lock))
+		return false
 	}
 	for _, t := range c.targets {
 		if !sameTable(t.t, q.table) {
@@ -389,18 +392,26 @@ func (q InsertQuery) renderConflict(b *builder) bool {
 			return false
 		}
 		b.write(" DO UPDATE SET ")
-		joinParts(b, len(c.sets), func(i int) {
-			if !checkAssignTable(b, q.table, c.sets[i]) {
-				return
+		seen := map[string]bool{}
+		b.withoutWindow(func() {
+			joinParts(b, len(c.sets), func(i int) {
+				if !checkAssignTable(b, q.table, c.sets[i]) {
+					return
+				}
+				if seen[c.sets[i].col.name] {
+					b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, c.sets[i].col.name))
+					return
+				}
+				seen[c.sets[i].col.name] = true
+				b.ident(c.sets[i].col.name)
+				b.write(" = ")
+				c.sets[i].val.render(b)
+			})
+			if c.where.valid() {
+				b.write(" WHERE ")
+				c.where.n.render(b)
 			}
-			b.ident(c.sets[i].col.name)
-			b.write(" = ")
-			c.sets[i].val.render(b)
 		})
-		if c.where.valid() {
-			b.write(" WHERE ")
-			c.where.n.render(b)
-		}
 	case "select":
 		b.need(PG19, "ON CONFLICT DO SELECT")
 		if len(q.returning) == 0 {
@@ -462,31 +473,33 @@ func (q UpdateQuery) render(b *builder) {
 		return
 	}
 	renderWith(b, q.ctes)
-	b.pushScope(scopeKeysOf(q.ctes, q.table, q.from)...)
+	keys := scopeKeysOf(q.table, q.from)
+	b.pushScope(keys...)
 	defer b.popScope()
 	b.write("UPDATE ")
 	q.table.renderFrom(b)
 	b.write(" SET ")
 	seen := map[string]bool{}
-	joinParts(b, len(q.sets), func(i int) {
-		a := q.sets[i]
-		if !checkAssignTable(b, q.table, a) {
-			return
-		}
-		if seen[a.col.name] {
-			b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, a.col.name))
-			return
-		}
-		seen[a.col.name] = true
-		b.ident(a.col.name)
-		b.write(" = ")
-		a.val.render(b)
+	b.withoutWindow(func() {
+		joinParts(b, len(q.sets), func(i int) {
+			a := q.sets[i]
+			if !checkAssignTable(b, q.table, a) {
+				return
+			}
+			if seen[a.col.name] {
+				b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, a.col.name))
+				return
+			}
+			seen[a.col.name] = true
+			b.ident(a.col.name)
+			b.write(" = ")
+			a.val.render(b)
+		})
 	})
 	if len(q.from) > 0 {
 		b.write(" FROM ")
-		keys := scopeKeysOf(q.ctes, q.table, q.from) // table, ctes, items
 		// the target table is not visible to a LATERAL item in FROM
-		joinParts(b, len(q.from), func(i int) { b.renderFromItem(q.from[i], keys[1:1+len(q.ctes)+i]) })
+		joinParts(b, len(q.from), func(i int) { b.renderFromItem(q.from[i], keys[1:1+i]) })
 	}
 	if !renderWhere(b, q.where) && !q.all {
 		b.fail(fmt.Errorf("%w: UPDATE of %s without WHERE; add Where or call All()", ErrShape, q.table.Name))
@@ -532,14 +545,14 @@ func (q DeleteQuery) Returning(items ...ReturningItem) DeleteQuery {
 
 func (q DeleteQuery) render(b *builder) {
 	renderWith(b, q.ctes)
-	b.pushScope(scopeKeysOf(q.ctes, q.table, q.using)...)
+	keys := scopeKeysOf(q.table, q.using)
+	b.pushScope(keys...)
 	defer b.popScope()
 	b.write("DELETE FROM ")
 	q.table.renderFrom(b)
 	if len(q.using) > 0 {
 		b.write(" USING ")
-		keys := scopeKeysOf(q.ctes, q.table, q.using)
-		joinParts(b, len(q.using), func(i int) { b.renderFromItem(q.using[i], keys[1:1+len(q.ctes)+i]) })
+		joinParts(b, len(q.using), func(i int) { b.renderFromItem(q.using[i], keys[1:1+i]) })
 	}
 	if !renderWhere(b, q.where) && !q.all {
 		b.fail(fmt.Errorf("%w: DELETE from %s without WHERE; add Where or call All()", ErrShape, q.table.Name))

@@ -157,6 +157,9 @@ var hashBuilders = sync.Pool{New: func() any { return &builder{hash: true, slots
 // shape only the first time it is seen. binds supply the values of typed
 // parameters. A Stmt that was rendered by hand is passed through unchanged.
 func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, []any, error) {
+	if s == nil {
+		return "", nil, fmt.Errorf("%w: nil statement", ErrShape)
+	}
 	if st, ok := s.(Stmt); ok {
 		args, err := st.Args(binds...)
 		return st.SQL, args, err

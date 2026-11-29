@@ -34,12 +34,24 @@ type Table interface{ tableRef() TableRef }
 
 func (t TableRef) tableRef() TableRef { return t }
 
-func (t TableRef) renderFrom(b *builder) {
+func (t TableRef) renderName(b *builder) {
 	if t.Schema != "" {
 		b.ident(t.Schema)
 		b.write(".")
 	}
 	b.ident(t.Name)
+}
+
+func (t TableRef) renderNoAlias(b *builder, stmt string) {
+	if t.Alias != "" {
+		b.fail(fmt.Errorf("%w: %s does not accept a table alias (%s)", ErrShape, stmt, t.Alias))
+		return
+	}
+	t.renderName(b)
+}
+
+func (t TableRef) renderFrom(b *builder) {
+	t.renderName(b)
 	if t.Alias != "" {
 		b.write(" AS ")
 		b.ident(t.Alias)
@@ -119,16 +131,16 @@ type cmpNode struct {
 
 func wrapIfCompound(b *builder, n node) {
 	switch c := n.(type) {
-	case cmpNode:
-		if c.arith {
-			b.write("(")
-			c.render(b)
-			b.write(")")
+	case notNullNode:
+		if b.version < PG19 {
+			wrapIfCompound(b, c.n)
 			return
 		}
-	case logicNode:
+	case cmpNode, logicNode, notNode, isNullNode, boolTestNode,
+		betweenNode, likeNode, patNode, anyNode, notAllNode,
+		inSelectNode, quantNode, collateNode, jsonOptNode:
 		b.write("(")
-		c.render(b)
+		n.render(b)
 		b.write(")")
 		return
 	}
