@@ -8,7 +8,7 @@ import (
 type ColumnName struct {
 	SQL      string
 	Field    string
-	Family   string // "num", "text", "time", "bool", "array", "json", "col"
+	Family   string // "num", "text", "time", "date", "bool", "array", "json", "col"
 	Nullable bool
 	GoType   string
 }
@@ -32,7 +32,7 @@ func (t TableName) Column(name string) (ColumnName, bool) {
 }
 
 var familyNames = map[family]string{
-	famCol: "col", famNum: "num", famText: "text", famTime: "time",
+	famCol: "col", famNum: "num", famText: "text", famTime: "time", famDate: "date",
 	famBool: "bool", famArray: "array", famJSON: "json",
 }
 

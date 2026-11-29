@@ -79,8 +79,8 @@ func TestWindowStateAndGroupingFixes(t *testing.T) {
 
 	// Disallowed window positions must fail with ErrShape.
 	badWin := map[string]q.Statement{
-		"UPDATE SET": q.Update(Users).Set(Users.Balance.ToX(q.RowNumber().Over(q.Window()))).Where(Users.ID.Eq(1)),
-		"RETURNING":  q.Update(Users).Set(Users.Balance.To(1)).Where(Users.ID.Eq(1)).Returning(q.RowNumber().Over(q.Window()).As("rn")),
+		"UPDATE SET":    q.Update(Users).Set(Users.Balance.ToX(q.RowNumber().Over(q.Window()))).Where(Users.ID.Eq(1)),
+		"RETURNING":     q.Update(Users).Set(Users.Balance.To(1)).Where(Users.ID.Eq(1)).Returning(q.RowNumber().Over(q.Window()).As("rn")),
 		"INSERT VALUES": q.InsertInto(Users).Row(Users.Email.To("a@b"), Users.Balance.ToX(q.RowNumber().Over(q.Window()))),
 		"ON CONFLICT DO UPDATE": q.InsertInto(Users).Row(Users.Email.To("a@b")).
 			OnConflict(Users.Email).DoUpdate(Users.Balance.ToX(q.RowNumber().Over(q.Window()))),
@@ -315,6 +315,7 @@ func TestCoreFixesAcceptOnPostgres(t *testing.T) {
 		"LagBy/LeadBy":    q.Select(q.LagBy(Users.Email, 2).Over(q.Window()), q.LeadDefault(Users.Email, 3, "x").Over(q.Window())).From(Users),
 		"Values Interval": q.Select(q.Ref(vt, iv)).From(vt),
 		"ArgT(Val(None))": q.Select(q.FuncCall[qt.Null[int32]]("pg_catalog", "length", q.ArgT(q.Val(qt.None[string]()), q.PgText))).From(Users),
+		"Date arithmetic": q.Select(q.CurrentDate().AddDays(2).As("d"), q.CurrentDate().Diff(q.CurrentDate().SubDays(1)).As("diff"), q.CurrentDate().AddInterval(qt.Interval{Days: 1}).As("ts"), q.Extract(q.FieldHour, q.LocalTime()).As("hr"), q.Extract(q.FieldHour, q.CurrentTime()).As("hrtz")).From(Users),
 	}
 	for name, stmt := range stmts {
 		st, err := q.Render(d, stmt)

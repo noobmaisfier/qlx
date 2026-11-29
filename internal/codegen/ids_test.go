@@ -68,7 +68,7 @@ func idsGen(t *testing.T, cfg codegen.Config) *codegen.Result {
 func TestIDsAndDatesDefault(t *testing.T) {
 	res := idsGen(t, codegen.Config{})
 	a := string(res.Files["authors.go"])
-	for _, want := range []string{"qt.Null[qt.Date]", "qt.Null[qt.TimeOfDay]", "qt.Null[qt.TimeTZ]", "qlx.TimeCol[qt.Null[qt.Date]]"} {
+	for _, want := range []string{"qt.Null[qt.Date]", "qt.Null[qt.TimeOfDay]", "qt.Null[qt.TimeTZ]", "qlx.DateCol[qt.Null[qt.Date]]"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("authors.go lacks %q", want)
 		}

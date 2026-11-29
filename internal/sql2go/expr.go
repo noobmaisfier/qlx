@@ -9,7 +9,9 @@ var cmpMethod = map[string]string{"=": "Eq", "<>": "Ne", "!=": "Ne", "<": "Lt", 
 var flipOp = map[string]string{"Eq": "Eq", "Ne": "Ne", "Lt": "Gt", "Gt": "Lt", "Lte": "Gte", "Gte": "Lte"}
 var arithMethod = map[string]string{"+": "Add", "-": "Sub", "*": "Mul", "/": "Div", "%": "Mod"}
 
-func ordered(fam string) bool { return fam == "num" || fam == "text" || fam == "time" }
+func ordered(fam string) bool {
+	return fam == "num" || fam == "text" || fam == "time" || fam == "date"
+}
 
 func (c *conv) expr(n any) (val, error) {
 	k, f := kindOf(n)

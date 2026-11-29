@@ -17,6 +17,7 @@ const (
 	famNum
 	famText
 	famTime
+	famDate
 	famBool
 	famArray
 	famJSON
@@ -93,7 +94,7 @@ var builtin = map[string]goType{
 	"char":        {expr: "string", fam: famText, nullOK: true},
 	"bytea":       {expr: "[]byte", fam: famCol, pg: "qlx.PgBytea"},
 	"uuid":        {expr: "uuid.UUID", fam: famCol, pg: "qlx.PgUUID", imports: []string{"uuid"}, nullOK: true},
-	"date":        {expr: "qt.Date", fam: famTime, pg: "qlx.PgDate", nullOK: true},
+	"date":        {expr: "qt.Date", fam: famDate, pg: "qlx.PgDate", nullOK: true},
 	"timestamp":   {expr: "qt.LocalTime", fam: famTime, pg: "qlx.PgTimestamp", nullOK: true},
 	"timestamptz": {expr: "time.Time", fam: famTime, pg: "qlx.PgTimestamptz", imports: []string{"time"}, nullOK: true},
 	"time":        {expr: "qt.TimeOfDay", fam: famCol, nullOK: true},
@@ -159,7 +160,7 @@ func (m *mapper) resolve(oid uint32) goType {
 	}
 	if g, ok := builtin[t.Name]; ok {
 		if t.Name == "date" && m.dateStd {
-			return goType{expr: "time.Time", fam: famTime, pg: "qlx.NewPgType[time.Time](\"pg_catalog\", \"date\")", imports: []string{"time"}, nullOK: true}
+			return goType{expr: "time.Time", fam: famDate, pg: "qlx.NewPgType[time.Time](\"pg_catalog\", \"date\")", imports: []string{"time"}, nullOK: true}
 		}
 		if t.Name == "timestamptz" && m.tsQT {
 			return goType{expr: "qt.Timestamptz", fam: famTime, pg: "qlx.NewPgType[qt.Timestamptz](\"pg_catalog\", \"timestamptz\")", nullOK: true}
@@ -209,6 +210,8 @@ func (m *mapper) override(t catalog.Type) (goType, bool) {
 			g.fam = famText
 		case "time":
 			g.fam = famTime
+		case "date":
+			g.fam = famDate
 		}
 		return g, true
 	}

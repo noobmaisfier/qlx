@@ -25,6 +25,33 @@ var (
 	False = Pred{falseNode{}}
 )
 
+func valNode(v Value) node {
+	if v == nil {
+		return failNode{fmt.Errorf("%w: nil value argument", ErrShape)}
+	}
+	if n := v.valueNode(); n != nil {
+		return n
+	}
+	return failNode{fmt.Errorf("%w: empty expression argument", ErrShape)}
+}
+
+func operandNode[T any](o Operand[T]) node {
+	if o == nil {
+		return failNode{fmt.Errorf("%w: nil operand", ErrShape)}
+	}
+	if n := o.exprNode(); n != nil {
+		return n
+	}
+	return failNode{fmt.Errorf("%w: empty expression operand", ErrShape)}
+}
+
+func reqNode(n node, what string) node {
+	if n == nil {
+		return failNode{fmt.Errorf("%w: %s on empty expression", ErrShape, what)}
+	}
+	return n
+}
+
 func (a Named[T]) valueNode() node { return a.it.n }
 
 type typedArgNode struct{ v any }
@@ -61,11 +88,13 @@ func Test(p Pred) BoolExpr {
 }
 
 // Pred uses the boolean as a condition.
-func (e BoolExpr) Pred() Pred      { return Pred{e.n} }
-func (e BoolExpr) IsTrue() Pred    { return Pred{boolTestNode{e.n, "IS TRUE"}} }
-func (e BoolExpr) IsFalse() Pred   { return Pred{boolTestNode{e.n, "IS FALSE"}} }
-func (e BoolExpr) IsUnknown() Pred { return Pred{boolTestNode{e.n, "IS UNKNOWN"}} }
-func (e BoolExpr) Not() BoolExpr   { return BoolExpr{Expr[bool]{notNode{e.n}}} }
+func (e BoolExpr) Pred() Pred    { return Pred{e.n} }
+func (e BoolExpr) IsTrue() Pred  { return Pred{boolTestNode{reqNode(e.n, "IS TRUE"), "IS TRUE"}} }
+func (e BoolExpr) IsFalse() Pred { return Pred{boolTestNode{reqNode(e.n, "IS FALSE"), "IS FALSE"}} }
+func (e BoolExpr) IsUnknown() Pred {
+	return Pred{boolTestNode{reqNode(e.n, "IS UNKNOWN"), "IS UNKNOWN"}}
+}
+func (e BoolExpr) Not() BoolExpr { return BoolExpr{Expr[bool]{notNode{reqNode(e.n, "NOT")}}} }
 
 type boolTestNode struct {
 	n  node
@@ -95,12 +124,12 @@ func NewBoolCol(t TableRef, name string) BoolCol {
 
 // IsDistinctFrom is a NULL-safe inequality.
 func (e Expr[T]) IsDistinctFrom(v T) Pred {
-	return Pred{cmpNode{l: e.n, op: "IS DISTINCT FROM", r: argNode{v}}}
+	return Pred{cmpNode{l: reqNode(e.n, "IS DISTINCT FROM"), op: "IS DISTINCT FROM", r: argNode{v}}}
 }
 
 // IsNotDistinctFrom is a NULL-safe equality.
 func (e Expr[T]) IsNotDistinctFrom(v T) Pred {
-	return Pred{cmpNode{l: e.n, op: "IS NOT DISTINCT FROM", r: argNode{v}}}
+	return Pred{cmpNode{l: reqNode(e.n, "IS NOT DISTINCT FROM"), op: "IS NOT DISTINCT FROM", r: argNode{v}}}
 }
 
 // NotIn renders "<> ALL($1)" with one array parameter. An empty list is TRUE.
@@ -158,13 +187,18 @@ func (c CaseBuilder[T]) add(p Pred, then node) CaseBuilder[T] {
 func (c CaseBuilder[T]) When(p Pred, v T) CaseBuilder[T] { return c.add(p, typedArgNode{v}) }
 
 // WhenX adds a branch with an expression result.
-func (c CaseBuilder[T]) WhenX(p Pred, o Operand[T]) CaseBuilder[T] { return c.add(p, o.exprNode()) }
+func (c CaseBuilder[T]) WhenX(p Pred, o Operand[T]) CaseBuilder[T] {
+	return c.add(p, operandNode(o))
+}
 
 // Else ends the CASE with a default value.
 func (c CaseBuilder[T]) Else(v T) Expr[T] { c.n.els = typedArgNode{v}; return Expr[T]{c.n} }
 
 // ElseX ends the CASE with a default expression.
-func (c CaseBuilder[T]) ElseX(o Operand[T]) Expr[T] { c.n.els = o.exprNode(); return Expr[T]{c.n} }
+func (c CaseBuilder[T]) ElseX(o Operand[T]) Expr[T] {
+	c.n.els = operandNode(o)
+	return Expr[T]{c.n}
+}
 
 // End ends the CASE without ELSE; the result is NULL when no branch matches.
 func (c CaseBuilder[T]) End() Expr[qt.Null[T]] { return Expr[qt.Null[T]]{c.n} }
@@ -213,7 +247,29 @@ func ArrayOf[T any](t PgType[T]) PgType[[]T] {
 	return PgType[[]T]{builtin: t.builtin, schema: t.schema, name: t.name, array: true}
 }
 
-type typeRef interface{ renderType(b *builder) }
+type typeRef interface {
+	renderType(b *builder)
+	matchesType(pgType string) bool
+}
+
+func (t PgType[T]) matchesType(pgType string) bool {
+	var name string
+	switch {
+	case t.builtin != "":
+		name = t.builtin
+	case t.schema == "" || t.schema == "pg_catalog":
+		name = t.name
+	default:
+		return false
+	}
+	if name == "" {
+		return false
+	}
+	if t.array {
+		name += "[]"
+	}
+	return name == pgType
+}
 
 func (t PgType[T]) renderType(b *builder) {
 	if t.builtin != "" {
@@ -245,12 +301,12 @@ func (n castNode) render(b *builder) {
 
 // Cast converts a non-null operand: CAST(x AS type).
 func Cast[From, To any](o Operand[From], t PgType[To]) Expr[To] {
-	return Expr[To]{castNode{o.exprNode(), t}}
+	return Expr[To]{castNode{operandNode(o), t}}
 }
 
 // CastN converts a nullable operand; the result is nullable too.
 func CastN[From, To any](o Operand[From], t PgType[To]) Expr[qt.Null[To]] {
-	return Expr[qt.Null[To]]{castNode{o.exprNode(), t}}
+	return Expr[qt.Null[To]]{castNode{operandNode(o), t}}
 }
 
 // ---------------------------------------------------------------------------
@@ -295,7 +351,9 @@ func (n notNullNode) render(b *builder) {
 // NotNull asserts that a nullable expression is not NULL. On PostgreSQL 19 it
 // renders error_on_null(expr), so a violated assumption fails in SQL with a
 // clear message; on 18 the assertion is enforced when the row is scanned.
-func NotNull[T any](o Operand[qt.Null[T]]) Expr[T] { return Expr[T]{notNullNode{o.exprNode()}} }
+func NotNull[T any](o Operand[qt.Null[T]]) Expr[T] {
+	return Expr[T]{notNullNode{operandNode(o)}}
+}
 
 // Nullable types a value as possibly NULL without changing the SQL. Use it
 // for a column from the optional side of a LEFT, RIGHT or FULL JOIN: the
@@ -305,26 +363,28 @@ func NotNull[T any](o Operand[qt.Null[T]]) Expr[T] { return Expr[T]{notNullNode{
 //
 //	q.Select(Users.Email, q.Nullable(Orders.Total).As("total")).
 //		From(Users).LeftJoin(Orders).On(Orders.UserID.EqX(Users.ID))
-func Nullable[T any](o Operand[T]) Expr[qt.Null[T]] { return Expr[qt.Null[T]]{o.exprNode()} }
+func Nullable[T any](o Operand[T]) Expr[qt.Null[T]] {
+	return Expr[qt.Null[T]]{operandNode(o)}
+}
 
 // Coalesce returns the first non-NULL of a nullable operand and a fallback.
 func Coalesce[T any](a Operand[qt.Null[T]], fallback T) Expr[T] {
-	return Expr[T]{fnNode{"coalesce", []node{a.exprNode(), argNode{fallback}}}}
+	return Expr[T]{fnNode{"coalesce", []node{operandNode(a), argNode{fallback}}}}
 }
 
 // CoalesceOp is coalesce(a, b) over two nullable operands.
 func CoalesceOp[T any](a, b Operand[qt.Null[T]]) Expr[qt.Null[T]] {
-	return Expr[qt.Null[T]]{fnNode{"coalesce", []node{a.exprNode(), b.exprNode()}}}
+	return Expr[qt.Null[T]]{fnNode{"coalesce", []node{operandNode(a), operandNode(b)}}}
 }
 
 // CoalesceOpDefault is coalesce(a, b) where b is never NULL.
 func CoalesceOpDefault[T any](a Operand[qt.Null[T]], b Operand[T]) Expr[T] {
-	return Expr[T]{fnNode{"coalesce", []node{a.exprNode(), b.exprNode()}}}
+	return Expr[T]{fnNode{"coalesce", []node{operandNode(a), operandNode(b)}}}
 }
 
 // NullIf is nullif(a, b).
 func NullIf[T any](a Operand[T], b T) Expr[qt.Null[T]] {
-	return Expr[qt.Null[T]]{fnNode{"nullif", []node{a.exprNode(), argNode{b}}}}
+	return Expr[qt.Null[T]]{fnNode{"nullif", []node{operandNode(a), argNode{b}}}}
 }
 
 // Greatest and Least pick the extreme of non-null operands.
@@ -336,9 +396,9 @@ func Least[T any](a Operand[T], rest ...Operand[T]) Expr[T] {
 }
 
 func opNodes[T any](a Operand[T], rest []Operand[T]) []node {
-	out := []node{a.exprNode()}
+	out := []node{operandNode(a)}
 	for _, r := range rest {
-		out = append(out, r.exprNode())
+		out = append(out, operandNode(r))
 	}
 	return out
 }
@@ -347,16 +407,18 @@ func opNodes[T any](a Operand[T], rest []Operand[T]) []node {
 // Text functions
 // ---------------------------------------------------------------------------
 
-func fn1[T any](name string, e Expr[T]) Expr[T] { return Expr[T]{fnNode{name, []node{e.n}}} }
+func fn1[T any](name string, e Expr[T]) Expr[T] {
+	return Expr[T]{fnNode{name, []node{reqNode(e.n, name)}}}
+}
 
 // Concat appends with the || operator.
 func (e TextExpr[T]) Concat(s string) TextExpr[T] {
-	return TextExpr[T]{Expr[T]{cmpNode{l: e.n, op: "||", r: argNode{s}, arith: true}}}
+	return TextExpr[T]{Expr[T]{cmpNode{l: reqNode(e.n, "||"), op: "||", r: argNode{s}, arith: true}}}
 }
 
 // ConcatX appends another text expression.
 func (e TextExpr[T]) ConcatX(o Operand[T]) TextExpr[T] {
-	return TextExpr[T]{Expr[T]{cmpNode{l: e.n, op: "||", r: o.exprNode(), arith: true}}}
+	return TextExpr[T]{Expr[T]{cmpNode{l: reqNode(e.n, "||"), op: "||", r: operandNode(o), arith: true}}}
 }
 
 func (e TextExpr[T]) Trim() TextExpr[T]    { return TextExpr[T]{fn1("btrim", e.Expr)} }
@@ -366,30 +428,30 @@ func (e TextExpr[T]) Reverse() TextExpr[T] { return TextExpr[T]{fn1("reverse", e
 //
 // Requires PostgreSQL 18.
 func (e TextExpr[T]) Casefold() TextExpr[T] {
-	return TextExpr[T]{Expr[T]{versioned{PG18, "casefold", fnNode{"casefold", []node{e.n}}}}}
+	return TextExpr[T]{Expr[T]{versioned{PG18, "casefold", fnNode{"casefold", []node{reqNode(e.n, "casefold")}}}}}
 }
 
 // Replace is replace(text, from, to); from and to are bound parameters.
 func (e TextExpr[T]) Replace(from, to string) TextExpr[T] {
-	return TextExpr[T]{Expr[T]{fnNode{"replace", []node{e.n, argNode{from}, argNode{to}}}}}
+	return TextExpr[T]{Expr[T]{fnNode{"replace", []node{reqNode(e.n, "replace"), argNode{from}, argNode{to}}}}}
 }
 
 // Length is length(text). The result is typed nullable (strict function).
 func (e TextExpr[T]) Length() NumExpr[qt.Null[int32]] {
-	return NumExpr[qt.Null[int32]]{Expr[qt.Null[int32]]{fnNode{"length", []node{e.n}}}}
+	return NumExpr[qt.Null[int32]]{Expr[qt.Null[int32]]{fnNode{"length", []node{reqNode(e.n, "length")}}}}
 }
 
 // StartsWith is the ^@ operator.
 func (e TextExpr[T]) StartsWith(prefix string) Pred {
-	return Pred{cmpNode{l: e.n, op: "^@", r: argNode{prefix}}}
+	return Pred{cmpNode{l: reqNode(e.n, "^@"), op: "^@", r: argNode{prefix}}}
 }
 
 // Regexp is the ~ operator; Regexpi ignores case.
 func (e TextExpr[T]) Regexp(pattern string) Pred {
-	return Pred{cmpNode{l: e.n, op: "~", r: argNode{pattern}}}
+	return Pred{cmpNode{l: reqNode(e.n, "~"), op: "~", r: argNode{pattern}}}
 }
 func (e TextExpr[T]) Regexpi(pattern string) Pred {
-	return Pred{cmpNode{l: e.n, op: "~*", r: argNode{pattern}}}
+	return Pred{cmpNode{l: reqNode(e.n, "~*"), op: "~*", r: argNode{pattern}}}
 }
 
 // versioned renders inner only on servers at or above a version.
@@ -430,9 +492,9 @@ func (n versionedRange) render(b *builder) {
 
 func (e NumExpr[T]) Abs() NumExpr[T] { return NumExpr[T]{fn1("abs", e.Expr)} }
 func (e NumExpr[T]) Mod(v T) NumExpr[T] {
-	return e.arith("%", argNode{v})
+	return NumExpr[T]{Expr[T]{cmpNode{l: reqNode(e.n, "%"), op: "%", r: argNode{v}, arith: true}}}
 }
-func (e NumExpr[T]) Neg() NumExpr[T] { return NumExpr[T]{Expr[T]{unaryNode{"-", e.n}}} }
+func (e NumExpr[T]) Neg() NumExpr[T] { return NumExpr[T]{Expr[T]{unaryNode{"-", reqNode(e.n, "-")}}} }
 
 type unaryNode struct {
 	op string
@@ -440,8 +502,20 @@ type unaryNode struct {
 }
 
 func (n unaryNode) render(b *builder) {
+	if n.n == nil {
+		b.fail(fmt.Errorf("%w: unary %s on empty expression", ErrShape, n.op))
+		return
+	}
 	b.write(n.op)
-	if _, neg := n.n.(unaryNode); neg {
+	inner := n.n
+	for {
+		if nn, ok := inner.(notNullNode); ok && b.version < PG19 {
+			inner = nn.n
+			continue
+		}
+		break
+	}
+	if _, neg := inner.(unaryNode); neg {
 		// Parenthesise nested unary "-" so "--" never turns into an SQL comment.
 		b.write("(")
 		n.n.render(b)
@@ -455,14 +529,14 @@ func (n unaryNode) render(b *builder) {
 //
 // Requires PostgreSQL 18.
 func Gamma(o Operand[float64]) NumExpr[qt.Null[float64]] {
-	return NumExpr[qt.Null[float64]]{Expr[qt.Null[float64]]{versioned{PG18, "gamma()", fnNode{"gamma", []node{o.exprNode()}}}}}
+	return NumExpr[qt.Null[float64]]{Expr[qt.Null[float64]]{versioned{PG18, "gamma()", fnNode{"gamma", []node{operandNode(o)}}}}}
 }
 
 // Lgamma is lgamma(float8), new in PostgreSQL 18.
 //
 // Requires PostgreSQL 18.
 func Lgamma(o Operand[float64]) NumExpr[qt.Null[float64]] {
-	return NumExpr[qt.Null[float64]]{Expr[qt.Null[float64]]{versioned{PG18, "lgamma()", fnNode{"lgamma", []node{o.exprNode()}}}}}
+	return NumExpr[qt.Null[float64]]{Expr[qt.Null[float64]]{versioned{PG18, "lgamma()", fnNode{"lgamma", []node{operandNode(o)}}}}}
 }
 
 // Random is random(), a float8 in [0, 1). It is volatile.
@@ -516,7 +590,7 @@ const (
 // DateTrunc is date_trunc(unit, ts); the unit is a typed constant bound as a
 // parameter.
 func DateTrunc[T TimeT](u TruncUnit, e TimeExpr[T]) TimeExpr[T] {
-	return TimeExpr[T]{Expr[T]{fnNode{"date_trunc", []node{castedArgNode{string(u), "text"}, e.n}}}}
+	return TimeExpr[T]{Expr[T]{fnNode{"date_trunc", []node{castedArgNode{string(u), "text"}, reqNode(e.n, "date_trunc")}}}}
 }
 
 // ExtractField is an EXTRACT field.
@@ -554,8 +628,8 @@ func (n extractNode) render(b *builder) {
 }
 
 // Extract is EXTRACT(field FROM ts); the result is numeric.
-func Extract[T TimeT](f ExtractField, e TimeExpr[T]) Expr[qt.Null[qt.Numeric]] {
-	return Expr[qt.Null[qt.Numeric]]{extractNode{f, e.n}}
+func Extract[T TemporalT](f ExtractField, e Operand[T]) Expr[qt.Null[qt.Numeric]] {
+	return Expr[qt.Null[qt.Numeric]]{extractNode{f, operandNode(e)}}
 }
 
 type intervalNode struct{ v qt.Interval }
@@ -566,7 +640,7 @@ func (n intervalNode) render(b *builder) {
 }
 
 func (e TimeExpr[T]) shift(op string, i qt.Interval) TimeExpr[T] {
-	return TimeExpr[T]{Expr[T]{cmpNode{l: e.n, op: op, r: intervalNode{i}, arith: true}}}
+	return TimeExpr[T]{Expr[T]{cmpNode{l: reqNode(e.n, op), op: op, r: intervalNode{i}, arith: true}}}
 }
 
 // AddInterval is ts + interval.
@@ -577,7 +651,32 @@ func (e TimeExpr[T]) SubInterval(i qt.Interval) TimeExpr[T] { return e.shift("-"
 
 // Diff is ts - ts, an interval.
 func (e TimeExpr[T]) Diff(o Operand[T]) Expr[qt.Null[qt.Interval]] {
-	return Expr[qt.Null[qt.Interval]]{cmpNode{l: e.n, op: "-", r: o.exprNode(), arith: true}}
+	return Expr[qt.Null[qt.Interval]]{cmpNode{l: reqNode(e.n, "-"), op: "-", r: operandNode(o), arith: true}}
+}
+
+// AddDays is date + days, keeping a date.
+func (e DateExpr[T]) AddDays(days int32) DateExpr[T] {
+	return DateExpr[T]{Expr[T]{cmpNode{l: reqNode(e.n, "+"), op: "+", r: castedArgNode{days, "int4"}, arith: true}}}
+}
+
+// SubDays is date - days, keeping a date.
+func (e DateExpr[T]) SubDays(days int32) DateExpr[T] {
+	return DateExpr[T]{Expr[T]{cmpNode{l: reqNode(e.n, "-"), op: "-", r: castedArgNode{days, "int4"}, arith: true}}}
+}
+
+// AddInterval is date + interval, which PostgreSQL promotes to timestamp without time zone.
+func (e DateExpr[T]) AddInterval(i qt.Interval) TimeExpr[qt.Null[qt.LocalTime]] {
+	return TimeExpr[qt.Null[qt.LocalTime]]{Expr[qt.Null[qt.LocalTime]]{cmpNode{l: reqNode(e.n, "+"), op: "+", r: intervalNode{i}, arith: true}}}
+}
+
+// SubInterval is date - interval, which PostgreSQL promotes to timestamp without time zone.
+func (e DateExpr[T]) SubInterval(i qt.Interval) TimeExpr[qt.Null[qt.LocalTime]] {
+	return TimeExpr[qt.Null[qt.LocalTime]]{Expr[qt.Null[qt.LocalTime]]{cmpNode{l: reqNode(e.n, "-"), op: "-", r: intervalNode{i}, arith: true}}}
+}
+
+// Diff is date - date, an integer day count in PostgreSQL.
+func (e DateExpr[T]) Diff(o Operand[T]) Expr[qt.Null[int32]] {
+	return Expr[qt.Null[int32]]{cmpNode{l: reqNode(e.n, "-"), op: "-", r: operandNode(o), arith: true}}
 }
 
 // ---------------------------------------------------------------------------
@@ -588,7 +687,7 @@ func (e TimeExpr[T]) Diff(o Operand[T]) Expr[qt.Null[qt.Interval]] {
 type ArrayExpr[E any] struct{ Expr[[]E] }
 
 func arrOp[E any](e ArrayExpr[E], op string, vs []E) Pred {
-	return Pred{cmpNode{l: e.n, op: op, r: argNode{vs}}}
+	return Pred{cmpNode{l: reqNode(e.n, op), op: op, r: argNode{vs}}}
 }
 
 // Contains is arr @> values.
@@ -601,7 +700,7 @@ func (e ArrayExpr[E]) ContainedBy(vs ...E) Pred { return arrOp(e, "<@", vs) }
 func (e ArrayExpr[E]) Overlaps(vs ...E) Pred { return arrOp(e, "&&", vs) }
 
 // Has is "value = ANY(arr)".
-func (e ArrayExpr[E]) Has(v E) Pred { return Pred{arrayHasNode{v, e.n}} }
+func (e ArrayExpr[E]) Has(v E) Pred { return Pred{arrayHasNode{v, reqNode(e.n, "= ANY")}} }
 
 type arrayHasNode struct {
 	v   any
@@ -617,21 +716,21 @@ func (n arrayHasNode) render(b *builder) {
 
 // Cardinality is cardinality(arr).
 func (e ArrayExpr[E]) Cardinality() NumExpr[qt.Null[int32]] {
-	return NumExpr[qt.Null[int32]]{Expr[qt.Null[int32]]{fnNode{"cardinality", []node{e.n}}}}
+	return NumExpr[qt.Null[int32]]{Expr[qt.Null[int32]]{fnNode{"cardinality", []node{reqNode(e.n, "cardinality")}}}}
 }
 
 // Sort is array_sort(arr), new in PostgreSQL 18.
 //
 // Requires PostgreSQL 18.
 func (e ArrayExpr[E]) Sort() ArrayExpr[E] {
-	return ArrayExpr[E]{Expr[[]E]{versioned{PG18, "array_sort()", fnNode{"array_sort", []node{e.n}}}}}
+	return ArrayExpr[E]{Expr[[]E]{versioned{PG18, "array_sort()", fnNode{"array_sort", []node{reqNode(e.n, "array_sort")}}}}}
 }
 
 // Reverse is array_reverse(arr), new in PostgreSQL 18.
 //
 // Requires PostgreSQL 18.
 func (e ArrayExpr[E]) Reverse() ArrayExpr[E] {
-	return ArrayExpr[E]{Expr[[]E]{versioned{PG18, "array_reverse()", fnNode{"array_reverse", []node{e.n}}}}}
+	return ArrayExpr[E]{Expr[[]E]{versioned{PG18, "array_reverse()", fnNode{"array_reverse", []node{reqNode(e.n, "array_reverse")}}}}}
 }
 
 // ArrayCol is an array column.
@@ -669,37 +768,37 @@ func (n jsonOptNode) render(b *builder) {
 
 // Get is expr -> key (an object field).
 func (e JSONExpr[T]) Get(key string) JSONExpr[qt.Null[qt.RawJSON]] {
-	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{e.n, "->", key, "text"}}}
+	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{reqNode(e.n, "->"), "->", key, "text"}}}
 }
 
 // GetIdx is expr -> index (an array element).
 func (e JSONExpr[T]) GetIdx(i int32) JSONExpr[qt.Null[qt.RawJSON]] {
-	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{e.n, "->", i, "int4"}}}
+	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{reqNode(e.n, "->"), "->", i, "int4"}}}
 }
 
 // GetText is expr ->> key, as text.
 func (e JSONExpr[T]) GetText(key string) TextExpr[qt.Null[string]] {
-	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{e.n, "->>", key, "text"}}}
+	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{reqNode(e.n, "->>"), "->>", key, "text"}}}
 }
 
 // Path is expr #> path.
 func (e JSONExpr[T]) Path(keys ...string) JSONExpr[qt.Null[qt.RawJSON]] {
-	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{e.n, "#>", keys, "text[]"}}}
+	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{reqNode(e.n, "#>"), "#>", keys, "text[]"}}}
 }
 
 // PathText is expr #>> path, as text.
 func (e JSONExpr[T]) PathText(keys ...string) TextExpr[qt.Null[string]] {
-	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{e.n, "#>>", keys, "text[]"}}}
+	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{reqNode(e.n, "#>>"), "#>>", keys, "text[]"}}}
 }
 
 // Contains is jsonb @> doc.
 func (e JSONExpr[T]) Contains(doc json.RawMessage) Pred {
-	return Pred{jsonOptNode{e.n, "@>", string(doc), "jsonb"}}
+	return Pred{jsonOptNode{reqNode(e.n, "@>"), "@>", string(doc), "jsonb"}}
 }
 
 // HasKey is jsonb ? key.
 func (e JSONExpr[T]) HasKey(key string) Pred {
-	return Pred{jsonOptNode{e.n, "?", key, "text"}}
+	return Pred{jsonOptNode{reqNode(e.n, "?"), "?", key, "text"}}
 }
 
 // JSONBCol is a json or jsonb column.
@@ -720,4 +819,4 @@ func (v nodeValue) valueNode() node { return v.n }
 
 // Arg adapts a typed operand to the untyped Value that FuncCall and Call take.
 // Generated function wrappers use it so their parameters stay typed.
-func Arg[T any](o Operand[T]) Value { return nodeValue{o.exprNode()} }
+func Arg[T any](o Operand[T]) Value { return nodeValue{operandNode(o)} }

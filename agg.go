@@ -281,7 +281,7 @@ func (g GroupItem) valueNode() node { return g.n }
 func nodesOf(vs []Value) []node {
 	out := make([]node, len(vs))
 	for i, v := range vs {
-		out[i] = v.valueNode()
+		out[i] = valNode(v)
 	}
 	return out
 }

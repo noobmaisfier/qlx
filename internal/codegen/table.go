@@ -111,6 +111,8 @@ func (c colGen) colType() (typ string, ctor string) {
 		return "qlx.TextCol[" + c.goT + "]", "qlx.NewTextCol[" + c.goT + "]"
 	case famTime:
 		return "qlx.TimeCol[" + c.goT + "]", "qlx.NewTimeCol[" + c.goT + "]"
+	case famDate:
+		return "qlx.DateCol[" + c.goT + "]", "qlx.NewDateCol[" + c.goT + "]"
 	case famBool:
 		if !c.nullable {
 			return "qlx.BoolCol", "qlx.NewBoolCol"

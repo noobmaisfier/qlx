@@ -89,35 +89,69 @@ func (n betweenNode) render(b *builder) {
 	n.hi.render(b)
 }
 
+func betweenPred(l node, not, sym bool, lo, hi any) Pred {
+	return Pred{betweenNode{l: l, lo: argNode{lo}, hi: argNode{hi}, not: not, sym: sym}}
+}
+
 // NotBetween is x NOT BETWEEN lo AND hi.
 func (e NumExpr[T]) NotBetween(lo, hi T) Pred {
-	return Pred{betweenNode{l: e.n, lo: argNode{lo}, hi: argNode{hi}, not: true}}
+	return betweenPred(e.n, true, false, lo, hi)
 }
 
 // BetweenSymmetric is x BETWEEN SYMMETRIC lo AND hi: the bounds may be given
 // in either order.
 func (e NumExpr[T]) BetweenSymmetric(lo, hi T) Pred {
-	return Pred{betweenNode{l: e.n, lo: argNode{lo}, hi: argNode{hi}, sym: true}}
+	return betweenPred(e.n, false, true, lo, hi)
 }
 
 // NotBetweenSymmetric is x NOT BETWEEN SYMMETRIC lo AND hi.
 func (e NumExpr[T]) NotBetweenSymmetric(lo, hi T) Pred {
-	return Pred{betweenNode{l: e.n, lo: argNode{lo}, hi: argNode{hi}, not: true, sym: true}}
+	return betweenPred(e.n, true, true, lo, hi)
 }
 
 // NotBetween is x NOT BETWEEN lo AND hi.
 func (e TimeExpr[T]) NotBetween(lo, hi T) Pred {
-	return Pred{betweenNode{l: e.n, lo: argNode{lo}, hi: argNode{hi}, not: true}}
+	return betweenPred(e.n, true, false, lo, hi)
 }
 
 // BetweenSymmetric is x BETWEEN SYMMETRIC lo AND hi.
 func (e TimeExpr[T]) BetweenSymmetric(lo, hi T) Pred {
-	return Pred{betweenNode{l: e.n, lo: argNode{lo}, hi: argNode{hi}, sym: true}}
+	return betweenPred(e.n, false, true, lo, hi)
 }
 
 // NotBetweenSymmetric is x NOT BETWEEN SYMMETRIC lo AND hi.
 func (e TimeExpr[T]) NotBetweenSymmetric(lo, hi T) Pred {
-	return Pred{betweenNode{l: e.n, lo: argNode{lo}, hi: argNode{hi}, not: true, sym: true}}
+	return betweenPred(e.n, true, true, lo, hi)
+}
+
+// NotBetween is x NOT BETWEEN lo AND hi.
+func (e DateExpr[T]) NotBetween(lo, hi T) Pred {
+	return betweenPred(e.n, true, false, lo, hi)
+}
+
+// BetweenSymmetric is x BETWEEN SYMMETRIC lo AND hi.
+func (e DateExpr[T]) BetweenSymmetric(lo, hi T) Pred {
+	return betweenPred(e.n, false, true, lo, hi)
+}
+
+// NotBetweenSymmetric is x NOT BETWEEN SYMMETRIC lo AND hi.
+func (e DateExpr[T]) NotBetweenSymmetric(lo, hi T) Pred {
+	return betweenPred(e.n, true, true, lo, hi)
+}
+
+// NotBetween is x NOT BETWEEN lo AND hi.
+func (e ClockExpr[T]) NotBetween(lo, hi T) Pred {
+	return betweenPred(e.n, true, false, lo, hi)
+}
+
+// BetweenSymmetric is x BETWEEN SYMMETRIC lo AND hi.
+func (e ClockExpr[T]) BetweenSymmetric(lo, hi T) Pred {
+	return betweenPred(e.n, false, true, lo, hi)
+}
+
+// NotBetweenSymmetric is x NOT BETWEEN SYMMETRIC lo AND hi.
+func (e ClockExpr[T]) NotBetweenSymmetric(lo, hi T) Pred {
+	return betweenPred(e.n, true, true, lo, hi)
 }
 
 // ---- COLLATE, AT TIME ZONE, AT LOCAL -------------------------------------
@@ -219,28 +253,28 @@ func CurrentCatalog() TextExpr[string] {
 }
 
 // CurrentDate is CURRENT_DATE, delivered as a qt.Date.
-func CurrentDate() TimeExpr[qt.Date] {
-	return TimeExpr[qt.Date]{Expr[qt.Date]{kwNode("CURRENT_DATE")}}
+func CurrentDate() DateExpr[qt.Date] {
+	return DateExpr[qt.Date]{Expr[qt.Date]{kwNode("CURRENT_DATE")}}
 }
 
 // CurrentTime is CURRENT_TIME, the time of day with its zone offset.
-func CurrentTime() TimeExpr[qt.TimeTZ] {
-	return TimeExpr[qt.TimeTZ]{Expr[qt.TimeTZ]{kwNode("CURRENT_TIME")}}
+func CurrentTime() ClockExpr[qt.TimeTZ] {
+	return ClockExpr[qt.TimeTZ]{Expr[qt.TimeTZ]{kwNode("CURRENT_TIME")}}
 }
 
 // CurrentTimeP is CURRENT_TIME(precision).
-func CurrentTimeP(precision int32) TimeExpr[qt.TimeTZ] {
-	return TimeExpr[qt.TimeTZ]{Expr[qt.TimeTZ]{kwPrecNode{"CURRENT_TIME", precision}}}
+func CurrentTimeP(precision int32) ClockExpr[qt.TimeTZ] {
+	return ClockExpr[qt.TimeTZ]{Expr[qt.TimeTZ]{kwPrecNode{"CURRENT_TIME", precision}}}
 }
 
 // LocalTime is LOCALTIME, the time of day without a zone.
-func LocalTime() TimeExpr[qt.TimeOfDay] {
-	return TimeExpr[qt.TimeOfDay]{Expr[qt.TimeOfDay]{kwNode("LOCALTIME")}}
+func LocalTime() ClockExpr[qt.TimeOfDay] {
+	return ClockExpr[qt.TimeOfDay]{Expr[qt.TimeOfDay]{kwNode("LOCALTIME")}}
 }
 
 // LocalTimeP is LOCALTIME(precision).
-func LocalTimeP(precision int32) TimeExpr[qt.TimeOfDay] {
-	return TimeExpr[qt.TimeOfDay]{Expr[qt.TimeOfDay]{kwPrecNode{"LOCALTIME", precision}}}
+func LocalTimeP(precision int32) ClockExpr[qt.TimeOfDay] {
+	return ClockExpr[qt.TimeOfDay]{Expr[qt.TimeOfDay]{kwPrecNode{"LOCALTIME", precision}}}
 }
 
 // CurrentTimestamp is CURRENT_TIMESTAMP.

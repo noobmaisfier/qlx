@@ -758,8 +758,23 @@ type Text interface{ ~string | qt.Null[string] }
 
 // TimeT is the set of timestamp Go types, nullable or not.
 type TimeT interface {
-	time.Time | qt.LocalTime | qt.Timestamptz | qt.Date | qt.TimeOfDay | qt.TimeTZ |
-		qt.Null[time.Time] | qt.Null[qt.LocalTime] | qt.Null[qt.Timestamptz] | qt.Null[qt.Date] | qt.Null[qt.TimeOfDay] | qt.Null[qt.TimeTZ]
+	time.Time | qt.LocalTime | qt.Timestamptz |
+		qt.Null[time.Time] | qt.Null[qt.LocalTime] | qt.Null[qt.Timestamptz]
+}
+
+// DateT is the set of SQL date Go types, nullable or not.
+type DateT interface {
+	qt.Date | time.Time | qt.Null[qt.Date] | qt.Null[time.Time]
+}
+
+// ClockT is the set of time-of-day Go types, nullable or not.
+type ClockT interface {
+	qt.TimeOfDay | qt.TimeTZ | qt.Null[qt.TimeOfDay] | qt.Null[qt.TimeTZ]
+}
+
+// TemporalT is any date, time-of-day, or timestamp Go type accepted by EXTRACT.
+type TemporalT interface {
+	TimeT | qt.Date | qt.Null[qt.Date] | ClockT
 }
 
 func ordCmp(l node, op string, r node) Pred { return Pred{cmpNode{l: l, op: op, r: r}} }
@@ -884,3 +899,45 @@ func NowTZ() TimeExpr[qt.Timestamptz] {
 
 // Now is now().
 func Now() TimeExpr[time.Time] { return TimeExpr[time.Time]{Expr[time.Time]{fnNode{"now", nil}}} }
+
+// DateExpr is a SQL date expression.
+type DateExpr[T DateT] struct{ Expr[T] }
+
+func (e DateExpr[T]) Gt(v T) Pred            { return ordCmp(e.n, ">", argNode{v}) }
+func (e DateExpr[T]) Gte(v T) Pred           { return ordCmp(e.n, ">=", argNode{v}) }
+func (e DateExpr[T]) Lt(v T) Pred            { return ordCmp(e.n, "<", argNode{v}) }
+func (e DateExpr[T]) Lte(v T) Pred           { return ordCmp(e.n, "<=", argNode{v}) }
+func (e DateExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", o.exprNode()) }
+func (e DateExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", o.exprNode()) }
+func (e DateExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", o.exprNode()) }
+func (e DateExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", o.exprNode()) }
+func (e DateExpr[T]) Between(lo, hi T) Pred {
+	return And(e.Gte(lo), e.Lte(hi))
+}
+
+// DateCol is a date column.
+type DateCol[T DateT] struct {
+	DateExpr[T]
+	colOps[T]
+}
+
+// NewDateCol is used by generated code.
+func NewDateCol[T DateT](t TableRef, name string) DateCol[T] {
+	r := colRef{t, name}
+	return DateCol[T]{DateExpr[T]{Expr[T]{r}}, colOps[T]{r}}
+}
+
+// ClockExpr is a SQL time or timetz expression.
+type ClockExpr[T ClockT] struct{ Expr[T] }
+
+func (e ClockExpr[T]) Gt(v T) Pred            { return ordCmp(e.n, ">", argNode{v}) }
+func (e ClockExpr[T]) Gte(v T) Pred           { return ordCmp(e.n, ">=", argNode{v}) }
+func (e ClockExpr[T]) Lt(v T) Pred            { return ordCmp(e.n, "<", argNode{v}) }
+func (e ClockExpr[T]) Lte(v T) Pred           { return ordCmp(e.n, "<=", argNode{v}) }
+func (e ClockExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", o.exprNode()) }
+func (e ClockExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", o.exprNode()) }
+func (e ClockExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", o.exprNode()) }
+func (e ClockExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", o.exprNode()) }
+func (e ClockExpr[T]) Between(lo, hi T) Pred {
+	return And(e.Gte(lo), e.Lte(hi))
+}

@@ -25,12 +25,12 @@ func FuncCallRange[T any](min, until int, schema, name string, args ...Value) Ex
 
 // BinaryOpRange is BinaryOp gated to the majors min <= version < until.
 func BinaryOpRange[T any](min, until int, schema, sym string, l, r Value) Expr[T] {
-	return Expr[T]{versionedRange{min, until, "operator " + sym, opNode{schema, sym, l.valueNode(), r.valueNode()}}}
+	return Expr[T]{versionedRange{min, until, "operator " + sym, opNode{schema, sym, valNode(l), valNode(r)}}}
 }
 
 // PrefixOpRange is PrefixOp gated to the majors min <= version < until.
 func PrefixOpRange[T any](min, until int, schema, sym string, r Value) Expr[T] {
-	return Expr[T]{versionedRange{min, until, "operator " + sym, opNode{schema, sym, nil, r.valueNode()}}}
+	return Expr[T]{versionedRange{min, until, "operator " + sym, opNode{schema, sym, nil, valNode(r)}}}
 }
 
 // opNode is "(l OPERATOR(schema.sym) r)", or a prefix operator when l is nil.
@@ -61,6 +61,10 @@ func (n opNode) render(b *builder) {
 		b.fail(fmt.Errorf("%w: %q is not an operator symbol", ErrInvalidIdent, n.sym))
 		return
 	}
+	if n.r == nil {
+		b.fail(fmt.Errorf("%w: operator %s has nil operand", ErrShape, n.sym))
+		return
+	}
 	b.write("(")
 	if n.l != nil {
 		n.l.render(b)
@@ -80,22 +84,22 @@ func (n opNode) render(b *builder) {
 // BinaryOp applies a catalog operator to two operands. Generated code is the
 // intended caller; the symbol is validated at render time.
 func BinaryOp[T any](schema, sym string, l, r Value) Expr[T] {
-	return Expr[T]{opNode{schema, sym, l.valueNode(), r.valueNode()}}
+	return Expr[T]{opNode{schema, sym, valNode(l), valNode(r)}}
 }
 
 // PrefixOp applies a prefix operator such as @ (absolute value) or ~ (bit not).
 func PrefixOp[T any](schema, sym string, r Value) Expr[T] {
-	return Expr[T]{opNode{schema, sym, nil, r.valueNode()}}
+	return Expr[T]{opNode{schema, sym, nil, valNode(r)}}
 }
 
 // BinaryOpSince is BinaryOp gated on a PostgreSQL major version.
 func BinaryOpSince[T any](min int, schema, sym string, l, r Value) Expr[T] {
-	return Expr[T]{versioned{min, "operator " + sym, opNode{schema, sym, l.valueNode(), r.valueNode()}}}
+	return Expr[T]{versioned{min, "operator " + sym, opNode{schema, sym, valNode(l), valNode(r)}}}
 }
 
 // PrefixOpSince is PrefixOp gated on a PostgreSQL major version.
 func PrefixOpSince[T any](min int, schema, sym string, r Value) Expr[T] {
-	return Expr[T]{versioned{min, "operator " + sym, opNode{schema, sym, nil, r.valueNode()}}}
+	return Expr[T]{versioned{min, "operator " + sym, opNode{schema, sym, nil, valNode(r)}}}
 }
 
 // placeholderTyped casts a bare placeholder to the declared parameter type of
@@ -113,7 +117,7 @@ func (p placeholderTyped) render(b *builder) {
 	case argNode, paramNode:
 		castNode{p.n, p.t}.render(b)
 	case typedArgNode:
-		if _, ok := pgTypeName(n.v); ok {
+		if g, ok := pgTypeName(n.v); ok && p.t.matchesType(g) {
 			n.render(b)
 		} else {
 			castNode{argNode{n.v}, p.t}.render(b)
@@ -126,7 +130,7 @@ func (p placeholderTyped) render(b *builder) {
 // ArgT adapts an operand for a function call and pins the placeholder type;
 // see placeholderTyped. Generated wrappers use it for every argument.
 func ArgT[T, X any](o Operand[T], t PgType[X]) Value {
-	return nodeValue{placeholderTyped{o.exprNode(), t}}
+	return nodeValue{placeholderTyped{operandNode(o), t}}
 }
 
 // ArgsT adapts the extra operands of a variadic wrapper, pinning each to t.
@@ -143,20 +147,23 @@ func ArgsT[T, X any](os []Operand[T], t PgType[X]) []Value {
 // built-ins such as array_append($1, $2) can resolve their element type.
 // Types it does not know (enums, composites) are left for the server to infer.
 func ArgP[T any](o Operand[T]) Value {
+	n := operandNode(o)
 	if name, ok := pgNameOfType(reflect.TypeFor[T]()); ok {
-		return nodeValue{placeholderTyped{o.exprNode(), rawType(name)}}
+		return nodeValue{placeholderTyped{n, rawType(name)}}
 	}
-	return nodeValue{o.exprNode()}
+	return nodeValue{n}
 }
 
 // rawType is a type name taken from the closed set returned by pgNameOfType.
 type rawType string
 
-func (t rawType) renderType(b *builder) { b.write(string(t)) }
+func (t rawType) renderType(b *builder)          { b.write(string(t)) }
+func (t rawType) matchesType(pgType string) bool { return string(t) == pgType }
 
 func pgNameOfType(t reflect.Type) (string, bool) {
 	// Null[T] wrappers pin to the type of their value.
-	if t.Kind() == reflect.Struct && t.NumField() == 2 && t.Field(0).Name == "V" && t.Field(1).Name == "Valid" {
+	if t.PkgPath() == "github.com/noobmaisfier/qlx/qt" && strings.HasPrefix(t.Name(), "Null[") &&
+		t.Kind() == reflect.Struct && t.NumField() == 2 && t.Field(0).Name == "V" && t.Field(1).Name == "Valid" {
 		return pgNameOfType(t.Field(0).Type)
 	}
 	switch t {
@@ -301,7 +308,7 @@ func pgNameOfType(t reflect.Type) (string, bool) {
 					name = "date"
 				case reflect.TypeFor[qt.LocalTime]():
 					name = "ts"
-				case reflect.TypeFor[time.Time]():
+				case reflect.TypeFor[time.Time](), reflect.TypeFor[qt.Timestamptz]():
 					name = "tstz"
 				default:
 					return "", false

@@ -94,6 +94,11 @@ func RefTime[T TimeT](src FromItem, n typedName[T]) TimeExpr[T] {
 	return TimeExpr[T]{Expr[T]{refNode(src, n)}}
 }
 
+// RefDate is Ref for date columns.
+func RefDate[T DateT](src FromItem, n typedName[T]) DateExpr[T] {
+	return DateExpr[T]{Expr[T]{refNode(src, n)}}
+}
+
 // RefBool is Ref for boolean columns.
 func RefBool(src FromItem, n typedName[bool]) BoolExpr { return BoolExpr{Expr[bool]{refNode(src, n)}} }
 
@@ -162,7 +167,7 @@ func (s SetQuery) outNames() []string {
 	}
 	return s.l.outNames()
 }
-func (s SetQuery) needsParens() bool { return true }
+func (s SetQuery) needsParens() bool                { return true }
 func (s SetQuery) OrderBy(ts ...OrderTerm) SetQuery { s.order = app(s.order, ts...); return s }
 func (s SetQuery) Limit(n int64) SetQuery           { s.limit = &n; return s }
 func (s SetQuery) Offset(n int64) SetQuery          { s.offset = &n; return s }
