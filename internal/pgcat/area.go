@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"github.com/noobmaisfier/qlx/internal/packs"
 	"go/format"
+	"maps"
 	"sort"
 	"strings"
-	"sync"
 )
 
 // rootImport is the import path of the core package; area packages live under
@@ -193,15 +193,17 @@ func facade(infos []WrapperInfo, fns, ops []*wrapper) ([]byte, error) {
 
 var _ = strings.TrimSpace
 
-var (
-	packMu       sync.Mutex
-	extTypeNames = map[string]bool{} // scalar entries added by the pack being generated
-)
+type catalogTypes struct {
+	types    map[string]goType
+	extNames map[string]bool // scalar entries added by the extension pack
+}
 
-// injectPack registers the Go types of an extension's pack in the scalar map
-// for the duration of one Generate call, so mapType resolves them like
-// built-ins. The returned function removes them again.
-func injectPack(extension string) (restore func(), err error) {
+// withExtension returns a read-only catalogTypes view for one Generate call,
+// cloning scalar and registering the extension pack's types when non-empty.
+func withExtension(extension string) (*catalogTypes, error) {
+	if extension == "" {
+		return &catalogTypes{types: scalar}, nil
+	}
 	var pack *packs.Pack
 	for _, n := range packs.Names() {
 		p, _ := packs.Lookup(n)
@@ -213,21 +215,14 @@ func injectPack(extension string) (restore func(), err error) {
 	if pack == nil {
 		return nil, fmt.Errorf("pgcat: no extension pack for %q (known: %s)", extension, strings.Join(packs.Names(), ", "))
 	}
-	packMu.Lock()
-	var added []string
+	types := maps.Clone(scalar)
+	extNames := make(map[string]bool, len(pack.Types))
 	for _, t := range pack.Types {
-		if _, exists := scalar[t.Name]; exists {
+		if _, exists := types[t.Name]; exists {
 			continue
 		}
-		scalar[t.Name] = goType{expr: t.Expr, imports: t.Imports, nullOK: t.NullOK}
-		extTypeNames[t.Name] = true
-		added = append(added, t.Name)
+		types[t.Name] = goType{expr: t.Expr, imports: t.Imports, nullOK: t.NullOK}
+		extNames[t.Name] = true
 	}
-	return func() {
-		for _, n := range added {
-			delete(scalar, n)
-			delete(extTypeNames, n)
-		}
-		packMu.Unlock()
-	}, nil
+	return &catalogTypes{types: types, extNames: extNames}, nil
 }

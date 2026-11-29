@@ -74,3 +74,18 @@ func TestRowsRemovesStaleFile(t *testing.T) {
 		t.Fatal("stale file kept")
 	}
 }
+
+func TestRowsSkipsBuildIgnoreFiles(t *testing.T) {
+	dir := writeSrc(t, "package p\n\n//qlx:row\ntype Summary struct {\n\tID int64\n}\n")
+	if err := os.WriteFile(filepath.Join(dir, "script.go"), []byte("//go:build ignore\n\npackage ignore\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := cmdRows([]string{"-dir", dir}, &out); err != nil {
+		t.Fatalf("cmdRows failed with build-ignore file present: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "qlx_rows.go"))
+	if err != nil || !strings.Contains(string(got), "return []any{&r.ID}") {
+		t.Fatalf("unexpected qlx_rows.go (%v):\n%s", err, got)
+	}
+}

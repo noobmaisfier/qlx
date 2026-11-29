@@ -37,3 +37,32 @@ func TestDiff(t *testing.T) {
 		t.Error("identical ledgers should report no differences")
 	}
 }
+
+func TestLedgerAtFiltersCastsByVersion(t *testing.T) {
+	merged := pgcat.Merge(
+		&pgcat.Ledger{Versions: []int{17}, Casts: []pgcat.Cast{
+			{From: "a", To: "b", Context: "e"},
+			{From: "old", To: "b", Context: "e"},
+		}},
+		&pgcat.Ledger{Versions: []int{18}, Casts: []pgcat.Cast{
+			{From: "a", To: "b", Context: "e"},
+			{From: "new", To: "b", Context: "i"},
+		}},
+	)
+	at17 := merged.At(17)
+	single17 := &pgcat.Ledger{Versions: []int{17}, Casts: []pgcat.Cast{
+		{From: "a", To: "b", Context: "e"},
+		{From: "old", To: "b", Context: "e"},
+	}}
+	if diff := pgcat.Diff(at17, single17); diff != pgcat.NoDifferences {
+		t.Fatalf("At(17) differs from single-server 17 ledger:\n%s", diff)
+	}
+	at18 := merged.At(18)
+	single18 := &pgcat.Ledger{Versions: []int{18}, Casts: []pgcat.Cast{
+		{From: "a", To: "b", Context: "e"},
+		{From: "new", To: "b", Context: "i"},
+	}}
+	if diff := pgcat.Diff(at18, single18); diff != pgcat.NoDifferences {
+		t.Fatalf("At(18) differs from single-server 18 ledger:\n%s", diff)
+	}
+}

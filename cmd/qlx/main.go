@@ -44,6 +44,23 @@ type File struct {
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+type usageError struct{ err error }
+
+func (e usageError) Error() string { return e.err.Error() }
+func (e usageError) Unwrap() error { return e.err }
+
+func runSubcmd(err error, errw io.Writer) int {
+	if err == nil {
+		return 0
+	}
+	var ue usageError
+	if errors.As(err, &ue) {
+		return 2
+	}
+	fmt.Fprintln(errw, "qlx:", err)
+	return 1
+}
+
 func run(args []string, out, errw io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(errw, "usage: qlx rows|init|gen|watch|check|verify|doctor|prepare|sql2go|regress [-config qlx.json] [-from-lock]")
@@ -57,18 +74,10 @@ func run(args []string, out, errw io.Writer) int {
 		return 2 // not 0: a CI step that still calls `qlx vet` must not pass silently
 	}
 	if cmd == "rows" { // needs no config either
-		if err := cmdRows(args[1:], out); err != nil {
-			fmt.Fprintln(errw, "qlx:", err)
-			return 1
-		}
-		return 0
+		return runSubcmd(runRows(args[1:], out, errw), errw)
 	}
 	if cmd == "init" { // runs before a config exists
-		if err := cmdInit(args[1:], out); err != nil {
-			fmt.Fprintln(errw, "qlx:", err)
-			return 1
-		}
-		return 0
+		return runSubcmd(runInit(args[1:], out, errw), errw)
 	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(errw)
@@ -497,7 +506,13 @@ func cmdDoctor(f File, base string, out io.Writer) error {
 			say(true, "database_url reachable")
 		}
 	case f.Migrations != "":
-		if bin, err := pgtool.FindBin(); err != nil {
+		if f.PGBin != "" {
+			if _, err := os.Stat(filepath.Join(f.PGBin, "postgres")); err != nil {
+				say(false, "pg_bin %s: %v", f.PGBin, err)
+			} else {
+				say(true, "server binaries in %s", f.PGBin)
+			}
+		} else if bin, err := pgtool.FindBin(); err != nil {
 			say(false, "migrations need PostgreSQL server binaries: %v", err)
 		} else {
 			say(true, "server binaries in %s", bin)

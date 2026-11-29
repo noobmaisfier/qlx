@@ -220,15 +220,15 @@ var scalar = map[string]goType{
 }
 
 // mapType resolves a pg typname; reason explains a failure.
-func mapType(name string) (t goType, reason string) {
+func (c *catalogTypes) mapType(name string) (t goType, reason string) {
 	if strings.HasPrefix(name, "_") {
-		e, why := mapType(name[1:])
+		e, why := c.mapType(name[1:])
 		if why != "" {
 			return goType{}, why
 		}
 		return goType{"[]" + e.expr, e.imports, false, false}, ""
 	}
-	if g, ok := scalar[name]; ok {
+	if g, ok := c.types[name]; ok {
 		return g, ""
 	}
 	switch name {
@@ -370,13 +370,12 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 	res := &Result{Files: map[string][]byte{}, Report: Report{Skipped: map[string]int{}}}
 	skip := func(why string) { res.Report.Skipped[why]++ }
 
+	ct, err := withExtension(l.Extension)
+	if err != nil {
+		return nil, err
+	}
 	extPkg := ""
 	if l.Extension != "" {
-		restore, err := injectPack(l.Extension)
-		if err != nil {
-			return nil, err
-		}
-		defer restore()
 		extPkg = ExtPackage(l.Extension)
 	}
 	areaFor := func(w *wrapper) string {
@@ -454,7 +453,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 					continue
 				}
 				if strings.HasPrefix(a, "_") {
-					et, why := mapType(a[1:])
+					et, why := ct.mapType(a[1:])
 					if why != "" {
 						skip(why)
 						ok = false
@@ -470,7 +469,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 			t, isPoly := mapPoly(a, pc)
 			why := ""
 			if !isPoly {
-				t, why = mapType(a)
+				t, why = ct.mapType(a)
 			}
 			if why != "" {
 				skip(why)
@@ -490,7 +489,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 			}
 			okc := true
 			for _, o := range f.Outs {
-				ct, why := mapType(o.Type)
+				ct, why := ct.mapType(o.Type)
 				if why != "" || o.Name == "" {
 					skip("OUT column " + o.Name + ": " + why)
 					okc = false
@@ -513,7 +512,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 			// A scalar set-returning function is a row source: the caller names
 			// the one column, so the result type only has to be a base type.
 			if !isPoly {
-				if _, why = mapType(f.Ret); why != "" {
+				if _, why = ct.mapType(f.Ret); why != "" {
 					skip("result: " + why)
 					continue
 				}
@@ -533,7 +532,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 		} else if f.Ret == "void" {
 			rt = goType{expr: "qt.Void"} // SELECT pg_advisory_lock(k) runs it; the result carries nothing
 		} else {
-			rt, why = mapType(f.Ret)
+			rt, why = ct.mapType(f.Ret)
 		}
 		if why != "" {
 			skip("result: " + why)
@@ -588,7 +587,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 			if t, ok := mapPoly(name, pc); ok {
 				return t
 			}
-			t, why := mapType(name)
+			t, why := ct.mapType(name)
 			if why != "" && bad == "" {
 				bad = why
 			}
@@ -691,7 +690,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 			res.Files[dirOf(area)+"/ops.go"] = src
 			body.Write(src)
 		}
-		tf, err := typesFile(l, area, body.String(), l.Schema)
+		tf, err := ct.typesFile(l, area, body.String(), l.Schema)
 		if err != nil {
 			return nil, err
 		}
@@ -1058,7 +1057,7 @@ func typeVar(w *wrapper, i int) string {
 }
 
 // typesFile declares one PgType variable per mapped type, and one per array.
-func typesFile(l *Ledger, pkg string, body string, extSchema string) ([]byte, error) {
+func (c *catalogTypes) typesFile(l *Ledger, pkg string, body string, extSchema string) ([]byte, error) {
 	usedVars := map[string]bool{}
 	for _, m := range pgVarRe.FindAllString(body, -1) {
 		usedVars[m] = true
@@ -1070,7 +1069,7 @@ func typesFile(l *Ledger, pkg string, body string, extSchema string) ([]byte, er
 		"json": "PgJSON", "jsonb": "PgJSONB", "inet": "PgInet",
 	}
 	var names []string
-	for n := range scalar {
+	for n := range c.types {
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -1086,7 +1085,7 @@ func typesFile(l *Ledger, pkg string, body string, extSchema string) ([]byte, er
 		return nil, nil
 	}
 	for _, n := range names {
-		g := scalar[n]
+		g := c.types[n]
 		if _, ok := known[n]; ok {
 			continue
 		}
@@ -1110,12 +1109,12 @@ func typesFile(l *Ledger, pkg string, body string, extSchema string) ([]byte, er
 	b.WriteString(")\n\n")
 	b.WriteString("// The type each wrapper pins its placeholders to, so overloaded built-ins resolve\n// to the overload named by the Go signature.\nvar (\n")
 	for _, n := range names {
-		g := scalar[n]
+		g := c.types[n]
 		if sym, ok := known[n]; ok {
 			fmt.Fprintf(&b, "\tpg%s = qlx.%s\n\tpg%sArr = qlx.ArrayOf(pg%s)\n", camel(n), sym, camel(n), camel(n))
 		} else {
 			schema := "pg_catalog"
-			if extTypeNames[n] && extSchema != "" {
+			if c.extNames[n] && extSchema != "" {
 				schema = extSchema
 			}
 			fmt.Fprintf(&b, "\tpg%s = qlx.NewPgType[%s](%q, %q)\n\tpg%sArr = qlx.ArrayOf(pg%s)\n", camel(n), g.expr, schema, n, camel(n), camel(n))

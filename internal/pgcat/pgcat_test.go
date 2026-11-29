@@ -1,6 +1,8 @@
 package pgcat_test
 
 import (
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/noobmaisfier/qlx/internal/pgcat"
@@ -74,4 +76,50 @@ func TestExtPackageName(t *testing.T) {
 			t.Errorf("ExtPackage(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestExtractExtensionValidationAndHyphen(t *testing.T) {
+	for _, bad := range []string{"", "bad;name", "bad space"} {
+		if _, err := pgcat.ExtractExtension(pgtool.Conn{}, bad); err == nil || !strings.Contains(err.Error(), "not an extension name") {
+			t.Errorf("ExtractExtension(%q) = %v, want extension-name error", bad, err)
+		}
+	}
+	// uuid-ossp contains '-' and must pass name validation (failing only on DB connection here).
+	if _, err := pgcat.ExtractExtension(pgtool.FromURL("postgres://127.0.0.1:1/db"), "uuid-ossp"); err == nil || strings.Contains(err.Error(), "not an extension name") {
+		t.Errorf("ExtractExtension(uuid-ossp) rejected name: %v", err)
+	}
+}
+
+func TestGenerateConcurrentCoreAndExtension(t *testing.T) {
+	core := &pgcat.Ledger{
+		Versions: []int{18},
+		Funcs: []pgcat.Fn{
+			{Name: "lower", Kind: "f", Args: []string{"text"}, Ret: "text", Strict: true, Volatility: "i"},
+		},
+	}
+	ext := &pgcat.Ledger{
+		Extension: "postgis",
+		Schema:    "public",
+		Versions:  []int{18},
+		Funcs: []pgcat.Fn{
+			{Name: "st_area", Kind: "f", Args: []string{"geometry"}, Ret: "float8", Strict: true, Volatility: "i", Schema: "public"},
+		},
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := pgcat.Generate(core, "pg"); err != nil {
+				t.Errorf("core Generate: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := pgcat.Generate(ext, "pg"); err != nil {
+				t.Errorf("ext Generate: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
 }

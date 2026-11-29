@@ -59,6 +59,14 @@ func watch(ctx context.Context, f File, base, cfgPath string, every time.Duratio
 			start := time.Now()
 			if nf, err := loadConfig(cfgPath); err == nil {
 				f = nf // pick up config edits
+				if f.Migrations == "" {
+					fmt.Fprintln(errw, "qlx watch: migrations removed from config")
+					goto wait
+				}
+				if newDir := rel(base, f.Migrations); newDir != dir {
+					dir = newDir
+					last = snapshot(cfgPath, dir)
+				}
 			} else {
 				fmt.Fprintln(errw, "qlx watch:", err)
 				goto wait

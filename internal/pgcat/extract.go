@@ -172,8 +172,11 @@ SELECT json_build_object(
 // ExtractExtension reads one extension's functions, operators and casts from
 // a server where the extension is installed (CREATE EXTENSION already ran).
 func ExtractExtension(c pgtool.Conn, extension string) (*Ledger, error) {
+	if extension == "" {
+		return nil, fmt.Errorf("pgcat extract: %q is not an extension name", extension)
+	}
 	for _, r := range extension {
-		if !(r == '_' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+		if !(r == '_' || r == '-' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
 			return nil, fmt.Errorf("pgcat extract: %q is not an extension name", extension)
 		}
 	}

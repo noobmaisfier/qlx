@@ -47,12 +47,17 @@ CREATE TABLE users (
 // overwrites: an existing file is an error, because the config is the one
 // thing in a project that is edited by hand.
 func cmdInit(args []string, out io.Writer) error {
+	return runInit(args, out, os.Stderr)
+}
+
+func runInit(args []string, out, errw io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(errw)
 	pkg := fs.String("package", "db", "Go package name of the generated code")
 	dir := fs.String("out", "", "output directory (default: the package name)")
 	root := fs.String("dir", ".", "project directory")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if *dir == "" {
 		*dir = *pkg

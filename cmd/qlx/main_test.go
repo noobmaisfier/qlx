@@ -227,3 +227,42 @@ type syncBuf struct {
 
 func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
 func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func TestInitAndRowsFlagsUseErrWriterAndExit2(t *testing.T) {
+	for _, args := range [][]string{
+		{"init", "-h"},
+		{"init", "-no-such-flag"},
+		{"rows", "-h"},
+		{"rows", "-no-such-flag"},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 2 {
+			t.Errorf("run(%v): exit %d, want 2 (err=%q)", args, code, errb.String())
+		}
+		if errb.Len() == 0 {
+			t.Errorf("run(%v): expected flag output on errw, got empty", args)
+		}
+	}
+}
+
+func TestDoctorRespectsPGBin(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pgbin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := File{Lock: "missing.lock", Migrations: "migrations", PGBin: bin}
+	var out bytes.Buffer
+	_ = cmdDoctor(f, dir, &out)
+	if !strings.Contains(out.String(), "FAIL pg_bin") {
+		t.Fatalf("expected missing pg_bin failure in:\n%s", out.String())
+	}
+	if err := os.WriteFile(filepath.Join(bin, "postgres"), []byte(""), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	_ = cmdDoctor(f, dir, &out)
+	if !strings.Contains(out.String(), "ok   server binaries in "+bin) {
+		t.Fatalf("expected pg_bin success in:\n%s", out.String())
+	}
+}

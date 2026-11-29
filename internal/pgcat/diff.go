@@ -133,6 +133,11 @@ func (l *Ledger) At(major int) *Ledger {
 			out.Ops = append(out.Ops, o)
 		}
 	}
-	out.Casts = append(out.Casts, l.Casts...)
+	for _, c := range l.Casts {
+		if in(c.Since, c.Until) {
+			c.Since, c.Until = 0, 0
+			out.Casts = append(out.Casts, c)
+		}
+	}
 	return out
 }
