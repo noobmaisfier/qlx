@@ -459,6 +459,14 @@ func (x observedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 	return x.q.Exec(ctx, sql, args...)
 }
 
+func (x observedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := x.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return observedTx{tx, observed{tx, x.q.obs}}, nil
+}
+
 func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	start := time.Now()
 	rows, err := o.Querier.Query(ctx, sql, args...)

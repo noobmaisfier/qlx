@@ -60,8 +60,12 @@ func ListenChan(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, chan
 	go func() {
 		defer close(out)
 		wait := opt.BackoffBase
-		for attempt := 0; ctx.Err() == nil; attempt++ {
-			err := listenOnce(ctx, pool, opt, attempt, channels, out, func() { wait = opt.BackoffBase })
+		successes := 0
+		for ctx.Err() == nil {
+			err := listenOnce(ctx, pool, opt, successes, channels, out, func() {
+				wait = opt.BackoffBase
+				successes++
+			})
 			if ctx.Err() != nil {
 				return
 			}

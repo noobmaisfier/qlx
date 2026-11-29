@@ -78,6 +78,14 @@ func (x tracedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	return x.q.Exec(ctx, sql, args...)
 }
 
+func (x tracedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := x.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tracedTx{tx, traced{tx, x.q.t}}, nil
+}
+
 type traced struct {
 	Querier
 	t Tracer

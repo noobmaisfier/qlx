@@ -9,10 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	q "github.com/noobmaisfier/qlx"
 	fx "github.com/noobmaisfier/qlx/fixture"
 	"github.com/noobmaisfier/qlx/pgxexec"
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 type rowAssign []q.Assignment
@@ -277,5 +279,39 @@ func TestPipelineBindingErrorFailsFutures(t *testing.T) {
 	}
 	if _, err := f2.Get(); err == nil || errors.Is(err, pgxexec.ErrNotRun) {
 		t.Errorf("f2.Get() = %v, want binding error (not ErrNotRun)", err)
+	}
+}
+
+func TestSingleColumnStructMappingError(t *testing.T) {
+	ctx := context.Background()
+	st := q.Stmt{SQL: "SELECT id FROM users"}
+	oneCol := func() pgxexec.Querier {
+		return exhaustDB{&exhaustRows{fds: []pgconn.FieldDescription{{Name: "id"}}}}
+	}
+
+	type two struct {
+		ID    int64  `db:"id"`
+		Email string `db:"email"`
+	}
+	if _, err := pgxexec.All[two](ctx, oneCol(), st); err == nil || !strings.Contains(err.Error(), "email") {
+		t.Fatalf("missing column for field: got %v, want error naming email", err)
+	}
+
+	type other struct {
+		Nope int64 `db:"nope"`
+	}
+	if _, err := pgxexec.All[other](ctx, oneCol(), st); err == nil || !strings.Contains(err.Error(), "id") {
+		t.Fatalf("missing field for column: got %v, want error naming id", err)
+	}
+
+	// Genuine single-value structs still scan the single column directly.
+	if _, err := pgxexec.All[time.Time](ctx, oneCol(), st); err != nil {
+		t.Errorf("time.Time: unexpected %v", err)
+	}
+	if _, err := pgxexec.All[qt.Null[int64]](ctx, oneCol(), st); err != nil {
+		t.Errorf("qt.Null[int64]: unexpected %v", err)
+	}
+	if _, err := pgxexec.All[pgtype.Array[int32]](ctx, oneCol(), st); err != nil {
+		t.Errorf("pgtype.Array[int32]: unexpected %v", err)
 	}
 }

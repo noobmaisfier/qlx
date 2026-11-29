@@ -2,6 +2,7 @@ package pgxexec
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"iter"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noobmaisfier/qlx"
 	"github.com/noobmaisfier/qlx/qt"
@@ -63,7 +65,7 @@ func newRowScanner[R any](rows pgx.Rows) (*rowScanner[R], error) {
 	}
 	plan, err := planFor(rt, cols)
 	if err != nil {
-		if len(cols) == 1 && !errors.Is(err, errAmbiguousField) {
+		if len(cols) == 1 && !errors.Is(err, errAmbiguousField) && isSingleValueStruct(&zero, rt) {
 			// A struct that is really one value (time.Time, qt.Null[T],
 			// netip.Addr): scan the single column into it directly.
 			return &rowScanner[R]{mode: modeScalar}, nil
@@ -84,6 +86,16 @@ func (s *rowScanner[R]) scan(rows pgx.Rows, dst *R) error {
 }
 
 // scanPlan maps result columns to struct fields.
+func isSingleValueStruct(target any, rt reflect.Type) bool {
+	switch target.(type) {
+	case sql.Scanner, qt.RangeWriter, pgtype.ArraySetter, pgtype.RangeScanner, pgtype.MultirangeSetter:
+		return true
+	}
+	var fields []fieldInfo
+	collectFields(rt, 0, &fields)
+	return len(fields) == 0
+}
+
 type scanPlan struct {
 	offs []uintptr
 	typs []unsafe.Pointer // the *T type word for each field's T

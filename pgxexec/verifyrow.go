@@ -78,7 +78,7 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 		switch {
 		case perr == nil:
 			targets = plan.targets(unsafe.Pointer(&dst), make([]any, n))
-		case n == 1 && !errors.Is(perr, errAmbiguousField):
+		case n == 1 && !errors.Is(perr, errAmbiguousField) && isSingleValueStruct(&dst, rt):
 			targets = []any{&dst} // a struct that is one value, like time.Time
 		default:
 			return perr
