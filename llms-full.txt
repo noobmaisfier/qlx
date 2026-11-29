@@ -73,7 +73,7 @@ json_types:                      # Strongly typed JSON/JSONB columns (table.col 
 overrides:                       # Override PostgreSQL types globally or per schema.type
   numeric:
     type: github.com/shopspring/decimal.Decimal
-    family: num                  # num | text | time | col
+    family: num                  # num | text | time | date | col
 ```
 
 * **Multi-schema naming**: The first schema in `schemas` (or `public` for `['*']`) keeps unprefixed names (`Users`, `User`). All other schemas always prefix every symbol (`BillingUsers`, `BillingUser`), even without collisions.
@@ -309,7 +309,7 @@ QLX provides first-class Go representations for PostgreSQL data types. Never use
   - `qt.Of(qt.Some(v))`: JSON is `"val"` -> Update column to `"val"`.
 
 ### 5.2 Date & Time
-- `qt.Date`: PostgreSQL `date` (days since 2000-01-01). Formats to/from JSON `"YYYY-MM-DD"`.
+- `qt.Date`: PostgreSQL `date` (days since 1970-01-01 Unix epoch). Formats to/from JSON `"YYYY-MM-DD"`.
   - Constructors: `qt.DateOf(year, month, day)`, `qt.DateFromTime(t)`, `qt.Today(loc)`, `qt.ParseDate("2026-03-30")`.
 - `qt.TimeOfDay`: PostgreSQL `time without time zone` (microsecond resolution since midnight). JSON `"15:04:05.999999"`.
   - Constructors: `qt.TimeOfDayOf(hour, min, sec, micro)`, `qt.TimeOfDayFromTime(t)`, `qt.ParseTimeOfDay("15:04:05")`.
@@ -411,7 +411,7 @@ type CreateUserRequest struct {
 }
 
 func HandleCreate(w http.ResponseWriter, r *http.Request) {
-    req, err := qjson.Decode[CreateUserRequest](r)
+    req, err := qjson.DecodeRequest[CreateUserRequest](r)
     if err != nil {
         var jerr *qjson.Error
         if errors.As(err, &jerr) {
@@ -423,7 +423,7 @@ func HandleCreate(w http.ResponseWriter, r *http.Request) {
     _ = req
 }
 ```
-(`qjson.DecodeInto` is also available when decoding into an existing struct value.)
+(`qjson.Decode` and `qjson.DecodeInto` read from `io.Reader`; `qjson.DecodeRequest` reads `*http.Request`.)
 
 ### 6.2 Strict URL Query String Decoding (`qjson.DecodeQuery`)
 Decodes `r.URL.Query()` with the same strictness (`unknown_param`, `invalid_param`, `invalid_query`). Treats empty parameters (`?q=`) as absent unless `qjson.KeepEmptyParams()` is passed. Tag priority: `query` -> `form` -> `json` -> field name. (`qjson.DecodeQueryInto` and `qjson.QueryName` are also available.)
@@ -513,7 +513,8 @@ if err := v.Validate(dto); err != nil {
 - **Null checks**: `col.IsNull()`, `col.IsNotNull()`
 - **Booleans**: `boolCol.IsTrue()`, `boolCol.IsFalse()`, `q.Test(pred)` (turns `Pred` into `BoolExpr`)
 - **Ranges & Sets**: `col.Between(min, max)`, `col.In("a", "b")`, `col.NotIn("a", "b")`, `col.Any(slice)` (`col = ANY($1)` — keeps query shape constant!), `q.InSelect(expr, subQuery)`
-- **String pattern matching** (`TextExpr`): `Like`, `ILike`, `Contains`, `ContainsFold`, `HasPrefix`, `HasSuffix`, `Lower()`, `Upper()`
+- **String pattern matching** (`TextExpr`): `Like`, `ILike`, `Contains`, `ContainsFold`, `HasPrefix`, `StartsWith`, `LikeEscape`, `Lower()`, `Upper()`
+- **Date, Clock & Timestamp expressions**: `DateExpr` (`date`: `AddDays`, `SubDays`, `AddInterval`/`SubInterval` -> `TimeExpr[qt.Null[qt.LocalTime]]`, `Diff` -> `Expr[qt.Null[int32]]`), `ClockExpr` (`time`/`timetz`), and `TimeExpr` (`timestamp`/`timestamptz`: `AddInterval`, `SubInterval`, `Diff` -> `Expr[qt.Null[qt.Interval]]`, `AtTimeZone[To]`, `AtTimeZoneX[To]`, `AtLocal[To]`). `q.Extract` accepts any `TemporalT` operand (`TimeT`, `DateT`, or `ClockT`).
 - **Arrays** (`ArrayExpr[E]`): `Contains(vs...)` (`@>`), `ContainedBy(vs...)` (`<@`), `Overlaps(vs...)` (`&&`), `Has(v)` (`v = ANY(arr)`), `Cardinality()`, `Sort()` (PG 18), `Reverse()` (PG 18)
 - **JSON / JSONB** (`JSONExpr[T]`): `Get(key)` (`->`), `GetIdx(i)` (`-> int`), `GetText(key)` (`->>`), `Path(keys...)` (`#>`), `PathText(keys...)` (`#>>`), `Contains(rawJSON)` (`@>`), `HasKey(key)` (`?`)
 
@@ -532,7 +533,7 @@ q.Select(Users.ID).From(Users).Where(
     Users.Email.ContainsFoldIf(searchOpt),
 )
 ```
-Available `...If` operators: `EqIf`, `NeIf`, `GtIf`, `GteIf`, `LtIf`, `LteIf`, `BetweenIf`, `InIf`, `IsNullIf`, `ContainsIf`, `ContainsFoldIf`, `HasPrefixIf`, `HasSuffixIf`, `LikeIf`, `ILikeIf`.
+Available `...If` operators: `EqIf`, `NeIf`, `GtIf`, `GteIf`, `LtIf`, `LteIf`, `BetweenIf`, `InIf`, `IsNullIf`, `ContainsIf`, `ContainsFoldIf`, `HasPrefixIf`, `LikeIf`, `ILikeIf`.
 
 ### 8.3 Expressions, Case, Casts, Null Helpers & Typed Params
 - **Values & Params**:
@@ -807,6 +808,7 @@ patch := db.UserPatch{
 }
 _, err = client.Exec(ctx, q.Update(Users).SetPatch(patch).Where(Users.ID.Eq(7)))
 ```
+*(Note: `SetPatch(p)` applies `Set(p.Assignments()...)`; an empty or `nil` patch fails at render time with `qlx.ErrShape` instead of silently updating nothing.)*
 
 ### 10.3 `DELETE`
 > **IMPORTANT**: `q.DeleteFrom(Table)` requires `.Where(...)` or explicit `.All()` (enforced by `qlxvet` V002). Use `.Using(...)` for `DELETE ... USING`.
