@@ -208,6 +208,9 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			if v.code == "" {
+				return "", c.unsupported(f, "DISTINCT ON of a literal", "")
+			}
 			ons = append(ons, v.code)
 		}
 		if len(ons) == 0 {
@@ -596,13 +599,8 @@ func (c *conv) updateStmt(f map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sets, err := c.setList(b, list(f, "targetList"))
-	if err != nil {
-		return "", err
-	}
-	calls := []string{"Set(" + strings.Join(sets, ", ") + ")"}
+	var froms []string
 	if fc := list(f, "fromClause"); len(fc) > 0 {
-		var fs []string
 		for _, n := range fc {
 			fi, js, err := c.fromTree(n)
 			if err != nil || len(js) > 0 {
@@ -611,9 +609,16 @@ func (c *conv) updateStmt(f map[string]any) (string, error) {
 				}
 				return "", err
 			}
-			fs = append(fs, fi)
+			froms = append(froms, fi)
 		}
-		calls = append(calls, "From("+strings.Join(fs, ", ")+")")
+	}
+	sets, err := c.setList(b, list(f, "targetList"))
+	if err != nil {
+		return "", err
+	}
+	calls := []string{"Set(" + strings.Join(sets, ", ") + ")"}
+	if len(froms) > 0 {
+		calls = append(calls, "From("+strings.Join(froms, ", ")+")")
 	}
 	w, err := c.whereOrAll(f, "UPDATE")
 	if err != nil {

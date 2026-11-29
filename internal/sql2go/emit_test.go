@@ -313,3 +313,28 @@ func TestLineColClampsOutOfRangeOffsets(t *testing.T) {
 		t.Errorf("lineCol across a newline = (%d,%d), want (2,2)", line, col)
 	}
 }
+
+func TestUpdateFromAndDistinctOnLiteral(t *testing.T) {
+	// UPDATE users SET email = orders.status FROM orders WHERE users.id = orders.user_id
+	r := must(t, m{"UpdateStmt": m{
+		"relation":    flat(rv("users", "")),
+		"targetList":  []any{m{"ResTarget": m{"name": "email", "val": col("orders", "status")}}},
+		"fromClause":  []any{rv("orders", "")},
+		"whereClause": op("=", col("users", "id"), col("orders", "user_id")),
+	}})
+	want := `stmt := q.Update(Users). Set(Users.Email.ToX(Orders.Status)). From(Orders). Where(Users.ID.EqX(Orders.UserID))`
+	if norm(r.Code) != want {
+		t.Fatalf("UPDATE FROM:\n got  %s\n want %s", norm(r.Code), want)
+	}
+
+	// SELECT DISTINCT ON (1) id FROM users -> unsupported rather than DistinctOn()
+	_, err := conv1(t, m{"SelectStmt": m{
+		"distinctClause": []any{ival(1)},
+		"targetList":     []any{target(col("id"), "")},
+		"fromClause":     []any{rv("users", "")},
+	}})
+	var u *Unsupported
+	if !errors.As(err, &u) {
+		t.Fatalf("DISTINCT ON literal: got %v, want Unsupported", err)
+	}
+}

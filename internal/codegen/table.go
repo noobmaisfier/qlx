@@ -61,9 +61,9 @@ func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTy
 			for _, k := range []string{t.Schema + "." + t.Name + "." + c.Name, t.Name + "." + c.Name} {
 				if ty, ok := jsonTypes[k]; ok {
 					path, expr := splitImport(ty)
-					imps := append([]string(nil), cg.typ.imports...)
+					var imps []string
 					if path != "" {
-						imps = append(imps, path)
+						imps = []string{path}
 					}
 					cg.typ.expr, cg.typ.imports = "qt.JSONB["+expr+"]", imps
 					break
@@ -133,7 +133,7 @@ func (c colGen) assignT() string {
 	return c.goT
 }
 
-func (g *tableGen) emit(f *file) {
+func (g *tableGen) emit(f *file, nm *namer) {
 	t := g.t
 	f.use("github.com/noobmaisfier/qlx", "github.com/noobmaisfier/qlx/qt")
 	for _, c := range g.cols {
@@ -232,8 +232,9 @@ func (g *tableGen) emit(f *file) {
 		if k.Type != "p" && k.Type != "u" {
 			continue
 		}
-		f.p("// %s%s is the %s constraint %s, for ON CONFLICT ON CONSTRAINT.\nvar %s%s = qlx.Constraint{Name: %q}\n\n",
-			g.sym, camel(k.Name), map[string]string{"p": "primary key", "u": "unique"}[k.Type], k.Name, g.sym, camel(k.Name), k.Name)
+		sym := nm.take(g.sym+camel(k.Name), "")
+		f.p("// %s is the %s constraint %s, for ON CONFLICT ON CONSTRAINT.\nvar %s = qlx.Constraint{Name: %q}\n\n",
+			sym, map[string]string{"p": "primary key", "u": "unique"}[k.Type], k.Name, sym, k.Name)
 	}
 
 	g.emitForeignKeys(f)
@@ -317,6 +318,7 @@ func (g *tableGen) emitForeignKeys(f *file) {
 		if g.usedFld[method] {
 			continue
 		}
+		g.usedFld[method] = true
 		var pairs []string
 		ok := true
 		for i, c := range k.Columns {

@@ -94,3 +94,29 @@ func TestNestedAndDeepInlineLists(t *testing.T) {
 		t.Fatal("expected error for deeply nested inline list")
 	}
 }
+
+func TestMiniYAMLRegressionFixes(t *testing.T) {
+	// Escaped single quote before # must not start a comment.
+	got, err := Parse([]byte("a: 'it''s # not a comment' # trailing\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := got.(map[string]any); m["a"] != "it's # not a comment" {
+		t.Fatalf("got %q", m["a"])
+	}
+
+	// Bare '-' list item at mapping indent.
+	got, err = Parse([]byte("items:\n-\n  a: 1\n- b\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"items": []any{map[string]any{"a": int64(1)}, "b"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("bare dash list: got %#v, want %#v", got, want)
+	}
+
+	// Trailing garbage after a quoted inline-list element must fail.
+	if _, err := Parse([]byte("a: [\"x\" extra]\n")); err == nil {
+		t.Fatal("expected error for trailing tokens after quoted inline-list item")
+	}
+}

@@ -123,7 +123,7 @@ func (f *file) render(cfg Config, s *catalog.Schema) ([]byte, error) {
 	fmt.Fprintf(&out, "// Source: schema.lock %s (PostgreSQL %d)\n\n", s.Hash, s.Major())
 	fmt.Fprintf(&out, "package %s\n\n", cfg.Package)
 	f.use("github.com/noobmaisfier/qlx")
-	for _, p := range []string{"github.com/noobmaisfier/qlx", "github.com/noobmaisfier/qlx/qt"} {
+	for _, p := range []string{"github.com/noobmaisfier/qlx", "github.com/noobmaisfier/qlx/qt", "encoding/json"} {
 		if !usesPackage(f.body.Bytes(), path.Base(p)) {
 			delete(f.imports, p) // a table with no settable column never touches qt
 		}
@@ -162,25 +162,9 @@ func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 	// Enums first: columns refer to their Go names.
 	ef := newFile()
 	ef.use("github.com/noobmaisfier/qlx")
-	var enums []catalog.Type
-	for _, t := range s.Types {
-		if t.Kind == "e" {
-			enums = append(enums, t)
-		}
-	}
+	enums, enumConsts := reserveEnums(s, m, nm)
 	for _, t := range enums {
-		// The enum also declares XType and XValues: take them now, so that a
-		// label spelled "type" or "values", another enum or a table cannot
-		// end up with the same name.
-		name := nm.take(nm.local(t.Schema, t.Name), camel(t.Schema))
-		for nm.used[name+"Type"] || nm.used[name+"Values"] {
-			name = nm.take(name+"E", "")
-		}
-		nm.used[name+"Type"], nm.used[name+"Values"] = true, true
-		m.enumNames[t.OID] = name
-	}
-	for _, t := range enums {
-		emitEnum(ef, nm, m.enumNames[t.OID], t, s)
+		emitEnum(ef, m.enumNames[t.OID], enumConsts[t.OID], t, s)
 	}
 	if len(enums) > 0 {
 		src, err := ef.render(cfg, s)
@@ -208,7 +192,7 @@ func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 	for _, g := range gens {
 		t := g.t
 		f := newFile()
-		g.emit(f)
+		g.emit(f, nm)
 		src, err := f.render(cfg, s)
 		if err != nil {
 			return res, err
@@ -277,21 +261,12 @@ func sanitizeFile(s string) string {
 	return out
 }
 
-func emitEnum(f *file, nm *namer, goName string, t catalog.Type, s *catalog.Schema) {
+func emitEnum(f *file, goName string, names []string, t catalog.Type, s *catalog.Schema) {
 	en, _ := s.EnumByOID(t.OID)
 	f.p("// %s is the PostgreSQL enum %s.%s.\ntype %s string\n\n", goName, t.Schema, t.Name, goName)
 	f.p("const (\n")
-	seen := map[string]bool{}
-	var names []string
-	for _, l := range en.Labels {
-		c := goName + camel(l)
-		for i := 2; seen[c] || nm.used[c] && !seen[c]; i++ {
-			c = goName + camel(l) + itoa(i)
-		}
-		seen[c] = true
-		nm.used[c] = true
-		names = append(names, c)
-		f.p("\t%s %s = %q\n", c, goName, l)
+	for i, l := range en.Labels {
+		f.p("\t%s %s = %q\n", names[i], goName, l)
 	}
 	f.p(")\n\n")
 	f.p("// %sValues lists every label in sort order.\nvar %sValues = []%s{%s}\n\n", goName, goName, goName, strings.Join(names, ", "))

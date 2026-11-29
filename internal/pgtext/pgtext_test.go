@@ -26,4 +26,7 @@ func TestElemAndLiterals(t *testing.T) {
 	if s, _ := RangeLiteral(true, nil, nil, false, false); s != "empty" {
 		t.Errorf("empty: %s", s)
 	}
+	if s, err := RangeLiteral(false, (*int)(nil), 5, true, true); err != nil || s != `(,"5"]` {
+		t.Errorf("typed-nil lower bound: %q %v", s, err)
+	}
 }

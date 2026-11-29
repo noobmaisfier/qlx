@@ -171,11 +171,7 @@ func (m *mapper) resolve(oid uint32) goType {
 		return g
 	}
 	if pt, ok := m.packTypes[t.Name]; ok {
-		g := goType{expr: pt.Expr, fam: famCol, nullOK: pt.NullOK, imports: pt.Imports}
-		if pt.Family == "text" {
-			g.fam = famText
-		}
-		return g
+		return goType{expr: pt.Expr, fam: familyOf(pt.Family), nullOK: pt.NullOK, imports: pt.Imports}
 	}
 	m.warn(fmt.Sprintf("type %s.%s has no Go mapping; using string (add an override or enable its extension pack)", t.Schema, t.Name))
 	return goType{expr: "string", fam: famCol, nullOK: true}
@@ -199,23 +195,28 @@ func (m *mapper) override(t catalog.Type) (goType, bool) {
 		// A slice or map is already nil-able: like the built-in arrays it
 		// stays unwrapped, and a nullable column holds nil for NULL.
 		sliceLike := strings.HasPrefix(o.Type, "[]") || strings.HasPrefix(o.Type, "map[")
-		g := goType{expr: name, fam: famCol, nullOK: !sliceLike}
+		g := goType{expr: name, fam: familyOf(o.Family), nullOK: !sliceLike}
 		if path != "" {
 			g.imports = []string{path}
-		}
-		switch o.Family {
-		case "num":
-			g.fam = famNum
-		case "text":
-			g.fam = famText
-		case "time":
-			g.fam = famTime
-		case "date":
-			g.fam = famDate
 		}
 		return g, true
 	}
 	return goType{}, false
+}
+
+func familyOf(name string) family {
+	switch name {
+	case "num":
+		return famNum
+	case "text":
+		return famText
+	case "time":
+		return famTime
+	case "date":
+		return famDate
+	default:
+		return famCol
+	}
 }
 
 // splitImport turns "github.com/google/uuid.UUID" into the import path and

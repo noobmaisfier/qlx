@@ -149,29 +149,29 @@ func RangeLiteral(empty bool, lower, upper any, lowerInc, upperInc bool) (string
 	if empty {
 		return "empty", nil
 	}
-	bound := func(v any) (string, error) {
+	bound := func(v any) (string, bool, error) {
 		if v == nil {
-			return "", nil
+			return "", true, nil
 		}
 		t, null, err := Elem(v)
 		if err != nil || null {
-			return "", err
+			return "", null, err
 		}
-		return Quote(t), nil
+		return Quote(t), false, nil
 	}
-	l, err := bound(lower)
+	l, lNull, err := bound(lower)
 	if err != nil {
 		return "", err
 	}
-	u, err := bound(upper)
+	u, uNull, err := bound(upper)
 	if err != nil {
 		return "", err
 	}
 	open, closeB := "(", ")"
-	if lowerInc && lower != nil {
+	if lowerInc && !lNull {
 		open = "["
 	}
-	if upperInc && upper != nil {
+	if upperInc && !uNull {
 		closeB = "]"
 	}
 	return open + l + "," + u + closeB, nil

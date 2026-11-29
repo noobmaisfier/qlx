@@ -36,6 +36,46 @@ var familyNames = map[family]string{
 	famBool: "bool", famArray: "array", famJSON: "json",
 }
 
+// reserveEnums assigns unique Go type and constant names for every enum in s
+// and reserves them in nm so later tables and functions never collide.
+func reserveEnums(s *catalog.Schema, m *mapper, nm *namer) ([]catalog.Type, map[uint32][]string) {
+	var enums []catalog.Type
+	for _, t := range s.Types {
+		if t.Kind == "e" {
+			enums = append(enums, t)
+		}
+	}
+	for _, t := range enums {
+		// The enum also declares XType and XValues: take them now, so that a
+		// label spelled "type" or "values", another enum or a table cannot
+		// end up with the same name.
+		name := nm.take(nm.local(t.Schema, t.Name), camel(t.Schema))
+		for nm.used[name+"Type"] || nm.used[name+"Values"] {
+			name = nm.take(name+"E", "")
+		}
+		nm.used[name+"Type"], nm.used[name+"Values"] = true, true
+		m.enumNames[t.OID] = name
+	}
+	consts := make(map[uint32][]string, len(enums))
+	for _, t := range enums {
+		en, _ := s.EnumByOID(t.OID)
+		goName := m.enumNames[t.OID]
+		seen := map[string]bool{}
+		var names []string
+		for _, l := range en.Labels {
+			c := goName + camel(l)
+			for i := 2; seen[c] || nm.used[c]; i++ {
+				c = goName + camel(l) + itoa(i)
+			}
+			seen[c] = true
+			nm.used[c] = true
+			names = append(names, c)
+		}
+		consts[t.OID] = names
+	}
+	return enums, consts
+}
+
 // Names replays the naming decisions of Generate (enums first, then tables in
 // lock order) without producing source, so that tools which emit code against
 // the generated package (sql2go) agree with it symbol for symbol.
@@ -43,29 +83,7 @@ func Names(s *catalog.Schema, cfg Config) []TableName {
 	m := newMapper(s, cfg, func(string) {})
 	nm := newNamer(cfg)
 	exclude := m.exclude
-	for _, t := range s.Types {
-		if t.Kind == "e" {
-			m.enumNames[t.OID] = nm.take(nm.local(t.Schema, t.Name), camel(t.Schema))
-		}
-	}
-	// emitEnum reserves one constant name per label; replay that too, or a
-	// table named like a constant would get a different symbol than in gen.
-	for _, t := range s.Types {
-		if t.Kind != "e" {
-			continue
-		}
-		en, _ := s.EnumByOID(t.OID)
-		goName := m.enumNames[t.OID]
-		seen := map[string]bool{}
-		for _, l := range en.Labels {
-			c := goName + camel(l)
-			for i := 2; seen[c] || nm.used[c] && !seen[c]; i++ {
-				c = goName + camel(l) + itoa(i)
-			}
-			seen[c] = true
-			nm.used[c] = true
-		}
-	}
+	reserveEnums(s, m, nm)
 	multi := len(cfg.Schemas) > 1
 	var out []TableName
 	for _, t := range s.Tables {

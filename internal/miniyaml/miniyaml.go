@@ -70,10 +70,18 @@ func stripComment(s string) string {
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case c == '\'' && !inD:
+			if inS {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					inS = false
+				}
+				break
+			}
 			// A quote opens a quoted scalar only at the start of a token; inside a
 			// plain scalar ("don't") it is an ordinary character.
-			if inS || i == 0 || strings.IndexByte(" \t[,", s[i-1]) >= 0 {
-				inS = !inS
+			if i == 0 || strings.IndexByte(" \t[,", s[i-1]) >= 0 {
+				inS = true
 			}
 		case c == '"' && !inS:
 			// Escaped when preceded by an odd number of backslashes.
@@ -96,12 +104,16 @@ type parser struct {
 	pos   int
 }
 
+func isListItem(text string) bool {
+	return strings.HasPrefix(text, "- ") || text == "-"
+}
+
 func (p *parser) block(indent int) (any, error) {
 	l := p.lines[p.pos]
 	if l.indent != indent {
 		return nil, fmt.Errorf("line %d: unexpected indentation", l.no)
 	}
-	if strings.HasPrefix(l.text, "- ") || l.text == "-" {
+	if isListItem(l.text) {
 		return p.list(indent)
 	}
 	return p.mapping(indent)
@@ -186,7 +198,7 @@ func (p *parser) mapping(indent int) (any, error) {
 		p.pos++
 		if rest == "" {
 			if p.pos < len(p.lines) && (p.lines[p.pos].indent > indent ||
-				(p.lines[p.pos].indent == indent && strings.HasPrefix(p.lines[p.pos].text, "- "))) {
+				(p.lines[p.pos].indent == indent && isListItem(p.lines[p.pos].text))) {
 				v, err := p.block(p.lines[p.pos].indent)
 				if err != nil {
 					return nil, err
@@ -282,8 +294,10 @@ func parseInlineList(s string, pos *int, no, depth int) ([]any, error) {
 			v, err = parseInlineList(s, pos, no, depth+1)
 		} else {
 			start := *pos
+			quoted := false
 			switch s[*pos] {
 			case '\'':
+				quoted = true
 				*pos++
 				for *pos < len(s) {
 					if s[*pos] == '\'' {
@@ -297,6 +311,7 @@ func parseInlineList(s string, pos *int, no, depth int) ([]any, error) {
 					*pos++
 				}
 			case '"':
+				quoted = true
 				*pos++
 				for *pos < len(s) {
 					if s[*pos] == '\\' && *pos+1 < len(s) {
@@ -310,8 +325,15 @@ func parseInlineList(s string, pos *int, no, depth int) ([]any, error) {
 					*pos++
 				}
 			}
-			for *pos < len(s) && s[*pos] != ',' && s[*pos] != ']' {
-				*pos++
+			if quoted {
+				skipInlineWS(s, pos)
+				if *pos < len(s) && s[*pos] != ',' && s[*pos] != ']' {
+					return nil, fmt.Errorf("line %d: unexpected %q after quoted scalar in inline list", no, s[*pos])
+				}
+			} else {
+				for *pos < len(s) && s[*pos] != ',' && s[*pos] != ']' {
+					*pos++
+				}
 			}
 			v, err = scalar(strings.TrimSpace(s[start:*pos]), no)
 		}

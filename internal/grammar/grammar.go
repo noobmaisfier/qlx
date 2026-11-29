@@ -137,6 +137,9 @@ func tokenize(s string) []string {
 				}
 				j++
 			}
+			if j >= n {
+				return out
+			}
 			out = append(out, s[i:j+1])
 			i = j + 1
 		case c == ':' || c == '|' || c == ';':
@@ -246,21 +249,32 @@ type Problem struct{ Kind, Key, Msg string }
 
 func (p Problem) String() string { return p.Kind + ": " + p.Key + ": " + p.Msg }
 
+func validateEntry(kind, key string, e Entry, unmappedMsg string) (Problem, bool) {
+	switch {
+	case e.Status == "unmapped" || e.Status == "":
+		return Problem{kind, key, unmappedMsg}, true
+	case (e.Status == "supported" || e.Status == "partial") && e.Symbol == "":
+		return Problem{kind, key, "status " + e.Status + " needs a symbol"}, true
+	case (e.Status == "unsupported" || e.Status == "out-of-scope" || e.Status == "partial") && e.Reason == "":
+		return Problem{kind, key, "status " + e.Status + " needs a reason"}, true
+	case e.Status != "supported" && e.Status != "partial" && e.Status != "unsupported" && e.Status != "out-of-scope":
+		return Problem{kind, key, "unknown status " + e.Status}, true
+	}
+	return Problem{}, false
+}
+
 // Check compares a ledger with the mapping: every statement and production
 // must be mapped (no "unmapped"), supported ones need a symbol, the others a
 // reason, and mapping entries for syntax that no longer exists are stale.
 func Check(l *Ledger, m *Map) []Problem {
 	var ps []Problem
 	check := func(kind, key string, e Entry, ok bool) {
-		switch {
-		case !ok:
+		if !ok {
 			ps = append(ps, Problem{kind, key, "not in the mapping file (new syntax: map it or mark it unsupported with a reason)"})
-		case e.Status == "unmapped" || e.Status == "":
-			ps = append(ps, Problem{kind, key, "still unmapped"})
-		case (e.Status == "supported" || e.Status == "partial") && e.Symbol == "":
-			ps = append(ps, Problem{kind, key, "status " + e.Status + " needs a symbol"})
-		case (e.Status == "unsupported" || e.Status == "out-of-scope" || e.Status == "partial") && e.Reason == "":
-			ps = append(ps, Problem{kind, key, "status " + e.Status + " needs a reason"})
+			return
+		}
+		if p, bad := validateEntry(kind, key, e, "still unmapped"); bad {
+			ps = append(ps, p)
 		}
 	}
 	seenS := map[string]bool{}
@@ -360,15 +374,8 @@ func Union(ls ...*Ledger) *Ledger {
 func Validate(m *Map) []Problem {
 	var ps []Problem
 	chk := func(kind, k string, e Entry) {
-		switch {
-		case e.Status == "" || e.Status == "unmapped":
-			ps = append(ps, Problem{kind, k, "unmapped"})
-		case (e.Status == "supported" || e.Status == "partial") && e.Symbol == "":
-			ps = append(ps, Problem{kind, k, "needs a symbol"})
-		case (e.Status == "unsupported" || e.Status == "out-of-scope" || e.Status == "partial") && e.Reason == "":
-			ps = append(ps, Problem{kind, k, "needs a reason"})
-		case e.Status != "supported" && e.Status != "partial" && e.Status != "unsupported" && e.Status != "out-of-scope":
-			ps = append(ps, Problem{kind, k, "unknown status " + e.Status})
+		if p, bad := validateEntry(kind, k, e, "unmapped"); bad {
+			ps = append(ps, p)
 		}
 	}
 	for k, e := range m.Statements {
@@ -411,11 +418,14 @@ func Cheatsheet(m *Map) string {
 		if e.Status != "supported" && e.Status != "partial" {
 			continue
 		}
-		nt := k[:strings.Index(k, ":")]
-		if _, ok := byNT[nt]; !ok {
+		nt, rest, ok := strings.Cut(k, ":")
+		if !ok {
+			continue
+		}
+		if _, exists := byNT[nt]; !exists {
 			nts = append(nts, nt)
 		}
-		alt := strings.TrimSpace(k[strings.Index(k, ":")+1:])
+		alt := strings.TrimSpace(rest)
 		sym := e.Symbol
 		if e.Status == "partial" {
 			sym += " (partial: " + e.Reason + ")"

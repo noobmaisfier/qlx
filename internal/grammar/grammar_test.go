@@ -70,3 +70,28 @@ func TestCheck(t *testing.T) {
 		t.Fatal("stale entry not reported")
 	}
 }
+
+func TestGrammarValidationFixes(t *testing.T) {
+	// Unterminated char literal must not panic.
+	_ = tokenize("'unterminated")
+
+	g, _ := Parse(sample)
+	l, _ := Build(g, "sample", []string{"SelectStmt"})
+	m := &Map{Statements: map[string]Entry{}, Productions: map[string]Entry{}}
+	Fill(l, m)
+	m.Statements["SelectStmt"] = Entry{Status: "typo"}
+	ps := Check(l, m)
+	var foundTypo bool
+	for _, p := range ps {
+		if strings.Contains(p.Msg, "unknown status typo") {
+			foundTypo = true
+		}
+	}
+	if !foundTypo {
+		t.Fatalf("Check missed unknown status: %v", ps)
+	}
+
+	// Cheatsheet must not panic on malformed production keys without ':'.
+	m.Productions["malformed"] = Entry{Status: "supported", Symbol: "x"}
+	_ = Cheatsheet(m)
+}
