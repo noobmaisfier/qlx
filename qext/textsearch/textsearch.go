@@ -92,6 +92,9 @@ type Part struct {
 // Weighted makes a Part from a text column or expression, nullable or not. A
 // NULL counts as the empty text.
 func Weighted[T string | qt.Null[string]](w Weight, o qlx.Operand[T]) Part {
+	if o == nil {
+		return Part{nil, w}
+	}
 	switch v := any(o).(type) {
 	case qlx.Operand[string]:
 		return Part{v, w}

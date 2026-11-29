@@ -41,10 +41,13 @@ type Distance = qlx.Expr[qt.Null[float64]]
 func pick[T Vec](col qlx.Operand[T], query T,
 	fv func(a, b qlx.Operand[qt.Vector]) Distance,
 	fh func(a, b qlx.Operand[qt.HalfVector]) Distance) Distance {
-	switch c := any(col).(type) {
-	case qlx.Operand[qt.Vector]:
+	var zero T
+	switch any(zero).(type) {
+	case qt.Vector:
+		c, _ := any(col).(qlx.Operand[qt.Vector])
 		return fv(c, qlx.Cast(qlx.Val(any(query).(qt.Vector)), typVector))
-	case qlx.Operand[qt.HalfVector]:
+	case qt.HalfVector:
+		c, _ := any(col).(qlx.Operand[qt.HalfVector])
 		return fh(c, qlx.Cast(qlx.Val(any(query).(qt.HalfVector)), typHalfvec))
 	}
 	panic("pgvector: unreachable column type")

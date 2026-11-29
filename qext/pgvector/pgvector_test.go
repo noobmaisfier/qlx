@@ -1,6 +1,7 @@
 package pgvector_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -32,6 +33,17 @@ func TestOperatorsAreUsedAndTheQueryIsCast(t *testing.T) {
 	for _, c := range []qlx.Command{pgvector.SetEfSearch(100), pgvector.SetProbes(10)} {
 		if _, err := qlx.Render(qlx.Dialect{Version: qlx.PG18}, c); err != nil {
 			t.Error(err)
+		}
+	}
+}
+
+func TestNilOperandReturnsErrShape(t *testing.T) {
+	for name, e := range map[string]qlx.Selectable{
+		"vector nil":  pgvector.Cosine[qt.Vector](nil, qt.Vector{1, 2}),
+		"halfvec nil": pgvector.L1[qt.HalfVector](nil, qt.HalfVector{1, 2}),
+	} {
+		if _, err := qlx.Render(qlx.Dialect{Version: qlx.PG18}, qlx.Select(e)); !errors.Is(err, qlx.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
 		}
 	}
 }

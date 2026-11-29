@@ -1,6 +1,7 @@
 package textsearch_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -55,5 +56,16 @@ func TestSearchIfIsAbsentWhenBlank(t *testing.T) {
 	}
 	if textsearch.SearchIf(doc, "english", qt.Of("go")) == (qlx.Pred{}) {
 		t.Error("a real search was dropped")
+	}
+}
+
+func TestWeightedNilOperandReturnsErrShape(t *testing.T) {
+	for name, p := range map[string]textsearch.Part{
+		"nil string":      textsearch.Weighted[string](textsearch.A, nil),
+		"nil null string": textsearch.Weighted[qt.Null[string]](textsearch.B, nil),
+	} {
+		if _, err := qlx.Render(qlx.Dialect{Version: qlx.PG18}, qlx.Select(textsearch.Document("english", p))); !errors.Is(err, qlx.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
+		}
 	}
 }
