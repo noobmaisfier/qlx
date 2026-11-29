@@ -146,11 +146,11 @@ func newSorts[R any](opts []Option) (*SortSet[R], error) {
 	var fields map[string][]int
 	if tg, ok := any(new(R)).(targeter); ok {
 		for i, ptr := range tg.ScanTargets() {
-			pt := reflect.TypeOf(ptr)
-			if pt == nil || pt.Kind() != reflect.Pointer {
-				return nil, fmt.Errorf("qpage: %s.ScanTargets()[%d] is not a pointer", rt, i)
+			rv := reflect.ValueOf(ptr)
+			if !rv.IsValid() || rv.Kind() != reflect.Pointer || rv.IsNil() {
+				return nil, fmt.Errorf("qpage: %s.ScanTargets()[%d] is not a non-nil pointer", rt, i)
 			}
-			cols = append(cols, pt.Elem())
+			cols = append(cols, rv.Type().Elem())
 		}
 	} else {
 		var err error
@@ -448,7 +448,7 @@ func isNullKeyValue(v any) bool {
 		return x.MultirangeIsNull()
 	}
 	rv := reflect.ValueOf(v)
-	return rv.Kind() == reflect.Pointer && rv.IsNil()
+	return (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Slice) && rv.IsNil()
 }
 
 // The cursor is base64url(version | JSON{s: sort set sig, n: sort name, k: key values} | MAC):

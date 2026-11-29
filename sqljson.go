@@ -472,6 +472,32 @@ func sqlLiteral(v any) (string, error) {
 	if v == nil {
 		return "NULL", nil
 	}
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return "NULL", nil
+	}
+	switch x := v.(type) {
+	case qt.Date:
+		if x.IsInfinite() {
+			return "'" + x.String() + "'", nil
+		}
+		t := x.Time()
+		if t.Year() < 1 {
+			return "", fmt.Errorf("%w: a date before year 1 has no literal form here", ErrParams)
+		}
+		return "'" + t.Format("2006-01-02") + "'", nil
+	case qt.LocalTime:
+		if x == qt.LocalTimeInfinity {
+			return "'infinity'", nil
+		}
+		if x == qt.LocalTimeNegInfinity {
+			return "'-infinity'", nil
+		}
+		t := time.Time(x)
+		if t.Year() < 1 {
+			return "", fmt.Errorf("%w: a time before year 1 has no literal form here", ErrParams)
+		}
+		return "'" + t.Format("2006-01-02T15:04:05.999999999") + "'", nil
+	}
 	if a, ok := v.(interface{ QLXArg() any }); ok { // qt.Null[T]
 		return sqlLiteral(a.QLXArg())
 	}

@@ -240,16 +240,17 @@ func (g *tableGen) emit(f *file, nm *namer) {
 	g.emitForeignKeys(f)
 
 	if t.CanInsert() {
-		g.emitInsert(f)
+		g.emitInsert(f, nm)
 	}
 	if t.CanUpdate() {
-		g.emitPatch(f)
+		g.emitPatch(f, nm)
 	}
 }
 
-func (g *tableGen) emitInsert(f *file) {
-	ins := g.row + "Insert"
-	f.p("// %s is a row to insert. Build it with New%s, which takes the columns\n// that have no default, then chain setters for the rest.\ntype %s struct{ as []qlx.Assignment }\n\n", ins, ins, ins)
+func (g *tableGen) emitInsert(f *file, nm *namer) {
+	ins := nm.take(g.row+"Insert", "")
+	newIns := nm.take("New"+ins, "")
+	f.p("// %s is a row to insert. Build it with %s, which takes the columns\n// that have no default, then chain setters for the rest.\ntype %s struct{ as []qlx.Assignment }\n\n", ins, newIns, ins)
 	var params []string
 	var sets []string
 	taken := map[string]bool{}
@@ -264,8 +265,8 @@ func (g *tableGen) emitInsert(f *file) {
 			sets = append(sets, g.sym+"."+c.field+".To("+p+")")
 		}
 	}
-	f.p("// New%s starts an insert with its required columns.\nfunc New%s(%s) %s {\n\treturn %s{as: []qlx.Assignment{%s}}\n}\n\n",
-		ins, ins, strings.Join(params, ", "), ins, ins, strings.Join(sets, ", "))
+	f.p("// %s starts an insert with its required columns.\nfunc %s(%s) %s {\n\treturn %s{as: []qlx.Assignment{%s}}\n}\n\n",
+		newIns, newIns, strings.Join(params, ", "), ins, ins, strings.Join(sets, ", "))
 	for _, c := range g.cols {
 		if !c.settable || c.required {
 			continue
@@ -276,8 +277,8 @@ func (g *tableGen) emitInsert(f *file) {
 	f.p("// Assignments implements qlx.RowAssigner.\nfunc (i %s) Assignments() []qlx.Assignment { return i.as }\n\n", ins)
 }
 
-func (g *tableGen) emitPatch(f *file) {
-	pt := g.row + "Patch"
+func (g *tableGen) emitPatch(f *file, nm *namer) {
+	pt := nm.take(g.row+"Patch", "")
 	f.p("// %s is a partial update: only the fields that are set are written.\ntype %s struct {\n", pt, pt)
 	for _, c := range g.cols {
 		if c.settable {

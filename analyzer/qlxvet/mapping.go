@@ -583,7 +583,7 @@ func (c *checker) mapResult(call *ast.CallExpr, r types.Type, items []item) {
 	if len(items) == 1 && isSingleValueType(r, fields) {
 		// A struct that is one value (time.Time, qt.Null[T], sql.Scanner, ...).
 		// When the type is one the analyzer classifies, the column is compared with it.
-		if classOf(r) != "" {
+		if _, null := isNullType(r); null || classOf(r) != "" {
 			if msg := mismatch(items[0], r); msg != "" {
 				c.report(call, "V018", "column "+items[0].text+": "+msg+" ("+name+")")
 			}
@@ -790,15 +790,17 @@ func mismatch(it item, y types.Type) string {
 	if yc, ok := isNullType(yt); ok {
 		yt, yNullable = yc, true
 	}
+	a, b := d.Class, classOf(yt)
 	if xNull && !yNullable {
-		if _, basic := yt.Underlying().(*types.Basic); basic {
+		_, basic := yt.Underlying().(*types.Basic)
+		nonNullRich := b == "time" || b == "id" || b == "date" || b == "interval" || b == "timetz" || b == "inet" || b == "uuid"
+		if basic || nonNullRich {
 			if it.outer {
 				return "the column comes from the optional side of an outer join, so it can be NULL, but the field cannot hold it; wrap it with q.Nullable and read it into qt.Null[" + d.Inner + "] or a pointer"
 			}
 			return "the column can be NULL but the field cannot hold it; use qt.Null[" + d.Inner + "] or a pointer"
 		}
 	}
-	a, b := d.Class, classOf(yt)
 	short := func(p *types.Package) string { return p.Name() }
 	if a == "id" && b == "id" && d.Inner != types.TypeString(yt, nil) {
 		return "an id of " + d.InnerShort + " is read into " + types.TypeString(yt, short) + ", the id of another table"
@@ -844,7 +846,7 @@ func mismatch(it item, y types.Type) string {
 		return "" // pgx renders numbers as text
 	case b == "string" && (a == "bool" || a == "bytes" || a == "slice"):
 		return "" // not decided by the type
-	case b == "bytes" || b == "slice" && (a == "string" || a == "bytes"):
+	case (b == "bytes" || b == "slice") && (a == "string" || a == "bytes"):
 		return "" // text and bytea scan into byte slices and arrays alike
 	}
 	return a + " column (" + d.Inner + ") cannot be read into a " + b + " field (" + types.TypeString(yt, nil) + ")"

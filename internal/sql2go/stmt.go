@@ -75,7 +75,11 @@ func (c *conv) star(f map[string]any) ([]val, bool, error) {
 	}
 	var qual string
 	if len(fs) == 2 {
-		qual = names(fs[:1])[0]
+		qs := names(fs[:1])
+		if len(qs) == 0 {
+			return nil, true, c.unsupported(f, "qualified *", "")
+		}
+		qual = qs[0]
 	} else if len(fs) != 1 {
 		return nil, true, c.unsupported(f, "qualified *", "")
 	}
@@ -301,7 +305,7 @@ offset:
 			name := str(rf, "relname")
 			found := false
 			for _, b := range c.sc.b {
-				if b.qual == name || b.tbl.SQL == name {
+				if b.qual == name {
 					of = append(of, b.code)
 					found = true
 					break
@@ -333,7 +337,7 @@ func (c *conv) sortTerm(n any) (string, error) {
 	var err error
 	nk, nf := kindOf(f["node"])
 	switch {
-	case nk == "ColumnRef" && len(list(nf, "fields")) == 1 && c.aliases[names(list(nf, "fields"))[0]].code != "":
+	case nk == "ColumnRef" && len(list(nf, "fields")) == 1 && len(names(list(nf, "fields"))) == 1 && c.aliases[names(list(nf, "fields"))[0]].code != "":
 		v = c.aliases[names(list(nf, "fields"))[0]]
 	case nk == "A_Const":
 		var l *litv
@@ -495,21 +499,26 @@ func (c *conv) insertStmt(f map[string]any) (string, error) {
 		if len(cols) == 0 {
 			return "", c.unsupported(f, "INSERT without a column list", "list the columns: positional inserts break when a column is added")
 		}
+		outer := c.sc
+		c.sc = nil
 		for _, row := range list(sf, "valuesLists") {
 			vs := items(row)
 			if len(vs) != len(cols) {
+				c.sc = outer
 				return "", c.unsupported(sf, "VALUES row with "+strconv.Itoa(len(vs))+" values for "+strconv.Itoa(len(cols))+" columns", "")
 			}
 			var as []string
 			for i, v := range vs {
 				a, err := c.assign(b, cols[i], v)
 				if err != nil {
+					c.sc = outer
 					return "", err
 				}
 				as = append(as, a)
 			}
 			calls = append(calls, "Row("+strings.Join(as, ", ")+")")
 		}
+		c.sc = outer
 	default:
 		if len(cols) == 0 {
 			return "", c.unsupported(f, "INSERT ... SELECT without a column list", "")

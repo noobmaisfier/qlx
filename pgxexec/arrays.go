@@ -1,6 +1,7 @@
 package pgxexec
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
 	"reflect"
@@ -54,6 +55,7 @@ func (g sliceArrayGuard) ScanIndexType() any  { return reflect.New(g.rv.Type().E
 type arrayGuardPlan struct{ next pgtype.ScanPlan }
 
 func (p *arrayGuardPlan) SetNext(n pgtype.ScanPlan) { p.next = n }
+func (p *arrayGuardPlan) nextPlan() pgtype.ScanPlan { return p.next }
 func (p *arrayGuardPlan) Scan(src []byte, target any) error {
 	return p.next.Scan(src, sliceArrayGuard{reflect.ValueOf(target).Elem()})
 }
@@ -66,7 +68,10 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 		return nil, nil, false
 	}
 	st := rv.Type().Elem()
-	if st.Kind() != reflect.Slice || st == byteSliceType {
+	// Skip non-slices, bytea, and named slice types (such as qt.Vector or
+	// []byte aliases): named slice types with codecs/scanners must handle
+	// themselves instead of being rewritten as sliceArrayGuard.
+	if st.Kind() != reflect.Slice || st == byteSliceType || st.Name() != "" {
 		return nil, nil, false
 	}
 	// A slice of slices (not bytea) is pgx's multi-dimensional form: leave it.
@@ -75,6 +80,9 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 	}
 	// pgx's own handling of types that scan themselves
 	if _, ok := target.(pgtype.ArraySetter); ok {
+		return nil, nil, false
+	}
+	if _, ok := target.(sql.Scanner); ok {
 		return nil, nil, false
 	}
 	return &arrayGuardPlan{}, sliceArrayGuard{rv.Elem()}, true

@@ -216,8 +216,8 @@ job_test() {
 			fi
 
 			if [ "$pgx" = min ]; then
-				restore_file "$bak" pgxexec/go.mod
-				restore_file "$bak" pgxexec/go.sum
+				restore_file "$bak" go.work
+				restore_file "$bak" go.work.sum
 			fi
 			unset QLX_PG_HOST QLX_PG_USER QLX_PG_DB QLX_PG_VERSION QLX_TEST_DSN PGPORT
 			docker rm -f "qlx-ci-test-$tag" >/dev/null 2>&1

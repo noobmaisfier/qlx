@@ -457,7 +457,7 @@ func (c *checker) tableVarDepth(e ast.Expr, depth int) types.Object {
 					return a
 				}
 			}
-		} else if init := c.pkgVarInit(v); init != nil {
+		} else if init := c.pkgVarInit(v); init != nil && !c.selReassigned(v) {
 			if call, ok := ast.Unparen(init).(*ast.CallExpr); ok {
 				if a := c.aliasOf(call, depth+1); a != nil {
 					return a
@@ -631,7 +631,17 @@ func (c *checker) declaredInside(v types.Object, root *ast.CallExpr) bool {
 var aggregates = map[string]bool{
 	"CountAll": true, "Count": true, "CountDistinct": true, "Sum": true, "SumBig": true, "SumFloat": true,
 	"Avg": true, "AvgFloat": true, "Max": true, "Min": true, "BoolAnd": true, "BoolOr": true,
-	"ArrayAgg": true, "StringAgg": true,
+	"ArrayAgg": true, "StringAgg": true, "JSONObjectAgg": true, "JSONArrayAgg": true,
+}
+
+func unwrapAs(e ast.Expr) ast.Expr {
+	e = ast.Unparen(e)
+	if call, ok := e.(*ast.CallExpr); ok {
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "As" && len(call.Args) == 1 {
+			return ast.Unparen(sel.X)
+		}
+	}
+	return e
 }
 
 // V007: SELECT agg(...), t.col with no GROUP BY. Window functions are not
@@ -647,6 +657,13 @@ func (c *checker) groupByCheck(root *ast.CallExpr, links []link) {
 		switch x := a.(type) {
 		case *ast.CallExpr:
 			if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+				if sel.Sel.Name == "As" && len(x.Args) == 1 {
+					if col, ok := ast.Unparen(sel.X).(*ast.SelectorExpr); ok && c.isColumn(col) {
+						hasBare = true
+						bare = col
+						continue
+					}
+				}
 				if _, nested := ast.Unparen(sel.X).(*ast.CallExpr); nested {
 					// method on a call (e.g. Sum(...).As("x") or .Over(...))
 					r, ls := chain(x)

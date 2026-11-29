@@ -133,8 +133,14 @@ func runTx(ctx context.Context, db TxStarter, opts pgx.TxOptions, fn func(ctx co
 }
 
 func jitteredWait(wait, maxWait time.Duration) time.Duration {
+	if wait <= 0 {
+		return 0
+	}
 	jitter := time.Duration(rand.Int64N(int64(wait)/2 + 1))
-	return min(wait+jitter, maxWait)
+	if maxWait > 0 && jitter > maxWait-wait {
+		return maxWait
+	}
+	return wait + jitter
 }
 
 func retryable(err error) bool {
@@ -336,6 +342,11 @@ func Listen(ctx context.Context, conn *pgx.Conn, handle func(Notification) error
 			return err
 		}
 	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(cctx, "UNLISTEN *")
+	}()
 	for {
 		n, err := conn.WaitForNotification(ctx)
 		if err != nil {
@@ -446,6 +457,17 @@ func (d observedStarter) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.T
 	return observedTx{tx, observed{tx, d.obs}}, nil
 }
 
+func (d observedStarter) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	start := time.Now()
+	var res pgx.BatchResults
+	if bs, ok := d.s.(BatchSender); ok {
+		res = bs.SendBatch(ctx, b)
+	} else {
+		res = d.Querier.(BatchSender).SendBatch(ctx, b)
+	}
+	return &observedBatchResults{BatchResults: res, ctx: ctx, obs: d.obs, start: start}
+}
+
 type observedTx struct {
 	pgx.Tx
 	q observed
@@ -459,12 +481,34 @@ func (x observedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 	return x.q.Exec(ctx, sql, args...)
 }
 
+func (x observedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	start := time.Now()
+	return &observedBatchResults{BatchResults: x.Tx.SendBatch(ctx, b), ctx: ctx, obs: x.q.obs, start: start}
+}
+
 func (x observedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := x.Tx.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return observedTx{tx, observed{tx, x.q.obs}}, nil
+}
+
+type observedBatchResults struct {
+	pgx.BatchResults
+	ctx   context.Context
+	obs   Observer
+	start time.Time
+	fin   bool
+}
+
+func (r *observedBatchResults) Close() error {
+	err := r.BatchResults.Close()
+	if !r.fin {
+		r.fin = true
+		r.obs(r.ctx, "/* qlx: batch */", time.Since(r.start), err)
+	}
+	return err
 }
 
 func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -546,22 +590,34 @@ type SavepointRunner interface {
 // savepoint is rolled back and the error returned, and the enclosing
 // transaction stays usable. The name is validated and quoted by the renderer.
 func WithSavepoint(ctx context.Context, tx SavepointRunner, name string, fn func(ctx context.Context) error) error {
-	run := func(c qlx.Command) error {
+	run := func(rctx context.Context, c qlx.Command) error {
 		sql, _, err := qlx.SQL(qlx.Dialect{Version: qlx.PG18}, c)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, sql)
+		_, err = tx.Exec(rctx, sql)
 		return err
 	}
-	if err := run(qlx.Savepoint(name)); err != nil {
+	if err := run(ctx, qlx.Savepoint(name)); err != nil {
 		return err
 	}
+	finished := false
+	defer func() {
+		if !finished {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = run(rctx, qlx.RollbackToSavepoint(name))
+		}
+	}()
 	if err := fn(ctx); err != nil {
-		if rbErr := run(qlx.RollbackToSavepoint(name)); rbErr != nil {
+		finished = true
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if rbErr := run(rctx, qlx.RollbackToSavepoint(name)); rbErr != nil {
 			return errors.Join(err, rbErr)
 		}
 		return err
 	}
-	return run(qlx.ReleaseSavepoint(name))
+	finished = true
+	return run(ctx, qlx.ReleaseSavepoint(name))
 }

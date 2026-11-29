@@ -70,6 +70,10 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 		}
 		targets = []any{&dst}
 	default:
+		if n == 1 && implementsValueCodec(&dst) {
+			targets = []any{&dst}
+			break
+		}
 		cols := make([]string, n)
 		for i, f := range sd.Fields {
 			cols[i] = f.Name
@@ -86,12 +90,26 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 	}
 	m := pgtype.NewMap()
 	RegisterRangeTypes(m)
+	if qr, ok := db.(queryer); ok {
+		_ = loadTypesInto(ctx, qr, m)
+	}
 	var errs []error
+	type planUnwrapper interface{ nextPlan() pgtype.ScanPlan }
 	for i, f := range sd.Fields {
 		// The format pgx asks the server for is the one the type prefers.
 		// PlanScan never returns nil: an impossible scan is a plan that fails
-		// when used, and its type is unexported.
-		if plan := m.PlanScan(f.DataTypeOID, m.FormatCodeForOID(f.DataTypeOID), targets[i]); plan == nil || reflect.TypeOf(plan).String() == "*pgtype.scanPlanFail" {
+		// when used, and its type is unexported. Unwrap our own wrapper plans
+		// (arrayGuardPlan, rangeScanPlan, multirangeScanPlan) so inner
+		// scanPlanFail errors are still caught.
+		plan := m.PlanScan(f.DataTypeOID, m.FormatCodeForOID(f.DataTypeOID), targets[i])
+		for {
+			u, ok := plan.(planUnwrapper)
+			if !ok {
+				break
+			}
+			plan = u.nextPlan()
+		}
+		if plan == nil || reflect.TypeOf(plan).String() == "*pgtype.scanPlanFail" {
 			errs = append(errs, fmt.Errorf("column %q (type OID %d) cannot be scanned into %T", f.Name, f.DataTypeOID, targets[i]))
 		}
 	}
@@ -123,6 +141,10 @@ func acceptsNull(target any) bool {
 		return true // not ours to judge
 	}
 	if t.Implements(scannerType) {
+		if t.Elem().PkgPath() == "github.com/noobmaisfier/qlx/qt" {
+			z := reflect.New(t.Elem()).Interface().(sql.Scanner)
+			return z.Scan(nil) == nil
+		}
 		return true
 	}
 	switch target.(type) {

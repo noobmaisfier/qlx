@@ -2,6 +2,7 @@ package qlx
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -137,7 +138,7 @@ func wrapIfCompound(b *builder, n node) {
 			return
 		}
 	case cmpNode, logicNode, notNode, isNullNode, boolTestNode,
-		betweenNode, likeNode, patNode, anyNode, notAllNode,
+		betweenNode, likeNode, patNode, anyNode, notAllNode, arrayHasNode, rowCmpNode,
 		inSelectNode, quantNode, collateNode, jsonOptNode:
 		b.write("(")
 		n.render(b)
@@ -391,25 +392,31 @@ func (e Expr[T]) outName() string {
 // Eq compares with =. A nullable value that holds NULL (qt.None) renders
 // IS NULL, as In does: "= NULL" is never true and would silently match nothing.
 func (e Expr[T]) Eq(v T) Pred {
+	l := reqNode(e.n, "Eq")
 	if isNullArg(v) {
-		return Pred{isNullNode{n: e.n}}
+		return Pred{isNullNode{n: l}}
 	}
-	return Pred{cmpNode{l: e.n, op: "=", r: argNode{v}}}
+	return Pred{cmpNode{l: l, op: "=", r: argNode{v}}}
 }
-func (e Expr[T]) EqX(o Operand[T]) Pred { return Pred{cmpNode{l: e.n, op: "=", r: o.exprNode()}} }
+func (e Expr[T]) EqX(o Operand[T]) Pred {
+	return Pred{cmpNode{l: reqNode(e.n, "EqX"), op: "=", r: operandNode(o)}}
+}
 
 // Ne is the opposite: a NULL value renders IS NOT NULL.
 func (e Expr[T]) Ne(v T) Pred {
+	l := reqNode(e.n, "Ne")
 	if isNullArg(v) {
-		return Pred{isNullNode{n: e.n, not: true}}
+		return Pred{isNullNode{n: l, not: true}}
 	}
-	return Pred{cmpNode{l: e.n, op: "<>", r: argNode{v}}}
+	return Pred{cmpNode{l: l, op: "<>", r: argNode{v}}}
 }
-func (e Expr[T]) NeX(o Operand[T]) Pred { return Pred{cmpNode{l: e.n, op: "<>", r: o.exprNode()}} }
-func (e Expr[T]) IsNull() Pred          { return Pred{isNullNode{n: e.n}} }
-func (e Expr[T]) IsNotNull() Pred       { return Pred{isNullNode{n: e.n, not: true}} }
-func (e Expr[T]) Asc() OrderTerm        { return OrderTerm{n: e.n} }
-func (e Expr[T]) Desc() OrderTerm       { return OrderTerm{n: e.n, desc: true} }
+func (e Expr[T]) NeX(o Operand[T]) Pred {
+	return Pred{cmpNode{l: reqNode(e.n, "NeX"), op: "<>", r: operandNode(o)}}
+}
+func (e Expr[T]) IsNull() Pred    { return Pred{isNullNode{n: reqNode(e.n, "IsNull")}} }
+func (e Expr[T]) IsNotNull() Pred { return Pred{isNullNode{n: reqNode(e.n, "IsNotNull"), not: true}} }
+func (e Expr[T]) Asc() OrderTerm  { return OrderTerm{n: reqNode(e.n, "Asc")} }
+func (e Expr[T]) Desc() OrderTerm { return OrderTerm{n: reqNode(e.n, "Desc"), desc: true} }
 
 // In renders "= ANY($1)" with one array parameter, so the statement shape
 // does not change with the number of values.
@@ -419,42 +426,60 @@ func (e Expr[T]) Desc() OrderTerm       { return OrderTerm{n: e.n, desc: true} }
 // SQL's own "= NULL" never matches, so passing the NULL inside the array would
 // silently find nothing.
 func (e Expr[T]) In(vs ...T) Pred {
+	l := reqNode(e.n, "In")
 	if len(vs) == 0 {
 		return Pred{falseNode{}}
 	}
 	if keep, ok := splitNullElems(vs); ok {
-		isNull := Pred{isNullNode{n: e.n}}
+		isNull := Pred{isNullNode{n: l}}
 		if len(keep) == 0 {
 			return isNull
 		}
-		return Or(Pred{anyNode{l: e.n, arr: keep}}, isNull)
+		return Or(Pred{anyNode{l: l, arr: keep}}, isNull)
 	}
-	return Pred{anyNode{l: e.n, arr: vs}}
+	return Pred{anyNode{l: l, arr: vs}}
 }
 
 // isNullArg reports whether v is a nullable value (qt.Null[T] and the like)
 // that currently holds NULL. Eq and Ne then render IS NULL / IS NOT NULL, as
 // In does, because "= NULL" is never true and would silently match nothing.
 func isNullArg(v any) bool {
-	if _, ok := v.(argValuer); !ok {
-		return false
+	if v == nil {
+		return true
 	}
-	return normalizeArg(v) == nil
+	switch x := v.(type) {
+	case argValuer:
+		return normalizeArg(x) == nil
+	case qt.RangeReader:
+		return x.RangeIsNull()
+	case qt.MultirangeReader:
+		return x.MultirangeIsNull()
+	}
+	rv := reflect.ValueOf(v)
+	return rv.Kind() == reflect.Pointer && rv.IsNil()
 }
 
 // splitNullElems separates the NULL elements of a slice of nullable values
-// (qt.Null[T], or any type that binds as an argument and can bind as nil).
+// (qt.Null[T], qt.Range[T], qt.Multirange[T], or pointer types).
 // ok is false when there is nothing to separate: the elements are not of a
 // nullable type, or none is NULL.
 func splitNullElems[T any](vs []T) (keep []T, ok bool) {
-	if _, nullable := any(vs[0]).(argValuer); !nullable {
+	nullable := false
+	switch any(vs[0]).(type) {
+	case argValuer, qt.RangeReader, qt.MultirangeReader:
+		nullable = true
+	default:
+		k := reflect.TypeFor[T]().Kind()
+		nullable = k == reflect.Pointer || k == reflect.Interface
+	}
+	if !nullable {
 		return nil, false
 	}
 	// First pass: check whether any element is NULL; if none are, avoid
 	// allocating the keep slice at all.
 	hasNull := false
 	for _, v := range vs {
-		if normalizeArg(v) == nil {
+		if isNullArg(v) {
 			hasNull = true
 			break
 		}
@@ -464,7 +489,7 @@ func splitNullElems[T any](vs []T) (keep []T, ok bool) {
 	}
 	// Second pass: collect the non-NULL elements.
 	for _, v := range vs {
-		if normalizeArg(v) != nil {
+		if !isNullArg(v) {
 			keep = append(keep, v)
 		}
 	}
@@ -484,17 +509,18 @@ func (e Expr[T]) Any(vs []T) Pred { return e.In(vs...) }
 // (col <> ALL($1) AND col IS NOT NULL); with SQL's own rules a NULL inside the
 // list would make the predicate never true.
 func (e Expr[T]) NotAll(vs []T) Pred {
+	l := reqNode(e.n, "NotAll")
 	if len(vs) == 0 {
 		return Pred{trueNode{}}
 	}
 	if keep, ok := splitNullElems(vs); ok {
-		notNull := Pred{isNullNode{n: e.n, not: true}}
+		notNull := Pred{isNullNode{n: l, not: true}}
 		if len(keep) == 0 {
 			return notNull
 		}
-		return And(Pred{notAllNode{l: e.n, arr: keep}}, notNull)
+		return And(Pred{notAllNode{l: l, arr: keep}}, notNull)
 	}
-	return Pred{notAllNode{l: e.n, arr: vs}}
+	return Pred{notAllNode{l: l, arr: vs}}
 }
 
 // EqIf drops the predicate when the option is unset.
@@ -614,6 +640,10 @@ func (o OrderTerm) NullsFirst() OrderTerm { o.nulls = " NULLS FIRST"; return o }
 func (o OrderTerm) NullsLast() OrderTerm { o.nulls = " NULLS LAST"; return o }
 
 func (o OrderTerm) render(b *builder) {
+	if o.n == nil {
+		b.fail(fmt.Errorf("%w: empty OrderTerm", ErrShape))
+		return
+	}
 	o.n.render(b)
 	if o.desc {
 		b.write(" DESC")
@@ -787,27 +817,29 @@ type TemporalT interface {
 	TimeT | qt.Date | qt.Null[qt.Date] | ClockT
 }
 
-func ordCmp(l node, op string, r node) Pred { return Pred{cmpNode{l: l, op: op, r: r}} }
+func ordCmp(l node, op string, r node) Pred {
+	return Pred{cmpNode{l: reqNode(l, op), op: op, r: reqNode(r, op)}}
+}
 
 // NumExpr is a numeric expression.
 type NumExpr[T Num] struct{ Expr[T] }
 
 func (e NumExpr[T]) Gt(v T) Pred           { return ordCmp(e.n, ">", argNode{v}) }
-func (e NumExpr[T]) GtX(o Operand[T]) Pred { return ordCmp(e.n, ">", o.exprNode()) }
+func (e NumExpr[T]) GtX(o Operand[T]) Pred { return ordCmp(e.n, ">", operandNode(o)) }
 func (e NumExpr[T]) Gte(v T) Pred          { return ordCmp(e.n, ">=", argNode{v}) }
 func (e NumExpr[T]) Lt(v T) Pred           { return ordCmp(e.n, "<", argNode{v}) }
-func (e NumExpr[T]) LtX(o Operand[T]) Pred { return ordCmp(e.n, "<", o.exprNode()) }
+func (e NumExpr[T]) LtX(o Operand[T]) Pred { return ordCmp(e.n, "<", operandNode(o)) }
 func (e NumExpr[T]) Lte(v T) Pred          { return ordCmp(e.n, "<=", argNode{v}) }
 func (e NumExpr[T]) Between(lo, hi T) Pred {
 	return And(e.Gte(lo), e.Lte(hi))
 }
 func (e NumExpr[T]) arith(op string, r node) NumExpr[T] {
-	return NumExpr[T]{Expr[T]{cmpNode{l: e.n, op: op, r: r, arith: true}}}
+	return NumExpr[T]{Expr[T]{cmpNode{l: reqNode(e.n, op), op: op, r: reqNode(r, op), arith: true}}}
 }
 func (e NumExpr[T]) Add(v T) NumExpr[T]           { return e.arith("+", argNode{v}) }
-func (e NumExpr[T]) AddX(o Operand[T]) NumExpr[T] { return e.arith("+", o.exprNode()) }
+func (e NumExpr[T]) AddX(o Operand[T]) NumExpr[T] { return e.arith("+", operandNode(o)) }
 func (e NumExpr[T]) Sub(v T) NumExpr[T]           { return e.arith("-", argNode{v}) }
-func (e NumExpr[T]) SubX(o Operand[T]) NumExpr[T] { return e.arith("-", o.exprNode()) }
+func (e NumExpr[T]) SubX(o Operand[T]) NumExpr[T] { return e.arith("-", operandNode(o)) }
 func (e NumExpr[T]) Mul(v T) NumExpr[T]           { return e.arith("*", argNode{v}) }
 func (e NumExpr[T]) Div(v T) NumExpr[T]           { return e.arith("/", argNode{v}) }
 
@@ -832,31 +864,35 @@ func (e TextExpr[T]) Lt(v T) Pred  { return ordCmp(e.n, "<", argNode{v}) }
 func (e TextExpr[T]) Lte(v T) Pred { return ordCmp(e.n, "<=", argNode{v}) }
 
 // Like matches a pattern the caller wrote on purpose, metacharacters included.
-func (e TextExpr[T]) Like(pattern string) Pred  { return Pred{likeNode{e.n, "LIKE", pattern}} }
-func (e TextExpr[T]) ILike(pattern string) Pred { return Pred{likeNode{e.n, "ILIKE", pattern}} }
+func (e TextExpr[T]) Like(pattern string) Pred {
+	return Pred{likeNode{reqNode(e.n, "LIKE"), "LIKE", pattern}}
+}
+func (e TextExpr[T]) ILike(pattern string) Pred {
+	return Pred{likeNode{reqNode(e.n, "ILIKE"), "ILIKE", pattern}}
+}
 
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // Contains matches s as a literal substring: %, _ and \ in s are escaped.
 func (e TextExpr[T]) Contains(s string) Pred {
-	return Pred{likeNode{e.n, "LIKE", "%" + likeEscaper.Replace(s) + "%"}}
+	return Pred{likeNode{reqNode(e.n, "Contains"), "LIKE", "%" + likeEscaper.Replace(s) + "%"}}
 }
 
 // ContainsFold is Contains, ignoring case.
 func (e TextExpr[T]) ContainsFold(s string) Pred {
-	return Pred{likeNode{e.n, "ILIKE", "%" + likeEscaper.Replace(s) + "%"}}
+	return Pred{likeNode{reqNode(e.n, "ContainsFold"), "ILIKE", "%" + likeEscaper.Replace(s) + "%"}}
 }
 
 // HasPrefix matches s as a literal prefix.
 func (e TextExpr[T]) HasPrefix(s string) Pred {
-	return Pred{likeNode{e.n, "LIKE", likeEscaper.Replace(s) + "%"}}
+	return Pred{likeNode{reqNode(e.n, "HasPrefix"), "LIKE", likeEscaper.Replace(s) + "%"}}
 }
 
 func (e TextExpr[T]) Lower() TextExpr[T] {
-	return TextExpr[T]{Expr[T]{fnNode{"lower", []node{e.n}}}}
+	return TextExpr[T]{Expr[T]{fnNode{"lower", []node{reqNode(e.n, "lower")}}}}
 }
 func (e TextExpr[T]) Upper() TextExpr[T] {
-	return TextExpr[T]{Expr[T]{fnNode{"upper", []node{e.n}}}}
+	return TextExpr[T]{Expr[T]{fnNode{"upper", []node{reqNode(e.n, "upper")}}}}
 }
 
 // TextCol is a text column.
@@ -881,10 +917,10 @@ func (e TimeExpr[T]) Lte(v T) Pred { return ordCmp(e.n, "<=", argNode{v}) }
 
 // GtX, GteX, LtX and LteX compare with another expression of the same type,
 // such as a column or Now().
-func (e TimeExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", o.exprNode()) }
-func (e TimeExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", o.exprNode()) }
-func (e TimeExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", o.exprNode()) }
-func (e TimeExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", o.exprNode()) }
+func (e TimeExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", operandNode(o)) }
+func (e TimeExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", operandNode(o)) }
+func (e TimeExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", operandNode(o)) }
+func (e TimeExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", operandNode(o)) }
 func (e TimeExpr[T]) Between(lo, hi T) Pred {
 	return And(e.Gte(lo), e.Lte(hi))
 }
@@ -917,10 +953,10 @@ func (e DateExpr[T]) Gt(v T) Pred            { return ordCmp(e.n, ">", argNode{v
 func (e DateExpr[T]) Gte(v T) Pred           { return ordCmp(e.n, ">=", argNode{v}) }
 func (e DateExpr[T]) Lt(v T) Pred            { return ordCmp(e.n, "<", argNode{v}) }
 func (e DateExpr[T]) Lte(v T) Pred           { return ordCmp(e.n, "<=", argNode{v}) }
-func (e DateExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", o.exprNode()) }
-func (e DateExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", o.exprNode()) }
-func (e DateExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", o.exprNode()) }
-func (e DateExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", o.exprNode()) }
+func (e DateExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", operandNode(o)) }
+func (e DateExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", operandNode(o)) }
+func (e DateExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", operandNode(o)) }
+func (e DateExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", operandNode(o)) }
 func (e DateExpr[T]) Between(lo, hi T) Pred {
 	return And(e.Gte(lo), e.Lte(hi))
 }
@@ -944,10 +980,10 @@ func (e ClockExpr[T]) Gt(v T) Pred            { return ordCmp(e.n, ">", argNode{
 func (e ClockExpr[T]) Gte(v T) Pred           { return ordCmp(e.n, ">=", argNode{v}) }
 func (e ClockExpr[T]) Lt(v T) Pred            { return ordCmp(e.n, "<", argNode{v}) }
 func (e ClockExpr[T]) Lte(v T) Pred           { return ordCmp(e.n, "<=", argNode{v}) }
-func (e ClockExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", o.exprNode()) }
-func (e ClockExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", o.exprNode()) }
-func (e ClockExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", o.exprNode()) }
-func (e ClockExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", o.exprNode()) }
+func (e ClockExpr[T]) GtX(o Operand[T]) Pred  { return ordCmp(e.n, ">", operandNode(o)) }
+func (e ClockExpr[T]) GteX(o Operand[T]) Pred { return ordCmp(e.n, ">=", operandNode(o)) }
+func (e ClockExpr[T]) LtX(o Operand[T]) Pred  { return ordCmp(e.n, "<", operandNode(o)) }
+func (e ClockExpr[T]) LteX(o Operand[T]) Pred { return ordCmp(e.n, "<=", operandNode(o)) }
 func (e ClockExpr[T]) Between(lo, hi T) Pred {
 	return And(e.Gte(lo), e.Lte(hi))
 }

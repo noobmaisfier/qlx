@@ -44,6 +44,11 @@ type ListenOptions struct {
 // connection is returned to the pool with UNLISTEN * so no subscription leaks
 // into other users of the pool.
 func ListenChan(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, channels ...Channel) <-chan Notification {
+	if len(channels) == 0 {
+		out := make(chan Notification)
+		close(out)
+		return out
+	}
 	if opt.Buffer <= 0 {
 		opt.Buffer = 64
 	}
@@ -78,8 +83,10 @@ func ListenChan(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, chan
 				return
 			case <-time.After(sleep):
 			}
-			if wait *= 2; wait > opt.BackoffMax {
+			if wait > opt.BackoffMax/2 {
 				wait = opt.BackoffMax
+			} else {
+				wait *= 2
 			}
 		}
 	}()

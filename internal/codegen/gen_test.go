@@ -135,3 +135,51 @@ func TestNamesMatchGeneratedSymbols(t *testing.T) {
 		}
 	}
 }
+
+func TestInsertPatchTableCollisionAndOverrideParamShadow(t *testing.T) {
+	s := &catalog.Schema{
+		Tables: []catalog.Table{
+			{
+				Schema: "public", Name: "users", Kind: "r",
+				Columns: []catalog.Column{
+					{Name: "id", TypeOID: 23, NotNull: true, HasDefault: true},
+					{Name: "email", TypeOID: 25, NotNull: true},
+				},
+				PrimaryKey: []string{"id"},
+			},
+			{
+				Schema: "public", Name: "user_inserts", Kind: "r",
+				Columns: []catalog.Column{
+					{Name: "id", TypeOID: 23, NotNull: true},
+				},
+				PrimaryKey: []string{"id"},
+			},
+		},
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+			{OID: 25, Schema: "pg_catalog", Name: "text", Kind: "b"},
+		},
+		Funcs: []catalog.Func{
+			{Schema: "public", Name: "fn_time", Kind: "f", ArgTypes: []uint32{25}, ArgNames: []string{"time"}, ReturnType: 25, Strict: true, Volatility: "v"},
+		},
+	}
+	cfg := codegen.Config{
+		Package: "gen",
+		Schemas: []string{"public"},
+		Overrides: codegen.Overrides{
+			"text": {Type: "time.Time"},
+		},
+	}
+	res, err := codegen.Generate(s, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fnSrc := string(res.Files["functions.go"])
+	if !strings.Contains(fnSrc, "time_ qlx.Operand[") {
+		t.Errorf("function param should avoid shadowing override package name:\n%s", fnSrc)
+	}
+	all := string(res.Files["users.go"]) + "\n" + string(res.Files["user_inserts.go"])
+	if strings.Count(all, "type UserInsert struct") != 1 {
+		t.Errorf("duplicate type UserInsert generated:\n%s", all)
+	}
+}

@@ -221,6 +221,15 @@ func TestDecodeQueryOptNullRefused(t *testing.T) {
 	if asErr(t, err).Code != qjson.CodeInvalidParam {
 		t.Fatalf("got %v", err)
 	}
+
+	type inner struct{ A string }
+	type badOpt struct {
+		S qt.Opt[inner] `query:"s"`
+	}
+	var b badOpt
+	if err := qjson.DecodeQueryInto(&b, url.Values{}); err == nil {
+		t.Fatal("Opt[struct] must be rejected at plan time")
+	}
 }
 
 func TestDecodeQueryConcurrentPlanCache(t *testing.T) {

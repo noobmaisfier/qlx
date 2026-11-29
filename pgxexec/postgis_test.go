@@ -10,6 +10,7 @@ import (
 	q "github.com/noobmaisfier/qlx"
 	"github.com/noobmaisfier/qlx/pgcat/ext/postgis"
 	"github.com/noobmaisfier/qlx/pgxexec"
+	qpgis "github.com/noobmaisfier/qlx/qext/postgis"
 	"github.com/noobmaisfier/qlx/qt"
 )
 
@@ -69,6 +70,15 @@ func TestPostGISExtension(t *testing.T) {
 			q.Select(geom(gVal))))
 		if err != nil || back != gVal {
 			t.Fatalf("geometry round trip: %q %v", back, err)
+		}
+
+		// High-level qext/postgis helpers (geography Point, WithinMeters, DistanceMeters, GeoJSON).
+		paris := qpgis.Point(q.Val(2.3522), q.Val(48.8566))
+		nearby := qpgis.Point(q.Val(2.3530), q.Val(48.8566))
+		row, err := pgxexec.One[q.Tuple3[bool, float64, string]](ctx, tx, render(t,
+			q.Select(q.Test(qpgis.WithinMeters(paris, nearby, 500)), qpgis.DistanceMeters(paris, nearby), qpgis.GeoJSON(paris, 4))))
+		if err != nil || !row.V1 || row.V2 <= 0 || row.V2 >= 500 || !strings.Contains(row.V3, `"Point"`) {
+			t.Fatalf("qext/postgis helpers: %+v %v", row, err)
 		}
 	})
 }

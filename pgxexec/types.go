@@ -44,7 +44,9 @@ var builtinTextTypes = []textType{
 	{"int2vector", 22, 1006},
 	{"regproc", 24, 1008},
 	{"oidvector", 30, 1013},
+	{"pg_node_tree", 194, 0},
 	{"money", 790, 791},
+	{"aclitem", 1033, 1034},
 	{"timetz", 1266, 1270},
 	{"refcursor", 1790, 2201},
 	{"regprocedure", 2202, 2207},
@@ -52,14 +54,21 @@ var builtinTextTypes = []textType{
 	{"regoperator", 2204, 2209},
 	{"regclass", 2205, 2210},
 	{"regtype", 2206, 2211},
+	{"txid_snapshot", 2970, 2949},
 	{"pg_lsn", 3220, 3221},
+	{"pg_ndistinct", 3361, 0},
+	{"pg_dependencies", 3402, 0},
 	{"tsvector", 3614, 3643},
 	{"tsquery", 3615, 3645},
 	{"regconfig", 3734, 3735},
 	{"regdictionary", 3769, 3770},
+	{"jsonpath", 4072, 4073},
 	{"regnamespace", 4089, 4090},
 	{"regrole", 4096, 4097},
 	{"regcollation", 4191, 4192},
+	{"pg_mcv_list", 5017, 0},
+	{"pg_snapshot", 5038, 5039},
+	{"xid8", 5069, 271},
 	{"macaddr8", 774, 775},
 }
 
@@ -113,9 +122,15 @@ func registerTextWithArray(m *pgtype.Map, name string, oid, arrayOID uint32) {
 const userTypesQuery = `
 SELECT t.oid::int8, t.typname::text, t.typtype::text, t.typbasetype::int8, t.typarray::int8
 FROM pg_catalog.pg_type t
-WHERE t.typtype IN ('e', 'd', 'b')
+WHERE (
+    (t.typtype IN ('e', 'd', 'b')
+      AND t.typnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace))
+    OR (t.typtype = 'c'
+      AND t.typnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))
+    OR (t.typnamespace = 'pg_catalog'::regnamespace AND t.typname IN ('oid8', 'regdatabase'))
+)
   AND t.typarray <> 0
-  AND t.typnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)
 ORDER BY t.oid`
 
 // LoadTypes registers, on this connection, the enums, domains and extension
@@ -127,9 +142,12 @@ ORDER BY t.oid`
 // It costs one query. A domain whose base type pgx cannot resolve is skipped
 // (its scalar values still work through text).
 func LoadTypes(ctx context.Context, c *pgx.Conn) error {
-	m := c.TypeMap()
+	return loadTypesInto(ctx, c, c.TypeMap())
+}
+
+func loadTypesInto(ctx context.Context, q queryer, m *pgtype.Map) error {
 	registerCatalogTypes(m)
-	rows, err := c.Query(ctx, userTypesQuery, pgx.QueryExecModeSimpleProtocol)
+	rows, err := q.Query(ctx, userTypesQuery, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
 		return fmt.Errorf("pgxexec: loading types: %w", err)
 	}
@@ -154,7 +172,7 @@ func LoadTypes(ctx context.Context, c *pgx.Conn) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("pgxexec: loading types: %w", err)
 	}
-	// enums and base types first: a domain may be over one of them
+	// enums, composites and base types first: a domain may be over one of them
 	for _, r := range all {
 		switch r.kind {
 		case "e":
@@ -164,7 +182,7 @@ func LoadTypes(ctx context.Context, c *pgx.Conn) error {
 			if el, ok := m.TypeForOID(r.oid); ok {
 				registerArray(m, r.name, el, r.array)
 			}
-		case "b":
+		case "b", "c":
 			registerTextWithArray(m, r.name, r.oid, r.array)
 		}
 	}

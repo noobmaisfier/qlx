@@ -54,7 +54,9 @@ func (SelectQuery) cteBody()   {}
 func (q SelectQuery) outNames() []string {
 	out := make([]string, len(q.items))
 	for i, it := range q.items {
-		out[i] = it.selectNode().name()
+		if it != nil {
+			out[i] = it.selectNode().name()
+		}
 	}
 	return out
 }
@@ -68,7 +70,7 @@ func (q SelectQuery) OutputNames() []string { return q.outNames() }
 // of the i-th selected item when it is a column reference (with or without
 // As), or empty strings for an expression or out-of-range index.
 func (q SelectQuery) OutputColumn(i int) (schema, table, col string) {
-	if i < 0 || i >= len(q.items) {
+	if i < 0 || i >= len(q.items) || q.items[i] == nil {
 		return "", "", ""
 	}
 	return colRefSource(q.items[i].selectNode().n)
@@ -172,6 +174,10 @@ func (q SelectQuery) withLock(f func(*lockClause)) SelectQuery {
 func (q SelectQuery) Of(ts ...Table) SelectQuery {
 	return q.withLock(func(l *lockClause) {
 		for _, t := range ts {
+			if t == nil {
+				l.of = app(l.of, TableRef{})
+				continue
+			}
 			l.of = app(l.of, t.tableRef())
 		}
 	})
@@ -233,6 +239,10 @@ func (q SelectQuery) render(b *builder) {
 		keys = append(keys, q.from.scopeKey())
 	}
 	for _, j := range q.joins {
+		if j.item == nil {
+			b.fail(fmt.Errorf("%w: %s has a nil join target", ErrShape, j.kind))
+			return
+		}
 		keys = append(keys, j.item.scopeKey())
 	}
 	b.pushScope(keys...)
@@ -256,10 +266,16 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if len(q.distinctOn) > 0 {
 		b.write("DISTINCT ON (")
-		joinParts(b, len(q.distinctOn), func(i int) { q.distinctOn[i].valueNode().render(b) })
+		joinParts(b, len(q.distinctOn), func(i int) { valNode(q.distinctOn[i]).render(b) })
 		b.write(") ")
 	}
-	joinParts(b, len(q.items), func(i int) { q.items[i].selectNode().render(b) })
+	joinParts(b, len(q.items), func(i int) {
+		if q.items[i] == nil {
+			b.fail(fmt.Errorf("%w: nil item in SELECT", ErrShape))
+			return
+		}
+		q.items[i].selectNode().render(b)
+	})
 
 	if q.from != nil {
 		b.write(" FROM ")
@@ -286,11 +302,14 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if len(q.group) > 0 {
 		b.write(" GROUP BY ")
-		b.withoutWindow(func() { joinParts(b, len(q.group), func(i int) { q.group[i].valueNode().render(b) }) })
+		b.withoutWindow(func() { joinParts(b, len(q.group), func(i int) { valNode(q.group[i]).render(b) }) })
 	}
 	var hvBuf [4]node
 	hv := hvBuf[:0]
 	for _, h := range q.having {
+		if h == nil {
+			continue
+		}
 		if n := h.havingNode(); n != nil {
 			hv = append(hv, n)
 		}

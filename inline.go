@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 // Inline arguments.
@@ -32,6 +34,57 @@ import (
 
 // inlineLiteral returns the SQL text of v, or an error.
 func inlineLiteral(v any) (string, error) {
+	if v == nil {
+		return "NULL", nil
+	}
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return "NULL", nil
+		}
+	}
+	switch x := v.(type) {
+	case qt.Date:
+		if x.IsInfinite() {
+			return "'" + x.String() + "'::date", nil
+		}
+		t := x.Time()
+		if t.Year() < 1 {
+			return "", fmt.Errorf("%w: a date before year 1 cannot be written as a literal", ErrParams)
+		}
+		return "'" + t.Format("2006-01-02") + "'::date", nil
+	case qt.Null[qt.Date]:
+		if !x.Valid {
+			return "NULL", nil
+		}
+		return inlineLiteral(x.V)
+	case qt.Timestamptz:
+		if x.IsInfinite() {
+			return "'" + x.String() + "'::timestamptz", nil
+		}
+		return inlineLiteral(x.Time())
+	case qt.Null[qt.Timestamptz]:
+		if !x.Valid {
+			return "NULL", nil
+		}
+		return inlineLiteral(x.V)
+	case qt.LocalTime:
+		if x == qt.LocalTimeInfinity {
+			return "'infinity'::timestamp", nil
+		}
+		if x == qt.LocalTimeNegInfinity {
+			return "'-infinity'::timestamp", nil
+		}
+		t := time.Time(x)
+		if t.Year() < 1 {
+			return "", fmt.Errorf("%w: a time before year 1 cannot be written as a literal", ErrParams)
+		}
+		return "'" + t.Format("2006-01-02T15:04:05.999999999") + "'::timestamp", nil
+	case qt.Null[qt.LocalTime]:
+		if !x.Valid {
+			return "NULL", nil
+		}
+		return inlineLiteral(x.V)
+	}
 	v = normalizeArg(v)
 	if v == nil {
 		return "NULL", nil

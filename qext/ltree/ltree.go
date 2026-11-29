@@ -10,8 +10,6 @@ import (
 
 func pred(e qlx.Expr[bool]) qlx.Pred { return qlx.BoolExpr{Expr: e}.Pred() }
 
-var lqueryType = qlx.NewPgType[qt.LQuery]("", "lquery")
-
 // IsDescendant is path <@ of: path is of itself or lies below it.
 func IsDescendant(path, of qlx.Operand[qt.LTree]) qlx.Pred {
 	return pred(ltree.OpLtAtLtreeLtree2(path, of))
@@ -24,7 +22,7 @@ func IsAncestor(path, of qlx.Operand[qt.LTree]) qlx.Pred {
 
 // Matches is path ~ pattern, an lquery such as "*.physics.*".
 func Matches(path qlx.Operand[qt.LTree], pattern qt.LQuery) qlx.Pred {
-	return pred(ltree.OpTildeLtreeLquery(path, qlx.Cast(qlx.Val(pattern), lqueryType)))
+	return pred(ltree.OpTildeLtreeLquery(path, qlx.Val(pattern)))
 }
 
 // Depth is the number of labels in path.

@@ -161,6 +161,12 @@ func (t rawType) renderType(b *builder)          { b.write(string(t)) }
 func (t rawType) matchesType(pgType string) bool { return string(t) == pgType }
 
 func pgNameOfType(t reflect.Type) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
 	// Null[T] wrappers pin to the type of their value.
 	if t.PkgPath() == "github.com/noobmaisfier/qlx/qt" && strings.HasPrefix(t.Name(), "Null[") &&
 		t.Kind() == reflect.Struct && t.NumField() == 2 && t.Field(0).Name == "V" && t.Field(1).Name == "Valid" {
@@ -289,6 +295,9 @@ func pgNameOfType(t reflect.Type) (string, bool) {
 		return "numeric", true
 	}
 	if t.PkgPath() == "github.com/noobmaisfier/qlx/qt" {
+		if strings.HasPrefix(t.Name(), "JSONB[") {
+			return "jsonb", true
+		}
 		multi := strings.HasPrefix(t.Name(), "Multirange[")
 		if multi || strings.HasPrefix(t.Name(), "Range[") {
 			rt := t

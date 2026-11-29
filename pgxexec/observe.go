@@ -65,6 +65,16 @@ func (d tracedStarter) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx,
 	return tracedTx{tx, traced{tx, d.t}}, nil
 }
 
+func (d tracedStarter) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	ctx, done := d.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: b.Len()})
+	start := time.Now()
+	if bs, ok := d.s.(BatchSender); ok {
+		return &tracedBatchResults{BatchResults: bs.SendBatch(ctx, b), done: done, start: start, n: int64(b.Len())}
+	}
+	res := d.Querier.(BatchSender).SendBatch(ctx, b)
+	return &tracedBatchResults{BatchResults: res, done: done, start: start, n: int64(b.Len())}
+}
+
 type tracedTx struct {
 	pgx.Tx
 	q traced
@@ -78,12 +88,35 @@ func (x tracedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	return x.q.Exec(ctx, sql, args...)
 }
 
+func (x tracedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	ctx, done := x.q.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: b.Len()})
+	start := time.Now()
+	return &tracedBatchResults{BatchResults: x.Tx.SendBatch(ctx, b), done: done, start: start, n: int64(b.Len())}
+}
+
 func (x tracedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	tx, err := x.Tx.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return tracedTx{tx, traced{tx, x.q.t}}, nil
+}
+
+type tracedBatchResults struct {
+	pgx.BatchResults
+	done  func(QueryResult)
+	start time.Time
+	n     int64
+	fin   bool
+}
+
+func (r *tracedBatchResults) Close() error {
+	err := r.BatchResults.Close()
+	if !r.fin {
+		r.fin = true
+		r.done(QueryResult{Duration: time.Since(r.start), Rows: r.n, Err: err})
+	}
+	return err
 }
 
 type traced struct {

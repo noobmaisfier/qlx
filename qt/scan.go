@@ -164,6 +164,9 @@ func (i *Interval) Scan(src any) error {
 // "postgres" style (1 year 2 mons 3 days -04:05:06.5) and ISO 8601 (P1Y2M3DT4H).
 func ParseInterval(s string) (Interval, error) {
 	s = strings.TrimSpace(s)
+	if s == "" {
+		return Interval{}, fmt.Errorf("qt: bad interval %q", s)
+	}
 	if strings.HasPrefix(s, "P") {
 		return parseISOInterval(s)
 	}

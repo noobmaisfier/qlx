@@ -275,3 +275,10 @@ func crossPackage() {
 	pgxexec.One[UserRow](nil, nil, repo.Dynamic(true))                       // silent: several statements
 	pgxexec.One[UserRow](nil, nil, repo.Open(Users.ID))                      // silent: columns come from the caller
 }
+
+func hardeningCases() {
+	pgxexec.One[[]byte](nil, nil, q.Select(Users.ID).From(Users))            // want `V018 column Users\.ID: int column`
+	pgxexec.One[qt.Date](nil, nil, q.Select(q.Nullable(dateCol)))            // want `V018 column q\.Nullable\(dateCol\): the column can be NULL`
+	pgxexec.One[time.Time](nil, nil, q.Select(q.Nullable(tstzCol)))          // want `V018 column q\.Nullable\(tstzCol\): the column can be NULL`
+	pgxexec.One[qt.Null[int64]](nil, nil, q.Select(Users.Email).From(Users)) // want `V018 column Users\.Email: string column`
+}

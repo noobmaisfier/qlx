@@ -27,7 +27,9 @@ type Constraint struct{ Name string }
 func returningNames(items []ReturningItem) []string {
 	out := make([]string, len(items))
 	for i, it := range items {
-		out[i] = it.returningNode().name()
+		if it != nil {
+			out[i] = it.returningNode().name()
+		}
 	}
 	return out
 }
@@ -38,7 +40,13 @@ func renderReturning(b *builder, items []ReturningItem) {
 	}
 	b.write(" RETURNING ")
 	b.withoutWindow(func() {
-		joinParts(b, len(items), func(i int) { items[i].returningNode().render(b) })
+		joinParts(b, len(items), func(i int) {
+			if items[i] == nil {
+				b.fail(fmt.Errorf("%w: nil item in RETURNING", ErrShape))
+				return
+			}
+			items[i].returningNode().render(b)
+		})
 	})
 }
 
@@ -55,7 +63,11 @@ func renderWhere(b *builder, ps []Pred) bool {
 func scopeKeysOf(t TableRef, items []FromItem) []string {
 	keys := []string{t.key()}
 	for _, it := range items {
-		keys = append(keys, it.scopeKey())
+		if it != nil {
+			keys = append(keys, it.scopeKey())
+		} else {
+			keys = append(keys, "")
+		}
 	}
 	return keys
 }
@@ -87,7 +99,12 @@ type InsertQuery struct {
 }
 
 // InsertInto starts an INSERT on t.
-func InsertInto(t Table) InsertQuery { return InsertQuery{table: t.tableRef()} }
+func InsertInto(t Table) InsertQuery {
+	if t == nil {
+		return InsertQuery{}
+	}
+	return InsertQuery{table: t.tableRef()}
+}
 
 func (InsertQuery) cteBody()             {}
 func (q InsertQuery) outNames() []string { return returningNames(q.returning) }
@@ -118,6 +135,10 @@ func (q InsertQuery) DefaultValues() InsertQuery { q.defaults = true; return q }
 // Columns names the target columns for InsertQuery.FromQuery.
 func (q InsertQuery) Columns(cols ...ColumnRef) InsertQuery {
 	for _, c := range cols {
+		if c == nil {
+			q.cols = app(q.cols, colRef{})
+			continue
+		}
 		q.cols = app(q.cols, c.columnRef())
 	}
 	return q
@@ -152,7 +173,9 @@ type ConflictBuilder struct {
 func (q InsertQuery) OnConflict(cols ...ColumnRef) ConflictBuilder {
 	t := make([]colRef, len(cols))
 	for i, c := range cols {
-		t[i] = c.columnRef()
+		if c != nil {
+			t[i] = c.columnRef()
+		}
 	}
 	return ConflictBuilder{q: q, targets: t}
 }
@@ -215,6 +238,10 @@ func (q InsertQuery) checkRequired(b *builder, have map[string]bool) bool {
 }
 
 func (q InsertQuery) render(b *builder) {
+	if q.table.Name == "" {
+		b.fail(fmt.Errorf("%w: INSERT needs a table", ErrShape))
+		return
+	}
 	renderWith(b, q.ctes)
 	b.pushScope(q.table.key())
 	defer b.popScope()
@@ -368,6 +395,10 @@ func (q InsertQuery) renderConflict(b *builder) bool {
 		return false
 	}
 	for _, t := range c.targets {
+		if t.name == "" {
+			b.fail(fmt.Errorf("%w: nil column in OnConflict", ErrShape))
+			return false
+		}
 		if !sameTable(t.t, q.table) {
 			b.fail(fmt.Errorf("%w: conflict target %s.%s is not a column of %s", ErrScope, t.t.key(), t.name, q.table.key()))
 			return false
@@ -446,7 +477,12 @@ type UpdateQuery struct {
 }
 
 // Update starts an UPDATE on t.
-func Update(t Table) UpdateQuery { return UpdateQuery{table: t.tableRef()} }
+func Update(t Table) UpdateQuery {
+	if t == nil {
+		return UpdateQuery{}
+	}
+	return UpdateQuery{table: t.tableRef()}
+}
 
 func (UpdateQuery) cteBody()             {}
 func (q UpdateQuery) outNames() []string { return returningNames(q.returning) }
@@ -477,6 +513,10 @@ func (q UpdateQuery) Returning(items ...ReturningItem) UpdateQuery {
 }
 
 func (q UpdateQuery) render(b *builder) {
+	if q.table.Name == "" {
+		b.fail(fmt.Errorf("%w: UPDATE needs a table", ErrShape))
+		return
+	}
 	if len(q.sets) == 0 {
 		b.fail(fmt.Errorf("%w: UPDATE of %s has no assignment; call Set or SetPatch with at least one field", ErrShape, q.table.Name))
 		return
@@ -508,7 +548,13 @@ func (q UpdateQuery) render(b *builder) {
 	if len(q.from) > 0 {
 		b.write(" FROM ")
 		// the target table is not visible to a LATERAL item in FROM
-		joinParts(b, len(q.from), func(i int) { b.renderFromItem(q.from[i], keys[1:1+i]) })
+		joinParts(b, len(q.from), func(i int) {
+			if q.from[i] == nil {
+				b.fail(fmt.Errorf("%w: nil item in UPDATE FROM", ErrShape))
+				return
+			}
+			b.renderFromItem(q.from[i], keys[1:1+i])
+		})
 	}
 	if !renderWhere(b, q.where) && !q.all {
 		b.fail(fmt.Errorf("%w: UPDATE of %s without WHERE; add Where or call All()", ErrShape, q.table.Name))
@@ -532,7 +578,12 @@ type DeleteQuery struct {
 }
 
 // DeleteFrom starts a DELETE on t.
-func DeleteFrom(t Table) DeleteQuery { return DeleteQuery{table: t.tableRef()} }
+func DeleteFrom(t Table) DeleteQuery {
+	if t == nil {
+		return DeleteQuery{}
+	}
+	return DeleteQuery{table: t.tableRef()}
+}
 
 func (DeleteQuery) cteBody()             {}
 func (q DeleteQuery) outNames() []string { return returningNames(q.returning) }
@@ -553,6 +604,10 @@ func (q DeleteQuery) Returning(items ...ReturningItem) DeleteQuery {
 }
 
 func (q DeleteQuery) render(b *builder) {
+	if q.table.Name == "" {
+		b.fail(fmt.Errorf("%w: DELETE needs a table", ErrShape))
+		return
+	}
 	renderWith(b, q.ctes)
 	keys := scopeKeysOf(q.table, q.using)
 	b.pushScope(keys...)
@@ -561,7 +616,13 @@ func (q DeleteQuery) render(b *builder) {
 	q.table.renderFrom(b)
 	if len(q.using) > 0 {
 		b.write(" USING ")
-		joinParts(b, len(q.using), func(i int) { b.renderFromItem(q.using[i], keys[1:1+i]) })
+		joinParts(b, len(q.using), func(i int) {
+			if q.using[i] == nil {
+				b.fail(fmt.Errorf("%w: nil item in DELETE USING", ErrShape))
+				return
+			}
+			b.renderFromItem(q.using[i], keys[1:1+i])
+		})
 	}
 	if !renderWhere(b, q.where) && !q.all {
 		b.fail(fmt.Errorf("%w: DELETE from %s without WHERE; add Where or call All()", ErrShape, q.table.Name))

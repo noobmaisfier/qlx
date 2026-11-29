@@ -168,7 +168,7 @@ func TestDecodeRequestContentType(t *testing.T) {
 	if got, err := qjson.DecodeRequest[body](newReq("application/vnd.qlx+json")); err != nil || got.Email != "a@b.c" {
 		t.Fatalf("+json: %+v %v", got, err)
 	}
-	for _, ct := range []string{"", "text/plain"} {
+	for _, ct := range []string{"", "text/plain", "text/foo+json", "image/svg+json"} {
 		_, err := qjson.DecodeRequest[body](newReq(ct))
 		var de *qjson.Error
 		if !errors.As(err, &de) || de.Code != qjson.CodeUnsupportedMediaType {

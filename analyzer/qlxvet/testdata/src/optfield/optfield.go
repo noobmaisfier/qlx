@@ -33,3 +33,7 @@ func anonymous() {
 type Both struct {
 	A, B qt.Opt[qt.Null[string]] `json:"x"` // want `V031 A is a qt.Opt`
 }
+
+type DashNamed struct {
+	DashKey qt.Opt[qt.Null[string]] `json:"-,"` // want `V031 DashKey is a qt.Opt`
+}

@@ -36,9 +36,9 @@ func (q InsertQuery) Chunks(rows []RowAssigner, maxParams int) ([]InsertQuery, e
 	if len(live0) == 0 {
 		return nil, fmt.Errorf("%w: the first row assigns no column", ErrShape)
 	}
-	per := maxParams / len(live0)
+	per := (maxParams - q.baseParamCount()) / len(live0)
 	if per < 1 {
-		return nil, fmt.Errorf("%w: one row needs %d parameters, more than the %d allowed", ErrShape, len(live0), maxParams)
+		return nil, fmt.Errorf("%w: one row needs %d parameters, exceeding available budget (max %d)", ErrShape, len(live0), maxParams)
 	}
 	var out []InsertQuery
 	for start := 0; start < len(rows); start += per {
@@ -58,4 +58,15 @@ func (q InsertQuery) Chunks(rows []RowAssigner, maxParams int) ([]InsertQuery, e
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+func (q InsertQuery) baseParamCount() int {
+	b := newBuilder(Dialect{})
+	b.hash = true
+	b.pushScope(q.table.key())
+	renderWith(b, q.ctes)
+	_ = q.renderConflict(b)
+	renderReturning(b, q.returning)
+	b.popScope()
+	return len(b.slots)
 }

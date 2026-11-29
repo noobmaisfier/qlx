@@ -37,9 +37,20 @@ func Convert(treeJSON string, names []codegen.TableName, o Options) (*Result, er
 	}
 	res := &Result{}
 	imports := map[string]bool{"github.com/noobmaisfier/qlx": true}
+	used := map[string]bool{o.Q: true}
+	if o.Pkg != "" {
+		used[o.Pkg] = true
+	}
+	for i := range stmts {
+		name := "stmt"
+		if len(stmts) > 1 {
+			name = "stmt" + strconv.Itoa(i+1)
+		}
+		used[name] = true
+	}
 	var parts []string
 	for i, st := range stmts {
-		c := &conv{o: o, names: names, imports: imports, used: map[string]bool{o.Q: true}}
+		c := &conv{o: o, names: names, imports: imports, used: used}
 		name := "stmt"
 		if len(stmts) > 1 {
 			name = "stmt" + strconv.Itoa(i+1)
@@ -338,7 +349,8 @@ func (c *conv) constant(f map[string]any) (*litv, error) {
 
 var nonStringGo = func(t string) bool {
 	return strings.HasPrefix(t, "time.") || strings.HasPrefix(t, "qt.") || strings.HasPrefix(t, "[]") ||
-		strings.HasPrefix(t, "int") || strings.HasPrefix(t, "float") || t == "bool" || strings.HasPrefix(t, "uuid.")
+		strings.HasPrefix(t, "int") || strings.HasPrefix(t, "uint") || strings.HasPrefix(t, "float") ||
+		t == "bool" || strings.HasPrefix(t, "uuid.") || strings.HasPrefix(t, "netip.") || t == "[16]byte"
 }
 
 // litCode renders a literal for a slot of Go type goT ("" = unknown). A
@@ -349,15 +361,21 @@ func (c *conv) litCode(l *litv, goT string, at map[string]any) (string, error) {
 	var code string
 	switch l.kind {
 	case "int", "float":
-		if in == "string" || in == "bool" || strings.HasPrefix(in, "time.") {
+		if in != "" && !strings.HasPrefix(in, "int") && !strings.HasPrefix(in, "float") {
+			if in == "qt.Numeric" {
+				return "", c.unsupported(at, "literal for a qt.Numeric slot", "build it with qt.ParseNumeric")
+			}
 			return "", c.unsupported(at, "number compared with a "+in+" column", "")
-		}
-		if in == "qt.Numeric" {
-			return "", c.unsupported(at, "literal for a qt.Numeric slot", "build it with qt.ParseNumeric")
 		}
 		code = l.text
 		if l.kind == "float" && strings.HasPrefix(in, "int") {
 			return "", c.unsupported(at, "fractional literal for an "+in+" column", "")
+		}
+		if l.kind == "int" && (in == "int16" || in == "int32" || in == "int64") {
+			bits := map[string]int{"int16": 16, "int32": 32, "int64": 64}[in]
+			if _, err := strconv.ParseInt(l.text, 10, bits); err != nil {
+				return "", c.unsupported(at, "integer literal out of range for "+in, "")
+			}
 		}
 	case "str":
 		if goT != "" && nonStringGo(in) {

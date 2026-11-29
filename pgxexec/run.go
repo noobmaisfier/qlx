@@ -59,6 +59,9 @@ func newRowScanner[R any](rows pgx.Rows) (*rowScanner[R], error) {
 		}
 		return &rowScanner[R]{mode: modeScalar}, nil
 	}
+	if len(fds) == 1 && implementsValueCodec(&zero) {
+		return &rowScanner[R]{mode: modeScalar}, nil
+	}
 	cols := make([]string, len(fds))
 	for i, fd := range fds {
 		cols[i] = fd.Name
@@ -86,14 +89,35 @@ func (s *rowScanner[R]) scan(rows pgx.Rows, dst *R) error {
 }
 
 // scanPlan maps result columns to struct fields.
-func isSingleValueStruct(target any, rt reflect.Type) bool {
+func implementsValueCodec(target any) bool {
 	switch target.(type) {
 	case sql.Scanner, qt.RangeWriter, pgtype.ArraySetter, pgtype.RangeScanner, pgtype.MultirangeSetter:
 		return true
 	}
-	var fields []fieldInfo
-	collectFields(rt, 0, &fields)
-	return len(fields) == 0
+	return false
+}
+
+func hasExportedField(rt reflect.Type) bool {
+	for i := 0; i < rt.NumField(); i++ {
+		f := rt.Field(i)
+		if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Tag.Get("db") == "" {
+			if hasExportedField(f.Type) {
+				return true
+			}
+			continue
+		}
+		if f.IsExported() {
+			return true
+		}
+	}
+	return false
+}
+
+func isSingleValueStruct(target any, rt reflect.Type) bool {
+	if implementsValueCodec(target) {
+		return true
+	}
+	return !hasExportedField(rt)
 }
 
 type scanPlan struct {

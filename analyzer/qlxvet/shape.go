@@ -428,8 +428,11 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 			}
 			set[key{t, n}] = true
 		}
-		if t, n, ok := c.plainColumn(order[0]); ok && !set[key{t, n}] {
-			c.report(order[0], "V029", "DISTINCT ON expressions must match the leading ORDER BY expressions, and the first ORDER BY term "+types.ExprString(ast.Unparen(order[0]))+" is not one of them")
+		limit := min(len(on[0].call.Args), len(order))
+		for i := 0; i < limit; i++ {
+			if t, n, ok := c.plainColumn(order[i]); ok && !set[key{t, n}] {
+				c.report(order[i], "V029", "DISTINCT ON expressions must match the leading ORDER BY expressions, and ORDER BY term "+types.ExprString(ast.Unparen(order[i]))+" is not one of them")
+			}
 		}
 	}
 }
@@ -484,7 +487,7 @@ func (c *checker) groupCoverage(root *ast.CallExpr, links []link) {
 		}
 	}
 	for _, a := range root.Args {
-		sel, ok := ast.Unparen(a).(*ast.SelectorExpr)
+		sel, ok := unwrapAs(a).(*ast.SelectorExpr)
 		if !ok || !c.isColumn(sel) {
 			continue
 		}

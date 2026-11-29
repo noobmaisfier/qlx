@@ -25,7 +25,12 @@ type MergeQuery struct {
 }
 
 // Merge starts MERGE INTO t.
-func Merge(t Table) MergeQuery { return MergeQuery{target: t.tableRef()} }
+func Merge(t Table) MergeQuery {
+	if t == nil {
+		return MergeQuery{}
+	}
+	return MergeQuery{target: t.tableRef()}
+}
 
 func (MergeQuery) cteBody()             {}
 func (q MergeQuery) outNames() []string { return returningNames(q.returning) }
@@ -120,6 +125,10 @@ func (m BySourceBuilder) ThenDelete() MergeQuery                   { return m.w(
 func (m BySourceBuilder) ThenDoNothing() MergeQuery                { return m.w("nothing", nil) }
 
 func (q MergeQuery) render(b *builder) {
+	if q.target.Name == "" {
+		b.fail(fmt.Errorf("%w: MERGE needs a target table", ErrShape))
+		return
+	}
 	if q.source == nil {
 		b.fail(fmt.Errorf("%w: MERGE needs Using", ErrShape))
 		return

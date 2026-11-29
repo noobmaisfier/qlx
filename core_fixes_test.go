@@ -393,3 +393,112 @@ func TestCmdsCopyAndCommandFixes(t *testing.T) {
 		}
 	}
 }
+
+func TestHardeningFixes(t *testing.T) {
+	d18 := q.Dialect{Version: q.PG18}
+
+	// 1. ShapeCache hash-mode must escape embedded quotes in identifiers.
+	c := q.NewShapeCache(32)
+	s1 := q.Select(Users.ID.As(`a", "users"."id" AS "b`)).From(Users)
+	s2 := q.Select(Users.ID.As("a"), Users.ID.As("b")).From(Users)
+	sql1, _, err := c.Resolve(d18, s1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql2, _, err := c.Resolve(d18, s2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sql1 == sql2 {
+		t.Fatalf("ShapeCache collided quoted identifiers: %s", sql1)
+	}
+
+	// 2. pgTypeName casts qt.Date/TimestamptzInfinity/TimeOfDay/TimeTZ/RawJSON accurately.
+	for name, tc := range map[string]struct {
+		v    any
+		want string
+	}{
+		"date":     {q.Val(qt.DateOf(2026, 3, 15)), "::date"},
+		"date inf": {q.Val(qt.DateInfinity), "::date"},
+		"tstz inf": {q.Val(qt.TimestamptzInfinity), "::timestamptz"},
+		"time":     {q.Val(qt.TimeOfDay(3600e6)), "::time"},
+		"timetz":   {q.Val(qt.TimeTZ{Time: qt.TimeOfDay(3600e6)}), "::timetz"},
+		"raw json": {q.Val(qt.Raw([]byte(`{}`))), "::jsonb"},
+	} {
+		st, err := q.Render(d18, q.Select(tc.v.(q.Selectable)).From(Users))
+		if err != nil || !strings.Contains(st.SQL, tc.want) {
+			t.Errorf("%s: got %q (%v), want %s", name, st.SQL, err, tc.want)
+		}
+	}
+
+	// 3. wrapIfCompound wraps arrayHasNode and rowCmpNode inside Test(...).
+	arrCol := q.NewArrayCol[string](Users.TableRef, "tags")
+	st, err := q.Render(d18, q.Select(Users.ID).From(Users).Where(q.Test(arrCol.Has("x")).Eq(true)))
+	if err != nil || !strings.Contains(st.SQL, `($1 = ANY("users"."tags")) = $2`) {
+		t.Errorf("Test(arr.Has).Eq: %s (%v)", st.SQL, err)
+	}
+	k := q.KeyAsc(Users.ID).After(1)
+	k2 := q.KeyAsc(Users.Balance).After(2)
+	st, err = q.Render(d18, q.Select(Users.ID).From(Users).Where(q.Test(q.After(k, k2)).Eq(true)))
+	if err != nil || !strings.Contains(st.SQL, `(("users"."id", "users"."balance") > ($1, $2)) = $3`) {
+		t.Errorf("Test(After).Eq: %s (%v)", st.SQL, err)
+	}
+
+	// 4. Range{Null: true} and nil Multirange render IS NULL / IS NOT NULL.
+	rngCol := q.NewCol[qt.Range[int32]](Users.TableRef, "win")
+	mrCol := q.NewCol[qt.Multirange[int32]](Users.TableRef, "wins")
+	st, err = q.Render(d18, q.Select(Users.ID).From(Users).Where(rngCol.Eq(qt.Range[int32]{Null: true}), mrCol.Ne(nil)))
+	if err != nil || !strings.Contains(st.SQL, `"users"."win" IS NULL AND "users"."wins" IS NOT NULL`) {
+		t.Errorf("range/multirange null Eq/Ne: %s (%v)", st.SQL, err)
+	}
+
+	// 5. Nil and zero guards return ErrShape instead of panicking.
+	zeroExpr := q.Expr[int64]{}
+	for name, stmt := range map[string]q.Statement{
+		"Select(nil)":        q.Select(nil).From(Users),
+		"Join(nil)":          q.Select(Users.ID).From(Users).Join(nil).On(q.True),
+		"Update(nil)":        q.Update(nil).All(),
+		"DeleteFrom(nil)":    q.DeleteFrom(nil).All(),
+		"InsertInto(nil)":    q.InsertInto(nil).DefaultValues(),
+		"Merge(nil)":         q.Merge(nil),
+		"DeclareCursor(nil)": q.DeclareCursor("c", nil),
+		"Subquery(nil)":      q.Select(q.Val(1)).From(q.Subquery(nil, "s")),
+		"zero OrderTerm":     q.Select(Users.ID).From(Users).OrderBy(q.OrderTerm{}),
+		"zero Expr.Eq":       q.Select(Users.ID).From(Users).Where(zeroExpr.Eq(1)),
+		"Count(nil)":         q.Select(q.Count[int64](nil)).From(Users),
+		"OnFK nil pair":      q.Select(Users.ID).From(Users).Join(Orders).OnFK(q.NewForeignKey("k", q.FKPair(nil, Users.ID))),
+	} {
+		if _, err := q.Render(d18, stmt); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
+		}
+	}
+	d19 := q.Dialect{Version: q.PG19}
+	for name, stmt := range map[string]q.Statement{
+		"empty RepackOpt": q.Repack([]q.RepackOption{{}}, Users, ""),
+		"empty CkptOpt":   q.Checkpoint(q.CheckpointOption{}),
+	} {
+		if _, err := q.Render(d19, stmt); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
+		}
+	}
+
+	// 6. Bulk Chunks deducts parameters already present in base.
+	base := q.InsertInto(Users).OnConflict(Users.Email).DoUpdateWhere(Users.Balance.Gt(0), Users.Tier.To("pro")).Returning(Users.ID)
+	rows := make([]q.RowAssigner, 5)
+	for i := range rows {
+		rows[i] = sliceRow{[]q.Assignment{Users.Email.To("a@b.c")}}
+	}
+	// base has 2 params (0 and "pro"), budget=4 -> 2 rows max per chunk -> 3 chunks (2, 2, 1).
+	chunks, err := base.Chunks(rows, 4)
+	if err != nil || len(chunks) != 3 {
+		t.Fatalf("Chunks with base params: len=%d err=%v", len(chunks), err)
+	}
+
+	// 7. InlineArgs handles qt.Date and qt.LocalTime cleanly.
+	lt := qt.LocalTime(time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC))
+	dateStmt := q.CopyQueryOut(q.Select(Users.ID).From(Users).Where(q.NewDateCol[qt.Date](Users.TableRef, "d").Eq(qt.DateOf(2026, 3, 15)), q.NewTimeCol[qt.LocalTime](Users.TableRef, "t").Eq(lt))).InlineArgs()
+	st, err = q.Render(d18, dateStmt)
+	if err != nil || !strings.Contains(st.SQL, `'2026-03-15'::date`) || !strings.Contains(st.SQL, `'2026-03-15T10:00:00'::timestamp`) {
+		t.Errorf("InlineArgs Date/LocalTime: %s (%v)", st.SQL, err)
+	}
+}

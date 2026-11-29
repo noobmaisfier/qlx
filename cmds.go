@@ -287,6 +287,10 @@ func (d DeclareStmt) WithHold() DeclareStmt { d.hold = true; return d }
 func (d DeclareStmt) Binary() DeclareStmt   { d.binary = true; return d }
 
 func (d DeclareStmt) render(b *builder) {
+	if d.q == nil {
+		b.fail(fmt.Errorf("%w: DECLARE CURSOR requires a query", ErrShape))
+		return
+	}
 	b.write("DECLARE ")
 	b.ident(d.name)
 	if d.binary {

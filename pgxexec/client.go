@@ -53,7 +53,9 @@ func Connect(ctx context.Context, dsn string, opt ConnectOptions) (*Client, erro
 	if err != nil {
 		return nil, err
 	}
-	opt.Mode.Configure(cfg.ConnConfig)
+	if opt.Mode != CacheStatements {
+		opt.Mode.Configure(cfg.ConnConfig)
+	}
 	user := opt.AfterConnect
 	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
 		if err := AfterConnect(ctx, c); err != nil {

@@ -2,6 +2,7 @@ package pgxexec_test
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -48,6 +49,22 @@ func TestPGVectorExtension(t *testing.T) {
 			q.Select(q.Cast(q.Val("[1,2,3]"), vt))))
 		if err != nil || len(back) != 3 || back[0] != 1 || back[2] != 3 {
 			t.Fatalf("vector scan: %v %v", back, err)
+		}
+
+		// Must also work when RegisterRangeTypes + LoadTypes are installed (pgxexec.Connect).
+		cl, err := pgxexec.Connect(ctx, os.Getenv("QLX_TEST_DSN"), pgxexec.ConnectOptions{})
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer cl.Close()
+		got, err := cl.One[qt.Vector](ctx, q.Select(vec(qt.Vector{1, 2, 3})))
+		if err != nil || len(got) != 3 || got[0] != 1 || got[2] != 3 {
+			t.Fatalf("Connect vector scan (AfterConnect): %v %v", got, err)
+		}
+		hvT := q.NewPgType[qt.HalfVector]("public", "halfvec")
+		gotH, err := cl.One[qt.HalfVector](ctx, q.Select(q.Cast(q.Val(qt.HalfVector{1, 2, 3}), hvT)))
+		if err != nil || len(gotH) != 3 || gotH[0] != 1 || gotH[2] != 3 {
+			t.Fatalf("Connect halfvec scan (AfterConnect): %v %v", gotH, err)
 		}
 	})
 }

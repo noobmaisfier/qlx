@@ -72,6 +72,11 @@ func (t *Tx) CopyIn(ctx context.Context, st qlx.CopyFromStdin, rows pgx.CopyFrom
 	return CopyIn(ctx, t.tx, st, rows)
 }
 
+// RunPipeline sends the pipeline's statements in one round trip inside the transaction.
+func (t *Tx) RunPipeline(ctx context.Context, p *Pipeline) error {
+	return p.Run(ctx, t.tx)
+}
+
 // Savepoint runs fn in a savepoint: if fn fails its work is rolled back and
 // the error returned, and the transaction stays usable (see WithSavepoint).
 func (t *Tx) Savepoint(ctx context.Context, name string, fn func(ctx context.Context) error) error {
@@ -92,5 +97,8 @@ func (c *Client) CopyIn(ctx context.Context, st qlx.CopyFromStdin, rows pgx.Copy
 
 // RunPipeline sends the pipeline's statements in one round trip (see Pipeline).
 func (c *Client) RunPipeline(ctx context.Context, p *Pipeline) error {
+	if bs, ok := c.db.(BatchSender); ok {
+		return p.Run(ctx, bs)
+	}
 	return p.Run(ctx, c.Pool)
 }

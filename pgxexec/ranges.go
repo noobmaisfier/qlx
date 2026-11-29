@@ -122,6 +122,7 @@ func tryWrapRangeEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, boo
 type rangeScanPlan struct{ next pgtype.ScanPlan }
 
 func (p *rangeScanPlan) SetNext(n pgtype.ScanPlan) { p.next = n }
+func (p *rangeScanPlan) nextPlan() pgtype.ScanPlan { return p.next }
 func (p *rangeScanPlan) Scan(src []byte, target any) error {
 	return p.next.Scan(src, rangeScanner{target.(qt.RangeWriter)})
 }
@@ -168,6 +169,7 @@ func tryWrapMultirangeEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any
 type multirangeScanPlan struct{ next pgtype.ScanPlan }
 
 func (p *multirangeScanPlan) SetNext(n pgtype.ScanPlan) { p.next = n }
+func (p *multirangeScanPlan) nextPlan() pgtype.ScanPlan { return p.next }
 func (p *multirangeScanPlan) Scan(src []byte, target any) error {
 	return p.next.Scan(src, multirangeSetter{target.(qt.MultirangeWriter)})
 }

@@ -54,6 +54,9 @@ func (f *Future[T]) Get() (T, error) {
 var ErrNotRun = errors.New("pgxexec: pipeline has not run")
 
 func pipeAdd[T any](p *Pipeline, st qlx.Stmt, binds []qlx.Binding, fn func(pgx.BatchResults) (T, error)) *Future[T] {
+	if p.ran {
+		return &Future[T]{err: errors.New("pgxexec: cannot queue after Pipeline.Run"), done: true}
+	}
 	f := &Future[T]{}
 	p.b.Queue(st, binds...)
 	p.items = append(p.items, pipeItem{

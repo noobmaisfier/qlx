@@ -24,6 +24,10 @@ func Elem(v any) (text string, null bool, err error) {
 		case nil:
 			return "", true, nil
 		case argUnwrapper:
+			// A nil pointer inside an argUnwrapper would panic in a value-receiver QLXArg.
+			if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+				return "", true, nil
+			}
 			v = x.QLXArg()
 			continue
 		case driver.Valuer:

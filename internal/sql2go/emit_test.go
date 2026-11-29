@@ -338,3 +338,39 @@ func TestUpdateFromAndDistinctOnLiteral(t *testing.T) {
 		t.Fatalf("DISTINCT ON literal: got %v, want Unsupported", err)
 	}
 }
+
+func TestHardeningEmit(t *testing.T) {
+	// 1. Multi-statement Convert shares variable names across statements so aliases don't collide.
+	stmtA := m{"SelectStmt": m{
+		"targetList": []any{target(col("u", "id"), "")},
+		"fromClause": []any{rv("users", "u")},
+	}}
+	stmtB := m{"SelectStmt": m{
+		"targetList": []any{target(col("u", "email"), "")},
+		"fromClause": []any{rv("users", "u")},
+	}}
+	js, _ := json.Marshal(m{"stmts": []any{m{"stmt": stmtA}, m{"stmt": stmtB}}})
+	res, err := Convert(string(js), schema(), Options{Q: "q"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Code, "u := Users.As") || !strings.Contains(res.Code, "u_ := Users.As") {
+		t.Fatalf("expected distinct alias vars across statements:\n%s", res.Code)
+	}
+
+	// 2. Date/Time column comparison >= uses GteX, and qt.Timestamptz uses NowTZ().
+	schTZ := schema()
+	schTZ[0].Columns[5].GoType = "qt.Timestamptz"
+	jsTZ := tree(m{"SelectStmt": m{
+		"targetList":  []any{target(col("id"), "")},
+		"fromClause":  []any{rv("users", "")},
+		"whereClause": op(">=", col("created_at"), fn("now")),
+	}})
+	resTZ, err := Convert(jsTZ, schTZ, Options{Q: "q"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resTZ.Code, "Users.CreatedAt.GteX(q.NowTZ())") {
+		t.Fatalf("expected GteX(q.NowTZ()):\n%s", resTZ.Code)
+	}
+}

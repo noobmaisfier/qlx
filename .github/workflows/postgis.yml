@@ -57,6 +57,10 @@ jobs:
           QLX_PG_VERSION: ${{ matrix.major }}
           PGPASSWORD: q
         run: go test -count=1 ./pgcat/ext/postgis
+      - name: run PostGIS execution tests through pgxexec
+        run: |
+          cd pgxexec
+          QLX_TEST_DSN="postgres://postgres:q@localhost:5432/postgres?sslmode=disable" go test -count=1 -run TestPostGISExtension .
       - uses: actions/upload-artifact@v4
         with:
           name: postgis-${{ matrix.major }}

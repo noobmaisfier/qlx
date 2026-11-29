@@ -599,4 +599,21 @@ func TestQPageFixes(t *testing.T) {
 	if _, err := newSorts[row]([]Option{Sort("email", Asc(Users.Email)), Tiebreak(Desc(Users.ID), Asc(Users.ID))}); err == nil {
 		t.Error("duplicate column in Tiebreak must fail")
 	}
+
+	// QP-7: typed-nil ScanTargets pointer rejected at Sorts construction.
+	if _, err := newSorts[typedNilTargetRow]([]Option{Sort("id", Asc(Users.ID))}); err == nil {
+		t.Error("typed-nil ScanTargets pointer must fail")
+	}
+
+	// QP-8: nil []byte (SQL NULL) rejected as cursor key.
+	//qlx:ignore test without tiebreak
+	sBytes := Sorts[bytesRow](Sort("p", Asc(q.NewCol[[]byte](Users.TableRef, "payload"))))
+	wb, _ := sBytes.Window(Request{Size: 1})
+	if _, err := sBytes.Page(wb, []bytesRow{{Payload: nil}, {Payload: []byte("x")}}); err == nil {
+		t.Error("Page must refuse nil []byte (SQL NULL) cursor key")
+	}
 }
+
+type typedNilTargetRow struct{ ID int64 }
+
+func (r *typedNilTargetRow) ScanTargets() []any { return []any{(*int64)(nil)} }

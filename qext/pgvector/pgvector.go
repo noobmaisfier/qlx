@@ -27,8 +27,8 @@ import (
 type Vec interface{ qt.Vector | qt.HalfVector }
 
 var (
-	typVector  = qlx.NewPgType[qt.Vector]("", "vector")
-	typHalfvec = qlx.NewPgType[qt.HalfVector]("", "halfvec")
+	typVector  = qlx.NewPgType[qt.Vector]("public", "vector")
+	typHalfvec = qlx.NewPgType[qt.HalfVector]("public", "halfvec")
 )
 
 // Distance is a distance between a column and a query vector. NULL when either

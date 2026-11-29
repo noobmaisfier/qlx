@@ -308,9 +308,7 @@ func (c *checker) gapChain(call *ast.CallExpr, stack []ast.Node) {
 		}
 	case isFunc(fn, "Select"):
 		c.windowScope(root, links, complete)
-	case isFunc(fn, "InsertInto"):
-		c.foreignTargets(root, links)
-	case isFunc(fn, "Update"):
+	case isFunc(fn, "InsertInto"), isFunc(fn, "Update"), isFunc(fn, "Merge"):
 		c.foreignTargets(root, links)
 	}
 }
@@ -554,7 +552,7 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 	}
 	for _, l := range links {
 		switch l.name {
-		case "Set", "Row", "DoUpdate":
+		case "Set", "Row", "DoUpdate", "ThenUpdate", "ThenInsert":
 			assigns(l.name, l.call.Args)
 		case "DoUpdateWhere":
 			if len(l.call.Args) > 1 {

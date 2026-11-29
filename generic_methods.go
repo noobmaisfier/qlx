@@ -11,12 +11,12 @@ import "github.com/noobmaisfier/qlx/qt"
 
 // Cast converts the expression: CAST(e AS type).
 func (e Expr[T]) Cast[To any](t PgType[To]) Expr[To] {
-	return Expr[To]{castNode{e.n, t}}
+	return Expr[To]{castNode{reqNode(e.n, "Cast"), t}}
 }
 
 // CastN is Cast for a result that may be NULL.
 func (e Expr[T]) CastN[To any](t PgType[To]) Expr[qt.Null[To]] {
-	return Expr[qt.Null[To]]{castNode{e.n, t}}
+	return Expr[qt.Null[To]]{castNode{reqNode(e.n, "CastN"), t}}
 }
 
 // AtTimeZone is x AT TIME ZONE zone. A timestamptz becomes a timestamp and the

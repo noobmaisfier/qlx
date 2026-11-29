@@ -75,7 +75,7 @@ func (c *conv) expr(n any) (val, error) {
 		return val{code: c.o.Q + ".Exists(" + code + ")", pred: true}, nil
 	case "SQLValueFunction":
 		if str(f, "op") == "SVFOP_CURRENT_TIMESTAMP" {
-			return val{code: c.o.Q + ".Now()", goT: "time.Time", fam: "time"}, nil
+			return c.nowVal(), nil
 		}
 		return val{}, c.unsupported(f, "SQL value function "+str(f, "op"), "")
 	case "ParamRef":
@@ -93,6 +93,17 @@ func (c *conv) nested(sf map[string]any) (string, error) {
 	c.sc = &scope{parent: outer}
 	defer func() { c.sc, c.aliases, c.items = outer, aliases, items }()
 	return c.selectStmt(sf)
+}
+
+func (c *conv) nowVal() val {
+	for _, t := range c.names {
+		for _, col := range t.Columns {
+			if col.GoType == "qt.Timestamptz" || col.GoType == "qt.Null[qt.Timestamptz]" {
+				return val{code: c.o.Q + ".NowTZ()", goT: "qt.Timestamptz", fam: "time"}
+			}
+		}
+	}
+	return val{code: c.o.Q + ".Now()", goT: "time.Time", fam: "time"}
 }
 
 // existsBody converts the SELECT inside EXISTS. Its select list is irrelevant
@@ -324,16 +335,22 @@ func (c *conv) compare(m string, l, r val, at map[string]any) (val, error) {
 		}
 		return val{code: l.code + "." + m + "(" + code + ")", pred: true}, nil
 	}
+	if l.goT != "" && r.goT != "" && l.goT != r.goT {
+		return val{}, c.unsupported(at, "mismatched column types "+l.goT+" and "+r.goT, "")
+	}
 	switch m {
 	case "Eq", "Ne":
 		return val{code: l.code + "." + m + "X(" + r.code + ")", pred: true}, nil
 	case "Gt", "Lt":
-		if l.fam == "num" {
+		if l.fam == "num" || l.fam == "time" || l.fam == "date" {
 			return val{code: l.code + "." + m + "X(" + r.code + ")", pred: true}, nil
 		}
 	case "Gte", "Lte":
-		// a >= b is NOT (a < b) in three-valued logic as well; there is no
-		// GteX/LteX on the typed expressions, so say it that way.
+		// a >= b is NOT (a < b) in three-valued logic as well, except for
+		// TimeExpr/DateExpr which also provide GteX/LteX directly.
+		if l.fam == "time" || l.fam == "date" {
+			return val{code: l.code + "." + m + "X(" + r.code + ")", pred: true}, nil
+		}
 		if l.fam == "num" {
 			opp := map[string]string{"Gte": "Lt", "Lte": "Gt"}[m]
 			return val{code: c.o.Q + ".Not(" + l.code + "." + opp + "X(" + r.code + "))", pred: true}, nil
@@ -440,7 +457,7 @@ func (c *conv) funcCall(f map[string]any) (val, error) {
 	}
 	args := list(f, "args")
 	if name == "now" && len(args) == 0 {
-		return val{code: q + ".Now()", goT: "time.Time", fam: "time"}, nil
+		return c.nowVal(), nil
 	}
 	if len(args) != 1 {
 		return val{}, c.unsupported(f, "function "+name, pgfnHint)

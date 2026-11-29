@@ -28,6 +28,10 @@ type aggNode struct {
 }
 
 func (n aggNode) render(b *builder) {
+	if n.name == "" {
+		b.fail(fmt.Errorf("%w: empty aggregate expression", ErrShape))
+		return
+	}
 	if b.winCall {
 		b.winCall = false // a window function call: its arguments are not exempt from grouping
 	} else {
@@ -130,7 +134,13 @@ func (a AggExpr[T]) Lt(v T) AggPred  { return a.agg("<", v) }
 func (a AggExpr[T]) Lte(v T) AggPred { return a.agg("<=", v) }
 
 func agg1[R any](name string, o interface{ exprNode() node }) AggExpr[R] {
-	return AggExpr[R]{aggNode{name: name, args: []node{o.exprNode()}}}
+	var n node
+	if o == nil {
+		n = failNode{fmt.Errorf("%w: nil operand in %s", ErrShape, name)}
+	} else {
+		n = reqNode(o.exprNode(), name)
+	}
+	return AggExpr[R]{aggNode{name: name, args: []node{n}}}
 }
 
 // CountAll is count(*). COUNT never returns NULL, so the type is not nullable.
@@ -207,14 +217,14 @@ func ArrayAgg[T any](o Operand[T]) AggExpr[qt.Null[[]T]] {
 
 // StringAgg is string_agg(expr, sep). The separator is a bound parameter.
 func StringAgg[T Text](o Operand[T], sep string) AggExpr[qt.Null[string]] {
-	return AggExpr[qt.Null[string]]{aggNode{name: "string_agg", args: []node{o.exprNode(), argNode{sep}}}}
+	return AggExpr[qt.Null[string]]{aggNode{name: "string_agg", args: []node{operandNode(o), argNode{sep}}}}
 }
 
 // GroupingFn is grouping(a, b ...), valid only with GROUP BY.
 func GroupingFn(vs ...Value) AggExpr[int32] {
 	a := aggNode{name: "grouping"}
 	for _, v := range vs {
-		a.args = append(a.args, v.valueNode())
+		a.args = append(a.args, valNode(v))
 	}
 	return AggExpr[int32]{a}
 }

@@ -98,6 +98,14 @@ func (n *Null[T]) Scan(src any) error {
 			return perr
 		}
 		*p = a
+	case *Char:
+		if len(text) == 0 {
+			*p = 0
+		} else if len(text) == 1 {
+			*p = Char(text[0])
+		} else {
+			return err
+		}
 	case encoding.TextUnmarshaler:
 		if perr := p.UnmarshalText([]byte(text)); perr != nil {
 			return perr
@@ -182,14 +190,15 @@ func (n Null[T]) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON decodes null as NULL and anything else as a value.
 func (n *Null[T]) UnmarshalJSON(b []byte) error {
-	if string(b) == "null" {
+	if isJSONNull(b) {
 		*n = Null[T]{}
 		return nil
 	}
-	if err := json.Unmarshal(b, &n.V); err != nil {
+	var v T
+	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
-	n.Valid = true
+	*n = Null[T]{V: v, Valid: true}
 	return nil
 }
 

@@ -153,6 +153,21 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 	f, fn := w.f, w.fn
 	var params, args []string
 	seen := map[string]bool{}
+	importNames := map[string]bool{}
+	for _, imp := range w.m.resolve(fn.ReturnType).imports {
+		importNames[importPkgName(imp)] = true
+	}
+	for i := 0; i < n; i++ {
+		var g goType
+		if w.ins[i].mode == "v" {
+			g = w.m.resolve(fn.VariadicType)
+		} else {
+			g = w.m.resolve(w.ins[i].oid)
+		}
+		for _, imp := range g.imports {
+			importNames[importPkgName(imp)] = true
+		}
+	}
 	for i := 0; i < n; i++ {
 		a := w.ins[i]
 		var g goType
@@ -166,7 +181,7 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 		if a.name != "" {
 			name = lowerCamel(a.name)
 		}
-		for seen[name] || reservedParam[name] {
+		for seen[name] || reservedParam[name] || shadowed[name] || importNames[name] {
 			name += "_"
 		}
 		seen[name] = true
@@ -221,6 +236,13 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 // reservedParam are names a parameter cannot take without shadowing something
 // the generated body uses.
 var reservedParam = map[string]bool{"qlx": true, "qt": true, "args": true}
+
+func importPkgName(imp string) string {
+	if i := strings.LastIndexByte(imp, '/'); i >= 0 {
+		return imp[i+1:]
+	}
+	return imp
+}
 
 // variadicArgs and variadicPrelude build the argument list of a call whose last
 // argument is a Go variadic: the operands are converted one by one.

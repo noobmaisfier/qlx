@@ -130,9 +130,18 @@ func Subquery(q Query, alias string) Derived { return Derived{q: q, alias: alias
 // Lateral is LATERAL (subquery): it may refer to tables earlier in FROM.
 func Lateral(q Query, alias string) Derived { return Derived{q: q, alias: alias, lateral: true} }
 
-func (d Derived) scopeKey() string   { return d.alias }
-func (d Derived) colNames() []string { return d.q.outNames() }
+func (d Derived) scopeKey() string { return d.alias }
+func (d Derived) colNames() []string {
+	if d.q == nil {
+		return nil
+	}
+	return d.q.outNames()
+}
 func (d Derived) renderFrom(b *builder) {
+	if d.q == nil {
+		b.fail(fmt.Errorf("%w: subquery has nil query", ErrShape))
+		return
+	}
 	if d.lateral {
 		b.write("LATERAL ")
 	} else {
@@ -249,6 +258,9 @@ func (n outColNode) render(b *builder) {
 // ByName orders a set operation by one of its output columns. It exists
 // because ORDER BY on a UNION may only name output columns, not expressions.
 func (s SetQuery) ByName(n NameRef) OrderTerm {
+	if n == nil {
+		return OrderTerm{n: failNode{fmt.Errorf("%w: ByName requires a non-nil column or Named item", ErrShape)}}
+	}
 	return OrderTerm{n: outColNode{name: n.outName(), cols: s.outNames()}}
 }
 
@@ -325,7 +337,9 @@ func (c CTE) As(alias string) CTE { c.alias = alias; return c }
 func names(ns []NameRef) []string {
 	out := make([]string, len(ns))
 	for i, n := range ns {
-		out[i] = n.outName()
+		if n != nil {
+			out[i] = n.outName()
+		}
 	}
 	return out
 }
@@ -583,9 +597,16 @@ func Values4[A, B, C, D any](alias string, a Field[A], b Field[B], c Field[C], d
 // pgTypeName maps a Go value to the PostgreSQL type used to cast its
 // placeholder where the server cannot infer one (VALUES lists).
 func pgTypeName(v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	origType := reflect.TypeOf(v)
 	v = normalizeArg(v)
 	if v == nil {
 		return "", false
+	}
+	if name, ok := pgNameOfType(origType); ok {
+		return name, true
 	}
 	rt := reflect.TypeOf(v)
 	if name, ok := pgNameOfType(rt); ok {

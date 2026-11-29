@@ -25,15 +25,20 @@ var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*$`)
 // application whose search_path does not include (say) the schema that holds
 // citext or an enum.
 const FingerprintSQL = `SELECT n.nspname || '.' || c.relname AS tbl,
-       md5(string_agg(a.attname || ':' || tn.nspname || '.' || t.typname || '(' || a.atttypmod || ')' || ':' ||
+       COALESCE(md5(string_agg(a.attname || ':' || tn.nspname || '.' || t.typname || '(' || a.atttypmod || ')' || ':' ||
            (a.attnotnull AND COALESCE(nn.convalidated, true))::text || ':' || a.atthasdef::text || ':' || a.attidentity::text || ':' ||
-           a.attgenerated::text, ',' ORDER BY a.attnum)) AS fp
+           a.attgenerated::text, ',' ORDER BY a.attnum) FILTER (WHERE a.attnum IS NOT NULL)), md5('')) AS fp
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-JOIN pg_type t ON t.oid = a.atttypid
-JOIN pg_namespace tn ON tn.oid = t.typnamespace
-LEFT JOIN pg_constraint nn ON nn.conrelid = a.attrelid AND nn.contype = 'n' AND nn.conkey = ARRAY[a.attnum]
+LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+LEFT JOIN pg_type t ON t.oid = a.atttypid
+LEFT JOIN pg_namespace tn ON tn.oid = t.typnamespace
+LEFT JOIN LATERAL (
+    SELECT cnn.convalidated
+    FROM pg_constraint cnn
+    WHERE cnn.conrelid = a.attrelid AND cnn.contype = 'n' AND cnn.conkey = ARRAY[a.attnum]
+    ORDER BY cnn.oid LIMIT 1
+) nn ON true
 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname = ANY($1::text[]) AND NOT c.relispartition
 GROUP BY 1 ORDER BY 1`
 
@@ -101,7 +106,12 @@ SELECT json_build_object(
           'has_default', a.atthasdef, 'identity', a.attidentity::text, 'generated', a.attgenerated::text
         ) ORDER BY a.attnum)
         FROM pg_attribute a
-        LEFT JOIN pg_constraint nn ON nn.conrelid = a.attrelid AND nn.contype = 'n' AND nn.conkey = ARRAY[a.attnum]
+        LEFT JOIN LATERAL (
+            SELECT cnn.convalidated
+            FROM pg_constraint cnn
+            WHERE cnn.conrelid = a.attrelid AND cnn.contype = 'n' AND cnn.conkey = ARRAY[a.attnum]
+            ORDER BY cnn.oid LIMIT 1
+        ) nn ON true
         WHERE a.attrelid = rel.oid AND a.attnum > 0 AND NOT a.attisdropped), '[]'::json),
      'primary_key', COALESCE((SELECT json_agg(a.attname ORDER BY k.ord)
         FROM pg_index i
@@ -162,7 +172,8 @@ WHERE left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
   AND (EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition)
-    OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = n.oid AND p.prokind IN ('f', 'p')))
+    OR EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = n.oid AND p.prokind IN ('f', 'p')
+                 AND NOT EXISTS (SELECT 1 FROM pg_depend dp WHERE dp.objid = p.oid AND dp.deptype = 'e')))
 ORDER BY 1`
 
 // ResolveSchemas turns the schemas setting into a list of names. A list of

@@ -476,6 +476,10 @@ func Repack(opts []RepackOption, t Table, usingIndex string) Command {
 		if len(opts) > 0 {
 			b.write(" (")
 			for i, o := range opts {
+				if o.kw == "" {
+					b.fail(fmt.Errorf("%w: empty RepackOption", ErrShape))
+					return
+				}
 				if i > 0 {
 					b.write(", ")
 				}
@@ -515,6 +519,10 @@ func Checkpoint(opts ...CheckpointOption) Command {
 		b.need(PG19, "CHECKPOINT options")
 		b.write(" (")
 		for i, o := range opts {
+			if o.kw == "" {
+				b.fail(fmt.Errorf("%w: empty CheckpointOption", ErrShape))
+				return
+			}
 			if i > 0 {
 				b.write(", ")
 			}

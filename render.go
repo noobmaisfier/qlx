@@ -2,6 +2,7 @@ package qlx
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -89,7 +90,17 @@ func (b *builder) ident(name string) {
 			return
 		}
 		b.mixByte('"')
-		b.mix(name) // unescaped: injective, and cheaper than quoting
+		if strings.IndexByte(name, '"') < 0 {
+			b.mix(name)
+		} else {
+			for i := 0; i < len(name); i++ {
+				if name[i] == '"' {
+					b.mix(`""`)
+				} else {
+					b.mixByte(name[i])
+				}
+			}
+		}
 		b.mixByte('"')
 		return
 	}
@@ -110,6 +121,9 @@ func normalizeArg(v any) any {
 		a, ok := v.(argValuer)
 		if !ok {
 			break
+		}
+		if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			return nil
 		}
 		v = a.QLXArg()
 	}

@@ -107,4 +107,32 @@ func TestIntervalParse(t *testing.T) {
 	if err != nil || back != minIv {
 		t.Fatalf("ParseInterval(%q) = %+v, %v; want %+v", s, back, err, minIv)
 	}
+	for _, blank := range []string{"", "   ", "\t\n"} {
+		if _, err := qt.ParseInterval(blank); err == nil {
+			t.Errorf("ParseInterval(%q) succeeded, want error", blank)
+		}
+	}
+}
+
+func TestNullCharScanAndJSONWhitespace(t *testing.T) {
+	var c qt.Null[qt.Char]
+	if err := c.Scan("r"); err != nil || !c.Valid || c.V != 'r' {
+		t.Fatalf("Null[Char].Scan(\"r\"): %+v %v", c, err)
+	}
+	if err := c.Scan(""); err != nil || !c.Valid || c.V != 0 {
+		t.Fatalf("Null[Char].Scan(\"\"): %+v %v", c, err)
+	}
+
+	type S struct {
+		A int
+		B string
+	}
+	n := qt.Some(S{A: 7, B: "stale"})
+	if err := json.Unmarshal([]byte("  null  "), &n); err != nil || n.Valid {
+		t.Fatalf("Null[S].UnmarshalJSON(whitespace null): %+v %v", n, err)
+	}
+	n2 := qt.Some(S{A: 7, B: "stale"})
+	if err := json.Unmarshal([]byte(`{"A":1}`), &n2); err != nil || !n2.Valid || n2.V.A != 1 || n2.V.B != "" {
+		t.Fatalf("Null[S].UnmarshalJSON must not leak stale fields: %+v %v", n2, err)
+	}
 }

@@ -44,6 +44,19 @@ func Supported(t reflect.Type) bool {
 	if t == nil {
 		return false
 	}
+	if t.PkgPath() == "github.com/noobmaisfier/qlx/qt" && strings.HasPrefix(t.Name(), "Opt[") {
+		if j, ok := reflect.Zero(t).Interface().(interface{ JSONInner() reflect.Type }); ok {
+			inner := j.JSONInner()
+			if inner == nil {
+				return false
+			}
+			// Keep Opt[Null[T]] failing in UnmarshalText -> CodeInvalidParam (tested in qjson).
+			if inner.PkgPath() == "github.com/noobmaisfier/qlx/qt" && strings.HasPrefix(inner.Name(), "Null[") {
+				return true
+			}
+			return Supported(inner)
+		}
+	}
 	if reflect.PointerTo(t).Implements(textType) {
 		return true
 	}

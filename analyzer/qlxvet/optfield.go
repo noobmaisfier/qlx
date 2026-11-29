@@ -36,10 +36,11 @@ func (c *checker) optOmitZero(st *ast.StructType) {
 				tag = s
 			}
 		}
-		name, opts, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
-		if name == "-" && opts == "" {
+		rawTag := reflect.StructTag(tag).Get("json")
+		if rawTag == "-" {
 			continue // json:"-": not marshaled
 		}
+		name, opts, _ := strings.Cut(rawTag, ",")
 		if hasOption(opts, "omitzero") {
 			continue
 		}

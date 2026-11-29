@@ -4,10 +4,16 @@ import "fmt"
 
 // FKColumns pairs one column of the referencing table with the column it
 // references. Build pairs with FKPair; generated code does it for you.
-type FKColumns struct{ from, to colRef }
+type FKColumns struct {
+	from, to colRef
+	bad      bool
+}
 
 // FKPair pairs a referencing column with the referenced one.
 func FKPair(from, to ColumnRef) FKColumns {
+	if from == nil || to == nil {
+		return FKColumns{bad: true}
+	}
 	return FKColumns{from: from.columnRef(), to: to.columnRef()}
 }
 
@@ -30,6 +36,9 @@ func NewForeignKey(name string, pairs ...FKColumns) ForeignKey {
 func (fk ForeignKey) Pred() Pred {
 	ps := make([]Pred, len(fk.pairs))
 	for i, p := range fk.pairs {
+		if p.bad {
+			return Pred{failNode{fmt.Errorf("%w: nil column in foreign key %q", ErrShape, fk.Name)}}
+		}
 		ps[i] = Pred{cmpNode{l: p.from, op: "=", r: p.to}}
 	}
 	return And(ps...)

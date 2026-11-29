@@ -314,4 +314,132 @@ func TestSingleColumnStructMappingError(t *testing.T) {
 	if _, err := pgxexec.All[pgtype.Array[int32]](ctx, oneCol(), st); err != nil {
 		t.Errorf("pgtype.Array[int32]: unexpected %v", err)
 	}
+
+	// qt.JSONB[struct{ V string }] when SQL column is named "v" must still use JSONB.Scan.
+	type doc struct{ V string }
+	jrows := &exhaustRows{fds: []pgconn.FieldDescription{{Name: "v"}}}
+	if _, err := pgxexec.All[qt.JSONB[doc]](ctx, exhaustDB{jrows}, q.Stmt{SQL: "SELECT '{}'::jsonb AS v"}); err != nil {
+		t.Errorf("JSONB single-col named v: unexpected %v", err)
+	}
+
+	// All-ignored struct must fail with a field mapping error, not fall back to modeScalar.
+	type allIgnored struct {
+		Skip int64 `db:"-"`
+	}
+	if _, err := pgxexec.All[allIgnored](ctx, oneCol(), st); err == nil || !strings.Contains(err.Error(), "has no field for column") {
+		t.Errorf("allIgnored struct: got %v, want missing field error", err)
+	}
+}
+
+func TestHardeningPgxexec(t *testing.T) {
+	ctx := context.Background()
+
+	// Pipeline refuses queuing after Run.
+	var pl pgxexec.Pipeline
+	f1 := pgxexec.PipeExec(&pl, q.Stmt{SQL: "SELECT 1"})
+	_ = f1
+	_ = pl.Run(ctx, noopBatchSenderErr{})
+	fAfter := pgxexec.PipeExec(&pl, q.Stmt{SQL: "SELECT 1"})
+	if _, err := fAfter.Get(); err == nil {
+		t.Error("queuing after Pipeline.Run must return an error on Future.Get")
+	}
+}
+
+type noopBatchSenderErr struct{}
+
+func (noopBatchSenderErr) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return errBatchResults{}
+}
+
+type errBatchResults struct{ pgx.BatchResults }
+
+func (errBatchResults) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, nil }
+func (errBatchResults) Query() (pgx.Rows, error)         { return &exhaustRows{}, nil }
+func (errBatchResults) QueryRow() pgx.Row                { return nil }
+func (errBatchResults) Close() error                     { return nil }
+
+func TestVerifyRowAndConnectHardening(t *testing.T) {
+	p := pool(t)
+	ctx := context.Background()
+
+	inRollbackTx(t, p, func(ctx context.Context, tx pgx.Tx) {
+		type doc struct{ V string }
+		gotJ, err := pgxexec.One[qt.JSONB[doc]](ctx, tx, render(t, q.Select(q.Val(qt.JSONOf(doc{V: "ok"})).As("v"))))
+		if err != nil || gotJ.V.V != "ok" {
+			t.Fatalf("JSONB real-PG scan named v: %+v (%v)", gotJ, err)
+		}
+		// VerifyRow unwraps arrayGuardPlan/rangeScanPlan so incompatible targets fail.
+		stText := render(t, q.Select(q.Val("hello").As("s")))
+		if err := pgxexec.VerifyRow[[]int32](ctx, tx, stText); err == nil {
+			t.Error("VerifyRow[[]int32] on text column must fail")
+		}
+		if err := pgxexec.VerifyRow[qt.Range[int32]](ctx, tx, stText); err == nil {
+			t.Error("VerifyRow[qt.Range[int32]] on text column must fail")
+		}
+
+		// VerifyRow catches nullable column scanned into non-null qt types (like qt.Date).
+		if _, err := tx.Exec(ctx, "CREATE TEMP TABLE vr_dates (d date) ON COMMIT DROP"); err != nil {
+			t.Fatal(err)
+		}
+		dTbl := q.TableRef{Name: "vr_dates"}
+		dCol := q.NewDateCol[qt.Date](dTbl, "d")
+		stDate := render(t, q.Select(dCol).From(dTbl))
+		if err := pgxexec.VerifyRow[qt.Date](ctx, tx, stDate); err == nil {
+			t.Error("VerifyRow[qt.Date] on nullable date column must fail")
+		}
+		if err := pgxexec.VerifyRow[qt.Null[qt.Date]](ctx, tx, stDate); err != nil {
+			t.Errorf("VerifyRow[qt.Null[qt.Date]]: %v", err)
+		}
+
+		// VerifyRow resolves user enum arrays via loadTypesInto.
+		if _, err := tx.Exec(ctx, "CREATE TYPE vr_mood AS ENUM ('sad', 'ok')"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "CREATE TEMP TABLE vr_moods (ms vr_mood[] NOT NULL) ON COMMIT DROP"); err != nil {
+			t.Fatal(err)
+		}
+		mTbl := q.TableRef{Name: "vr_moods"}
+		mCol := q.NewArrayCol[string](mTbl, "ms")
+		if err := pgxexec.VerifyRow[[]string](ctx, tx, render(t, q.Select(mCol).From(mTbl))); err != nil {
+			t.Errorf("VerifyRow[[]string] on custom enum array: %v", err)
+		}
+
+		// WithSavepoint recovers transaction after panic inside fn.
+		func() {
+			defer func() { _ = recover() }()
+			_ = pgxexec.WithSavepoint(ctx, tx, "sp_panic", func(context.Context) error {
+				panic("boom")
+			})
+		}()
+		var one int
+		if err := tx.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+			t.Fatalf("outer tx broken after savepoint panic: %v", err)
+		}
+	})
+
+	// ListenChan closes immediately on 0 channels.
+	ch := pgxexec.ListenChan(ctx, p, pgxexec.ListenOptions{})
+	if _, ok := <-ch; ok {
+		t.Error("ListenChan with 0 channels must close immediately")
+	}
+
+	// Client.RunPipeline flows through Tracer.
+	tr := &countTracer{}
+	dsn := p.Config().ConnString() + " default_query_exec_mode=cache_describe"
+	cl, err := pgxexec.Connect(ctx, dsn, pgxexec.ConnectOptions{Tracer: tr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if cl.Pool.Config().ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeCacheDescribe {
+		t.Errorf("Connect overwrote DSN DefaultQueryExecMode: got %v", cl.Pool.Config().ConnConfig.DefaultQueryExecMode)
+	}
+	var pipe pgxexec.Pipeline
+	pgxexec.PipeExec(&pipe, render(t, q.Select(q.Val(1))))
+	if err := cl.RunPipeline(ctx, &pipe); err != nil {
+		t.Fatalf("Client.RunPipeline: %v", err)
+	}
+	if tr.n == 0 {
+		t.Error("Client.RunPipeline did not invoke Tracer")
+	}
 }
