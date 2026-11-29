@@ -77,11 +77,11 @@ func byName() {
 	pgxexec.One[ByName](nil, nil, q.Select(Users.ID).From(Users))                          // want `V018 field ByName.Email has no column`
 	pgxexec.One[time.Time](nil, nil, q.Select(Users.CreatedAt).From(Users))                // fine: real single-value struct
 	pgxexec.One[sql.NullString](nil, nil, q.Select(Users.Nickname).From(Users))            // fine: sql.Scanner single-value struct
-	pgxexec.One[struct { // want `V018 two fields of .* map to column "id"`
+	pgxexec.One[struct {                                                                   // want `V018 two fields of .* map to column "id"`
 		A int64 `db:"id"`
 		B int64 `db:"id"`
 	}](nil, nil, q.Select(Users.ID).From(Users))
-	pgxexec.One[struct {                                                                   // want `V018 column nickname into struct\{ID int64; Nickname string\}.Nickname: the column can be NULL`
+	pgxexec.One[struct { // want `V018 column nickname into struct\{ID int64; Nickname string\}.Nickname: the column can be NULL`
 		ID       int64
 		Nickname string
 	}](nil, nil, q.Select(Users.ID, Users.Nickname).From(Users))

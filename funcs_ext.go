@@ -323,7 +323,7 @@ func pgNameOfType(t reflect.Type) (string, bool) {
 	if t.Kind() == reflect.Array && t.Len() == 16 && t.Elem().Kind() == reflect.Uint8 {
 		return "uuid", true // [16]byte and the standard library's uuid.UUID
 	}
-	if t.Kind() == reflect.Slice {
+	if t.Kind() == reflect.Slice && t.Name() == "" {
 		if e, ok := pgNameOfType(t.Elem()); ok {
 			return e + "[]", true
 		}

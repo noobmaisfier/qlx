@@ -224,3 +224,32 @@ func TestDateAndClockFamilies(t *testing.T) {
 		t.Fatalf("RefDate: %v", err)
 	}
 }
+
+func TestValNamedSliceTypes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+	vt := q.NewPgType[qt.Vector]("public", "vector")
+
+	sqlVec, _, err := q.SQL(d, q.Select(q.Cast(q.Val(qt.Vector{1, 2}), vt)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sqlVec, "float4[]") {
+		t.Fatalf("qt.Vector misclassified as float4[]: %s", sqlVec)
+	}
+
+	sqlHalf, _, err := q.SQL(d, q.Select(q.Val(qt.HalfVector{1, 2})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sqlHalf, "float4[]") {
+		t.Fatalf("qt.HalfVector misclassified as float4[]: %s", sqlHalf)
+	}
+
+	sqlArr, _, err := q.SQL(d, q.Select(q.Val([]float32{1, 2})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sqlArr, "$1::float4[]") {
+		t.Fatalf("plain []float32 should keep ::float4[] cast: %s", sqlArr)
+	}
+}

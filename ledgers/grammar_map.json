@@ -1402,10 +1402,6 @@
       "status": "supported",
       "symbol": "qlx.JSONTable"
     },
-    "json_table: JSON_TABLE '(' json_value_expr ',' a_expr json_table_path_name_opt json_passing_clause_opt COLUMNS '(' json_table_column_definition_list ')' json_table_plan_clause_opt json_on_error_clause_opt ')'": {
-      "status": "supported",
-      "symbol": "qlx.JSONTable"
-    },
     "json_value_expr: a_expr json_format_clause_opt": {
       "status": "supported",
       "symbol": "JSON constructors"
