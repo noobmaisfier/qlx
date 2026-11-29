@@ -3,6 +3,7 @@ package pgxexec_test
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -425,7 +426,19 @@ func TestVerifyRowAndConnectHardening(t *testing.T) {
 
 	// Client.RunPipeline flows through Tracer.
 	tr := &countTracer{}
-	dsn := p.Config().ConnString() + " default_query_exec_mode=cache_describe"
+	dsn := p.Config().ConnString()
+	if strings.Contains(dsn, "://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		qv := u.Query()
+		qv.Set("default_query_exec_mode", "cache_describe")
+		u.RawQuery = qv.Encode()
+		dsn = u.String()
+	} else {
+		dsn += " default_query_exec_mode=cache_describe"
+	}
 	cl, err := pgxexec.Connect(ctx, dsn, pgxexec.ConnectOptions{Tracer: tr})
 	if err != nil {
 		t.Fatal(err)

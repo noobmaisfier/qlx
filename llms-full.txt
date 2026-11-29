@@ -115,7 +115,7 @@ import (
 ### 4.1 Connecting & Pool Modes
 ```go
 client, err := pgxexec.Connect(ctx, os.Getenv("DATABASE_URL"), pgxexec.ConnectOptions{
-    Mode:         pgxexec.CacheStatements, // Default; use CacheDescribe for PgBouncer transaction mode, or Simple
+    Mode:         pgxexec.CacheStatements, // Zero value: preserves DSN default_query_exec_mode; use CacheDescribe (PgBouncer) or Simple
     Spec:         &db.Spec,                // Target PostgreSQL versions and table fingerprints
     MinServer:    16,                      // Minimum supported PostgreSQL major version
     AfterConnect: db.RegisterTypes,        // Optional additional per-connection registration
@@ -129,9 +129,9 @@ if err != nil {
 defer client.Close()
 ```
 * **Dialect versions**: `qlx.Dialect{Version: qlx.PG16}` .. `qlx.PG19` (zero value defaults to newest, `PG19`). `pgxexec.Connect` auto-detects `server_version_num` and fails with `qlx.ErrUnsupportedByServer` before any network call if a query uses a feature newer than the server.
-* **Schema verification at startup**:
+* **Schema & row verification**:
   - `pgxexec.VerifySchema(ctx, client.DB(), db.Spec, "users", "orders")`: Checks live database tables/columns against `db.Spec` (pass table names to limit scope).
-  - `pgxexec.VerifyRow[R](ctx, client.Pool, stmt, opts...)`: Asks PostgreSQL to describe a query without executing it and verifies `R` matches column count, types, and nullability (`pgxexec.AllowNullable()` option available).
+  - `pgxexec.VerifyRow[R](ctx, conn, stmt, opts...)`: Accepts a `pgxexec.Describer` (`*pgx.Conn`, e.g. from `client.Pool.Acquire`, or `pgx.Tx`), asks PostgreSQL to `PREPARE` the query without executing it, and verifies that `R` (struct or 1-column scalar/slice/`qt.Null[T]`/codec) matches column count, names, scan plans, and nullability (`pgxexec.AllowNullable()` option available).
 
 ### 4.2 Methods on `*pgxexec.Client`
 * `client.All[R](ctx, stmt, binds...)`: Returns `([]R, error)`. Returns empty slice if no rows match.
@@ -160,6 +160,7 @@ Transactions started with `client.InTx` receive a `*pgxexec.Tx` wrapper carrying
 * `tx.InsertMany(ctx, base, rows, opt)`
 * `tx.InsertManyReturning[R](ctx, base, rows, opt)`
 * `tx.CopyIn(ctx, st, rows)`
+* `tx.RunPipeline(ctx, &p)`: Sends a `*pgxexec.Pipeline` in one round trip inside the transaction.
 * `tx.Savepoint(ctx, name, func(ctx) error)`: Partial rollback savepoint.
 * `tx.Pgx()`: Underlying `pgx.Tx` for raw pgx operations if needed.
 
@@ -758,7 +759,7 @@ customExpr := qlx.FuncCall[string]("app", "format_label", qlx.Arg(Users.ID), qlx
 ### 9.9 `EXPLAIN`, `PlanAdvice` & Utility/Session Commands
 * **`EXPLAIN`**: `stmt.Explain(q.Analyze, q.Buffers, q.FormatJSON)` or `q.Explain(stmt, ...)`. Version-checked options include `Analyze`, `Verbose`, `Buffers`, `NoBuffers`, `Wal`, `Settings`, `GenericPlan` (PG 16), `Memory` (PG 17), `IO` (PG 19), `NoCosts`, `NoTiming`, `NoSummary`, `SerializeText`/`SerializeBinary` (PG 17), `FormatText`/`FormatJSON`/`FormatYAML`/`FormatXML`.
 * **`PlanAdvice`** (`planadvice.go`): Typed plan hints (`q.SeqScan`, `q.IndexScan`, `q.BitmapHeapScan`, `q.DoNotScan`, `q.On(table)`, `q.OnAlias(...)`).
-* **Session / Maintenance Commands**: `q.Prepare` / `q.Execute` / `q.Deallocate` / `q.DeallocateAll`, `q.DeclareCursor` / `q.FetchFrom` / `q.MoveIn` / `q.CloseCursor`, `q.SetConfig`, `q.RefreshMaterializedView`, `q.Truncate`, `q.Vacuum`, `q.AnalyzeTables`, `q.LockTable`, `q.Grant` / `q.Revoke`, `q.ResetAll`, `q.DiscardAll`.
+* **Session / Maintenance Commands**: `q.Prepare` / `q.Execute` / `q.Deallocate` / `q.DeallocateAll`, `q.DeclareCursor` / `q.FetchFrom` / `q.MoveIn` / `q.CloseCursor`, `q.SetConfig`, `q.SetConstraints` / `q.SetConstraintsAll`, `q.RefreshMaterializedView`, `q.Reindex`, `q.Cluster`, `q.Repack` (PG 19), `q.Checkpoint`, `q.WaitForLSN` (PG 19), `q.Truncate`, `q.Vacuum`, `q.AnalyzeTables`, `q.LockTable`, `q.Grant` / `q.Revoke`, `q.ResetAll`, `q.DiscardAll`.
 
 ---
 
