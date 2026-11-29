@@ -19,6 +19,8 @@ func TestDescribeSQL(t *testing.T) {
 		{`WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) DELETE FROM t USING r`, "", "DELETE", "DELETE"},
 		{`WITH "select" AS (SELECT ')' AS "x(") UPDATE t SET a = 1`, "", "UPDATE", "UPDATE"},
 		{`WITH moved AS (DELETE FROM a RETURNING *) INSERT INTO b SELECT * FROM moved`, "", "INSERT", "INSERT"},
+		{`(SELECT "id" FROM "t" LIMIT 1) UNION (SELECT "id" FROM "u")`, "", "SELECT", "SELECT"},
+		{`/* qlx: u.list */ (SELECT "id" FROM "t" LIMIT 1) UNION ALL (SELECT "id" FROM "u")`, "u.list", "SELECT", "u.list"},
 		{`COPY t FROM STDIN`, "", "COPY", "COPY"},
 		{``, "", "", ""},
 	}

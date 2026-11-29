@@ -1,6 +1,7 @@
 package qlx_test
 
 import (
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
@@ -130,8 +131,39 @@ func TestShapeCacheErrorsAreNotCached(t *testing.T) {
 			t.Fatalf("got %v, want %v", err, want)
 		}
 	}
-	if c.Stats().Size != 0 {
-		t.Fatal("a failing statement must not be cached")
+	if st := c.Stats(); st.Size != 0 || st.Misses != 0 {
+		t.Fatalf("a failing statement must not be cached or counted as a miss: %+v", st)
+	}
+}
+
+func TestShapeCacheRejectsZeroBindingAndZeroParam(t *testing.T) {
+	c := q.NewShapeCache(64)
+	d := q.Dialect{Version: q.PG18}
+	mk := func() q.Statement {
+		return q.Select(Users.ID).From(Users).Where(Users.ID.Eq(1))
+	}
+	// First check on a miss, then prime the cache and check on a hit.
+	if _, _, err := c.Resolve(d, mk(), q.Binding{}); !errors.Is(err, q.ErrParams) {
+		t.Fatalf("miss with zero Binding: err = %v, want ErrParams", err)
+	}
+	if _, _, err := c.Resolve(d, mk()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Resolve(d, mk(), q.Binding{}); !errors.Is(err, q.ErrParams) {
+		t.Fatalf("hit with zero Binding: err = %v, want ErrParams", err)
+	}
+
+	var zeroParam q.Param[int64]
+	if _, _, err := c.Resolve(d, q.Select(Users.ID).From(Users).Where(Users.ID.Eq(1), Users.ID.EqX(zeroParam))); !errors.Is(err, q.ErrParams) {
+		t.Fatalf("zero Param: err = %v, want ErrParams", err)
+	}
+
+	st, err := q.Render(d, q.Select(Users.ID).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Resolve(d, q.Tagged("nested", st)); !errors.Is(err, q.ErrShape) {
+		t.Fatalf("nested Stmt: err = %v, want ErrShape", err)
 	}
 }
 

@@ -137,6 +137,10 @@ func (b *builder) arg(v any) {
 }
 
 func (b *builder) param(id int) {
+	if id <= 0 {
+		b.fail(fmt.Errorf("%w: uninitialized parameter (use NewParam)", ErrParams))
+		return
+	}
 	if b.inline > 0 {
 		b.fail(fmt.Errorf("%w: a parameter bound later cannot be written as a literal", ErrParams))
 		return
@@ -144,7 +148,7 @@ func (b *builder) param(id int) {
 	if b.hash {
 		pos := 0
 		for i, sl := range b.slots {
-			if sl.param == id {
+			if sl.param > 0 && sl.param == id {
 				pos = i + 1
 				break
 			}

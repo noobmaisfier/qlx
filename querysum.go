@@ -37,6 +37,7 @@ func DescribeSQL(sql string) QueryInfo {
 			s = strings.TrimLeft(s[end+3:], " \t\r\n")
 		}
 	}
+	s = strings.TrimLeft(s, "( \t\r\n")
 	word, rest := firstWord(s)
 	if !strings.EqualFold(word, "WITH") {
 		info.Operation = strings.ToUpper(word)

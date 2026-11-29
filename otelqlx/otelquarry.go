@@ -15,8 +15,7 @@
 // exists"); the SQLSTATE is.
 //
 // This module is a separate go.mod so the core library and pgxexec carry no
-// OpenTelemetry dependency. It was written without access to the OpenTelemetry
-// modules and has not been compiled yet.
+// OpenTelemetry dependency.
 package otelqlx
 
 import (
@@ -94,10 +93,14 @@ func New(opts ...Option) (*Instrumentation, error) {
 
 // Observe has the signature of pgxexec.Observer.
 func (i *Instrumentation) Observe(ctx context.Context, sql string, took time.Duration, err error) {
+	if took < 0 {
+		took = 0
+	}
 	end := time.Now()
 	info := qlx.DescribeSQL(sql)
 
-	attrs := []attribute.KeyValue{attribute.String("db.system.name", "postgresql")}
+	attrs := make([]attribute.KeyValue, 1, 6)
+	attrs[0] = attribute.String("db.system.name", "postgresql")
 	if info.Operation != "" {
 		attrs = append(attrs, attribute.String("db.operation.name", info.Operation))
 	}
@@ -115,14 +118,16 @@ func (i *Instrumentation) Observe(ctx context.Context, sql string, took time.Dur
 
 	spanAttrs := attrs
 	if i.cfg.queryText {
-		spanAttrs = append(append([]attribute.KeyValue(nil), attrs...), attribute.String("db.query.text", sql))
+		spanAttrs = make([]attribute.KeyValue, len(attrs)+1)
+		copy(spanAttrs, attrs)
+		spanAttrs[len(attrs)] = attribute.String("db.query.text", sql)
 	}
 	name := info.Label()
 	if name == "" {
 		name = "postgresql"
 	}
 	// The observer runs after the statement, so the span is back-dated.
-	_, span := i.tracer.Start(ctx, name,
+	spanCtx, span := i.tracer.Start(ctx, name,
 		trace.WithTimestamp(end.Add(-took)),
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(spanAttrs...))
@@ -136,9 +141,8 @@ func (i *Instrumentation) Observe(ctx context.Context, sql string, took time.Dur
 		}
 		span.SetStatus(codes.Error, desc)
 	}
+	i.duration.Record(spanCtx, took.Seconds(), metric.WithAttributes(attrs...))
 	span.End(trace.WithTimestamp(end))
-
-	i.duration.Record(ctx, took.Seconds(), metric.WithAttributes(attrs...))
 }
 
 // sqlStater is implemented by *pgconn.PgError.

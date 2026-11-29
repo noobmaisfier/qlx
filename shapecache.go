@@ -59,8 +59,10 @@ func (c *ShapeCache) OnThrash(fn func(ShapeStats)) {
 		c.thrash.Store(nil)
 		return
 	}
-	c.warned.Store(false)
+	// Store fn before clearing warned so a concurrent notifyThrash cannot
+	// observe warned == false alongside the previous callback.
 	c.thrash.Store(&fn)
+	c.warned.Store(false)
 }
 
 const shapeShards = 32
@@ -172,9 +174,10 @@ func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, 
 	s.render(b)
 	key := shapeKey{b.version, b.h1, b.h2}
 	nslots := len(b.slots)
-	if b.err != nil || nslots > 65535 {
+	hashOK := b.err == nil
+	if !hashOK || nslots > 65535 {
 		releaseHashBuilder(b)
-		return c.miss(d, s, binds) // report the real error from a full render
+		return c.miss(d, s, binds, key, nslots, hashOK) // report the real error from a full render
 	}
 	sh := &c.shards[key.h1%shapeShards]
 	sh.mu.RLock()
@@ -182,7 +185,7 @@ func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, 
 	sh.mu.RUnlock()
 	if !ok || e.nslots != nslots {
 		releaseHashBuilder(b)
-		return c.miss(d, s, binds)
+		return c.miss(d, s, binds, key, nslots, true)
 	}
 	c.hits.Add(1)
 	if !e.ref.Load() { // read first: a write per hit would bounce the cache line
@@ -202,22 +205,19 @@ func releaseHashBuilder(b *builder) {
 }
 
 // miss renders in full, stores the shape and returns its SQL and arguments.
-func (c *ShapeCache) miss(d Dialect, s Statement, binds []Binding) (string, []any, error) {
-	c.misses.Add(1)
-	hb := &builder{hash: true, version: d.version(), h1: hashSeed1, h2: hashSeed2}
-	s.render(hb)
+func (c *ShapeCache) miss(d Dialect, s Statement, binds []Binding, key shapeKey, hashSlots int, hashOK bool) (string, []any, error) {
 	st, err := Render(d, s)
 	if err != nil {
 		return "", nil, err
 	}
+	c.misses.Add(1)
 	switch {
-	case hb.err != nil || len(hb.slots) != len(st.slots):
-		// not cacheable: the shape cannot be told apart from the render
 	case len(st.SQL) > maxCachedSQL:
 		c.oversize.Add(1)
 		c.notifyThrash()
+	case !hashOK || hashSlots > 65535 || hashSlots != len(st.slots):
+		// not cacheable: the shape cannot be told apart from the render
 	default:
-		key := shapeKey{hb.version, hb.h1, hb.h2}
 		sh := &c.shards[key.h1%shapeShards]
 		sh.mu.Lock()
 		old, exists := sh.m[key]
@@ -276,8 +276,14 @@ func (c *ShapeCache) notifyThrash() {
 }
 
 func argsFrom(slots []slot, binds []Binding) ([]any, error) {
+	for k := range binds {
+		for j := 0; j < k; j++ {
+			if binds[j].id == binds[k].id {
+				return nil, fmt.Errorf("%w: parameter bound twice", ErrParams)
+			}
+		}
+	}
 	out := make([]any, len(slots))
-	used := 0
 	for i, sl := range slots {
 		if sl.param == 0 {
 			out[i] = sl.value
@@ -295,12 +301,11 @@ func argsFrom(slots []slot, binds []Binding) ([]any, error) {
 			return nil, fmt.Errorf("%w: parameter %d is not bound", ErrParams, sl.param)
 		}
 	}
-	// every binding must belong to the statement, and none may repeat
+	// every binding must belong to the statement (positive parameter id)
+	used := 0
 	for k := range binds {
-		for j := 0; j < k; j++ {
-			if binds[j].id == binds[k].id {
-				return nil, fmt.Errorf("%w: parameter bound twice", ErrParams)
-			}
+		if binds[k].id <= 0 {
+			continue
 		}
 		for _, sl := range slots {
 			if sl.param == binds[k].id {
@@ -324,7 +329,7 @@ func Resolve(d Dialect, s Statement, binds ...Binding) (string, []any, error) {
 // through the same entry points. A Stmt can only be the whole statement: its
 // placeholders are already numbered.
 func (s Stmt) render(b *builder) {
-	if len(b.slots) != 0 || (!b.hash && b.sb.Len() != 0) {
+	if len(b.slots) != 0 || (b.hash && (b.h1 != hashSeed1 || b.h2 != hashSeed2)) || (!b.hash && b.sb.Len() != 0) {
 		b.fail(fmt.Errorf("%w: a rendered Stmt cannot be nested inside another statement", ErrShape))
 		return
 	}
@@ -379,16 +384,23 @@ func (b *builder) mix(s string) {
 }
 
 func (b *builder) mixInt(n int) {
+	if n < 0 {
+		b.mixByte('-')
+	}
+	u := uint64(n)
+	if n < 0 {
+		u = uint64(-int64(n))
+	}
 	var buf [20]byte
 	i := len(buf)
-	if n == 0 {
+	if u == 0 {
 		i--
 		buf[i] = '0'
 	}
-	for n > 0 {
+	for u > 0 {
 		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
+		buf[i] = byte('0' + u%10)
+		u /= 10
 	}
 	for ; i < len(buf); i++ {
 		b.mixByte(buf[i])

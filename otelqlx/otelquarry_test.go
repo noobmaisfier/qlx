@@ -1,6 +1,7 @@
 package otelqlx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -109,5 +110,37 @@ func TestClassify(t *testing.T) {
 	}
 	if et, _ := classify(errors.New("x")); et != "_OTHER" {
 		t.Error(et)
+	}
+}
+
+func TestObserveClampsNegativeDurationAndLinksSpanExemplar(t *testing.T) {
+	i, rec, rd := setup(t)
+	i.Observe(context.Background(), `(SELECT "id" FROM "a" LIMIT 1) UNION (SELECT "id" FROM "b")`, -5*time.Millisecond, nil)
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("%d spans", len(spans))
+	}
+	s := spans[0]
+	if s.Name() != "SELECT" {
+		t.Errorf("span name = %q, want SELECT", s.Name())
+	}
+	if d := s.EndTime().Sub(s.StartTime()); d != 0 {
+		t.Errorf("span duration = %v, want 0 when took < 0", d)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := rd.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	hist := rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Histogram[float64])
+	dp := hist.DataPoints[0]
+	if dp.Sum != 0 {
+		t.Errorf("histogram sum = %v, want 0", dp.Sum)
+	}
+	if len(dp.Exemplars) == 0 {
+		t.Fatal("expected exemplar linking histogram point to the DB client span")
+	}
+	wantSpanID := s.SpanContext().SpanID()
+	if got := dp.Exemplars[0].SpanID; !bytes.Equal(got, wantSpanID[:]) {
+		t.Errorf("exemplar SpanID = %x, want %x", got, wantSpanID[:])
 	}
 }

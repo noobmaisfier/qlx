@@ -118,3 +118,16 @@ func TestHashSeedsArePerProcess(t *testing.T) {
 		t.Fatal("seeds were not randomized")
 	}
 }
+
+func TestMixIntNegative(t *testing.T) {
+	b1 := &builder{hash: true, h1: hashSeed1, h2: hashSeed2}
+	b2 := &builder{hash: true, h1: hashSeed1, h2: hashSeed2}
+	b1.mixInt(-1)
+	b2.mixInt(1)
+	if b1.h1 == hashSeed1 && b1.h2 == hashSeed2 {
+		t.Fatal("mixInt(-1) did not mix any bytes")
+	}
+	if b1.h1 == b2.h1 && b1.h2 == b2.h2 {
+		t.Fatal("mixInt(-1) collided with mixInt(1)")
+	}
+}
