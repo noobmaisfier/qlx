@@ -1718,6 +1718,17 @@
    "volatility": "v"
   },
   {
+   "name": "binary_upgrade_set_next_attribute_versions",
+   "kind": "f",
+   "args": [
+    "_pg_lsn"
+   ],
+   "ret": "void",
+   "strict": true,
+   "volatility": "v",
+   "since": 19
+  },
+  {
    "name": "binary_upgrade_set_next_array_pg_type_oid",
    "kind": "f",
    "args": [
@@ -31889,9 +31900,12 @@
    "args": [
     "text"
    ],
+   "arg_names": [
+    "target"
+   ],
    "ret": "void",
-   "strict": true,
-   "volatility": "v"
+   "volatility": "v",
+   "defaults": 1
   },
   {
    "name": "pg_stat_reset_single_function_counters",

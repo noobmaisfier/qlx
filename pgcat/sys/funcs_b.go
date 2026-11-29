@@ -53,6 +53,11 @@ func BinaryUpgradeSetNextArrayPgTypeOid(a1 qlx.Operand[uint32]) qlx.Expr[qt.Void
 	return qlx.FuncCall[qt.Void]("pg_catalog", "binary_upgrade_set_next_array_pg_type_oid", qlx.ArgT(a1, pgOid))
 }
 
+// BinaryUpgradeSetNextAttributeVersions calls pg_catalog.binary_upgrade_set_next_attribute_versions(_pg_lsn). Requires PostgreSQL 19. VOLATILE.
+func BinaryUpgradeSetNextAttributeVersions(a1 qlx.Operand[[]qt.LSN]) qlx.Expr[qt.Void] {
+	return qlx.FuncCallSince[qt.Void](19, "pg_catalog", "binary_upgrade_set_next_attribute_versions", qlx.ArgT(a1, pgPgLsnArr))
+}
+
 // BinaryUpgradeSetNextHeapPgClassOid calls pg_catalog.binary_upgrade_set_next_heap_pg_class_oid(oid). VOLATILE.
 func BinaryUpgradeSetNextHeapPgClassOid(a1 qlx.Operand[uint32]) qlx.Expr[qt.Void] {
 	return qlx.FuncCall[qt.Void]("pg_catalog", "binary_upgrade_set_next_heap_pg_class_oid", qlx.ArgT(a1, pgOid))

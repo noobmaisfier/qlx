@@ -5953,8 +5953,8 @@ func PgStatResetReplicationSlot(a1 qlx.Operand[string]) qlx.Expr[qt.Void] {
 }
 
 // PgStatResetShared calls pg_catalog.pg_stat_reset_shared(text). VOLATILE.
-func PgStatResetShared(a1 qlx.Operand[string]) qlx.Expr[qt.Void] {
-	return qlx.FuncCall[qt.Void]("pg_catalog", "pg_stat_reset_shared", qlx.ArgT(a1, pgText))
+func PgStatResetShared(target qlx.Operand[string]) qlx.Expr[qt.Void] {
+	return qlx.FuncCall[qt.Void]("pg_catalog", "pg_stat_reset_shared", qlx.ArgT(target, pgText))
 }
 
 // PgStatResetSingleFunctionCounters calls pg_catalog.pg_stat_reset_single_function_counters(oid). VOLATILE.

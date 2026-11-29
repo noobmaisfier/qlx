@@ -10,6 +10,7 @@
 | `sys.BinaryUpgradeReploriginAdvance` | `binary_upgrade_replorigin_advance(text,pg_lsn)` | `void` | 17+ | volatile |
 | `sys.BinaryUpgradeSetMissingValue` | `binary_upgrade_set_missing_value(oid,text,text)` | `void` | all | volatile |
 | `sys.BinaryUpgradeSetNextArrayPgTypeOid` | `binary_upgrade_set_next_array_pg_type_oid(oid)` | `void` | all | volatile |
+| `sys.BinaryUpgradeSetNextAttributeVersions` | `binary_upgrade_set_next_attribute_versions(_pg_lsn)` | `void` | 19+ | volatile |
 | `sys.BinaryUpgradeSetNextHeapPgClassOid` | `binary_upgrade_set_next_heap_pg_class_oid(oid)` | `void` | all | volatile |
 | `sys.BinaryUpgradeSetNextHeapRelfilenode` | `binary_upgrade_set_next_heap_relfilenode(oid)` | `void` | all | volatile |
 | `sys.BinaryUpgradeSetNextIndexPgClassOid` | `binary_upgrade_set_next_index_pg_class_oid(oid)` | `void` | all | volatile |

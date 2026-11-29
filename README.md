@@ -1165,8 +1165,8 @@ allocation budgets are enforced by tests, so a regression fails the build.
 
 ## PostgreSQL coverage
 
-QLX targets PostgreSQL **16, 17, 18 and 19**. The catalog ledger holds 3,488
-functions and 805 operators; the generated package wraps 1,862 of those
+QLX targets PostgreSQL **16, 17, 18 and 19**. The catalog ledger holds 3,489
+functions and 805 operators; the generated package wraps 1,863 of those
 functions and 793 operators with typed signatures, plus the pgvector, PostGIS,
 pg_trgm, hstore, ltree and citext packs. What is not wrapped is documented in
 [docs/pgcat/README.md](docs/pgcat/README.md#not-wrapped); a feature newer than
