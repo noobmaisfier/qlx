@@ -98,8 +98,7 @@ func InTx(ctx context.Context, db TxStarter, opts pgx.TxOptions, r Retry, fn fun
 		for j := 0; j < i && sleep < maxWait; j++ {
 			sleep *= 2
 		}
-		sleep = min(sleep, maxWait)
-		sleep += time.Duration(rand.Int64N(int64(sleep)/2 + 1))
+		sleep = jitteredWait(min(sleep, maxWait), maxWait)
 		select {
 		case <-ctx.Done():
 			// keep the error that caused the retry: it says why we were waiting
@@ -133,6 +132,11 @@ func runTx(ctx context.Context, db TxStarter, opts pgx.TxOptions, fn func(ctx co
 	return tx.Commit(ctx)
 }
 
+func jitteredWait(wait, maxWait time.Duration) time.Duration {
+	jitter := time.Duration(rand.Int64N(int64(wait)/2 + 1))
+	return min(wait+jitter, maxWait)
+}
+
 func retryable(err error) bool {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
@@ -141,10 +145,10 @@ func retryable(err error) bool {
 	return false
 }
 
-// IsUnique reports a unique-violation (23505) on the named constraint.
+// IsUnique reports a unique-violation (23505), optionally on one constraint.
 func IsUnique(err error, constraint string) bool {
-	var pg *pgconn.PgError
-	return errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == constraint
+	pg := pgErr(err)
+	return pg != nil && pg.Code == "23505" && (constraint == "" || pg.ConstraintName == constraint)
 }
 
 // ---------------------------------------------------------------------------
@@ -376,13 +380,14 @@ func VerifySchema(ctx context.Context, db Querier, spec qlx.SchemaSpec, tables .
 }
 
 // Preparer adapts a connection to qtest.VerifyPrepare: it prepares each
-// statement on the server under one reused name (pgx replaces it each time).
-// Pass a *pgx.Conn or pgx.Tx.
+// statement on the server as the unnamed prepared statement (PostgreSQL
+// replaces it each time without colliding on a name). Pass a *pgx.Conn or
+// pgx.Tx.
 func Preparer(db interface {
 	Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error)
 }) func(ctx context.Context, name, sql string) error {
-	return func(ctx context.Context, name, sql string) error {
-		_, err := db.Prepare(ctx, "qlx_check", sql)
+	return func(ctx context.Context, _, sql string) error {
+		_, err := db.Prepare(ctx, "", sql)
 		return err
 	}
 }

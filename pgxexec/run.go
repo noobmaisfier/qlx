@@ -63,7 +63,7 @@ func newRowScanner[R any](rows pgx.Rows) (*rowScanner[R], error) {
 	}
 	plan, err := planFor(rt, cols)
 	if err != nil {
-		if len(cols) == 1 {
+		if len(cols) == 1 && !errors.Is(err, errAmbiguousField) {
 			// A struct that is really one value (time.Time, qt.Null[T],
 			// netip.Addr): scan the single column into it directly.
 			return &rowScanner[R]{mode: modeScalar}, nil
@@ -136,11 +136,21 @@ func collectFields(rt reflect.Type, base uintptr, out *[]fieldInfo) {
 	}
 }
 
+var errAmbiguousField = errors.New("ambiguous struct field")
+
+type ambiguousError string
+
+func (e ambiguousError) Error() string { return string(e) }
+func (e ambiguousError) Unwrap() error { return errAmbiguousField }
+
 func buildPlan(rt reflect.Type, cols []string) (*scanPlan, error) {
 	var fields []fieldInfo
 	collectFields(rt, 0, &fields)
 	byName := make(map[string]fieldInfo, len(fields))
 	for _, f := range fields {
+		if _, dup := byName[f.name]; dup {
+			return nil, ambiguousError("pgxexec: " + rt.String() + ": two struct fields map to column " + f.name + " (tag one `db:\"-\"` or give it a distinct `db:\"...\"` tag)")
+		}
 		byName[f.name] = f
 	}
 	p := &scanPlan{offs: make([]uintptr, len(cols)), typs: make([]unsafe.Pointer, len(cols))}

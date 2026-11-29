@@ -22,9 +22,14 @@ import (
 //
 // Statements run in queue order inside one implicit transaction unless the
 // sender is already a transaction (pgx batches are atomic by default).
+type pipeItem struct {
+	read func(pgx.BatchResults) error
+	fail func(error)
+}
+
 type Pipeline struct {
 	b     Batch
-	reads []func(pgx.BatchResults) error
+	items []pipeItem
 	ran   bool
 }
 
@@ -48,47 +53,43 @@ func (f *Future[T]) Get() (T, error) {
 // ErrNotRun is returned by Future.Get when the pipeline has not run.
 var ErrNotRun = errors.New("pgxexec: pipeline has not run")
 
-func (p *Pipeline) add(st qlx.Stmt, binds []qlx.Binding, read func(pgx.BatchResults) error) {
+func pipeAdd[T any](p *Pipeline, st qlx.Stmt, binds []qlx.Binding, fn func(pgx.BatchResults) (T, error)) *Future[T] {
+	f := &Future[T]{}
 	p.b.Queue(st, binds...)
-	p.reads = append(p.reads, read)
+	p.items = append(p.items, pipeItem{
+		read: func(res pgx.BatchResults) error {
+			f.v, f.err = fn(res)
+			f.done = true
+			return f.err
+		},
+		fail: func(err error) {
+			f.err = err
+			f.done = true
+		},
+	})
+	return f
 }
 
 // Len is the number of queued statements.
-func (p *Pipeline) Len() int { return len(p.reads) }
+func (p *Pipeline) Len() int { return len(p.items) }
 
 // PipeAll queues a statement whose rows are read as a list of T (by position,
 // through ScanTargets, like BatchAllScan).
 func PipeAll[T any, PT Scannable[T]](p *Pipeline, st qlx.Stmt, binds ...qlx.Binding) *Future[[]T] {
-	f := &Future[[]T]{}
-	p.add(st, binds, func(res pgx.BatchResults) error {
-		f.v, f.err = BatchAllScan[T, PT](res)
-		f.done = true
-		return f.err
-	})
-	return f
+	return pipeAdd(p, st, binds, BatchAllScan[T, PT])
 }
 
 // PipeOne queues a statement that must return exactly one row.
 func PipeOne[T any, PT Scannable[T]](p *Pipeline, st qlx.Stmt, binds ...qlx.Binding) *Future[T] {
-	f := &Future[T]{}
-	p.add(st, binds, func(res pgx.BatchResults) error {
-		f.v, f.err = BatchOneScan[T, PT](res)
-		f.done = true
-		return f.err
-	})
-	return f
+	return pipeAdd(p, st, binds, BatchOneScan[T, PT])
 }
 
 // PipeExec queues a statement and keeps its command tag (INSERT/UPDATE/DELETE
 // without RETURNING).
 func PipeExec(p *Pipeline, st qlx.Stmt, binds ...qlx.Binding) *Future[pgconn.CommandTag] {
-	f := &Future[pgconn.CommandTag]{}
-	p.add(st, binds, func(res pgx.BatchResults) error {
-		f.v, f.err = res.Exec()
-		f.done = true
-		return f.err
+	return pipeAdd(p, st, binds, func(res pgx.BatchResults) (pgconn.CommandTag, error) {
+		return res.Exec()
 	})
-	return f
 }
 
 // Run sends the batch and reads every result in order. A statement that fails
@@ -103,6 +104,9 @@ func (p *Pipeline) Run(ctx context.Context, db BatchSender) error {
 	p.ran = true
 	res, err := p.b.Send(ctx, db)
 	if err != nil {
+		for _, item := range p.items {
+			item.fail(err)
+		}
 		return err
 	}
 	// Every result is read, even after a failure: after a server error the
@@ -110,8 +114,8 @@ func (p *Pipeline) Run(ctx context.Context, db BatchSender) error {
 	// as documented; after a client-side error (too many rows, a scan failure)
 	// the server did run the rest and their results are good.
 	var first error
-	for _, read := range p.reads {
-		if err := read(res); first == nil {
+	for _, item := range p.items {
+		if err := item.read(res); first == nil {
 			first = err
 		}
 	}

@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,19 +29,15 @@ import (
 	"github.com/noobmaisfier/qlx/pgxexec"
 )
 
-func faultPool(t *testing.T, params string) *pgxpool.Pool {
+func faultPool(t *testing.T, maxConns int32) *pgxpool.Pool {
 	t.Helper()
 	dsn := dsnOrSkip(t)
-	if params != "" {
-		sep := "?"
-		if strings.Contains(dsn, "?") {
-			sep = "&"
-		}
-		dsn += sep + params
-	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if maxConns > 0 {
+		cfg.MaxConns = maxConns
 	}
 	cfg.AfterConnect = pgxexec.AfterConnect
 	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
@@ -91,7 +86,7 @@ func healthy(t *testing.T, p *pgxpool.Pool) {
 // A statement stuck behind a lock must come back when its context ends, with
 // the context's error, and must not leave the connection checked out.
 func TestCancelWhileBlockedOnALock(t *testing.T) {
-	p := faultPool(t, "pool_max_conns=4")
+	p := faultPool(t, 4)
 	ctx := context.Background()
 	holder, err := p.Begin(ctx)
 	if err != nil {
@@ -131,7 +126,7 @@ func TestCancelWhileBlockedOnALock(t *testing.T) {
 // A backend killed in the middle of work: the caller sees an error, the pool
 // discards the dead connection, and the next statements succeed.
 func TestBackendTerminatedUnderneath(t *testing.T) {
-	p := faultPool(t, "pool_max_conns=2")
+	p := faultPool(t, 2)
 	ctx := context.Background()
 	admin := pool(t)
 
@@ -208,7 +203,7 @@ func TestBackendTerminatedUnderneath(t *testing.T) {
 // Two transactions that really conflict at SERIALIZABLE: every increment must
 // be applied exactly once, and at least one retry must have happened.
 func TestSerializableConflictsAreRetriedToCompletion(t *testing.T) {
-	p := faultPool(t, "pool_max_conns=16")
+	p := faultPool(t, 16)
 	ctx := context.Background()
 	if _, err := p.Exec(ctx, "DROP TABLE IF EXISTS qlx_fault_ctr; CREATE TABLE qlx_fault_ctr (id int PRIMARY KEY, n int NOT NULL); INSERT INTO qlx_fault_ctr VALUES (1, 0), (2, 0)"); err != nil {
 		t.Fatal(err)
@@ -287,7 +282,7 @@ func TestSerializableConflictsAreRetriedToCompletion(t *testing.T) {
 }
 
 func TestRetryPolicy(t *testing.T) {
-	p := faultPool(t, "")
+	p := faultPool(t, 0)
 	ctx := context.Background()
 	fail := func(code string) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error {
@@ -367,7 +362,7 @@ func TestRetryPolicy(t *testing.T) {
 // The listener's connection is killed: it must subscribe again and keep
 // delivering, and tell the application through OnReconnect so it can resync.
 func TestListenResubscribesAfterTheBackendDies(t *testing.T) {
-	p := faultPool(t, "pool_max_conns=4")
+	p := faultPool(t, 4)
 	admin := pool(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -439,7 +434,7 @@ func TestListenResubscribesAfterTheBackendDies(t *testing.T) {
 // No connection left: callers wait for the pool, give up with their own
 // context error, and everything works again once a connection is returned.
 func TestPoolExhaustion(t *testing.T) {
-	p := faultPool(t, "pool_max_conns=2")
+	p := faultPool(t, 2)
 	ctx := context.Background()
 	a, err := p.Acquire(ctx)
 	if err != nil {

@@ -3,6 +3,7 @@ package pgxexec_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,5 +138,144 @@ func TestInTxKeepsServerErrorWhenContextEnds(t *testing.T) {
 		func(context.Context, pgx.Tx) error { return nil })
 	if !errors.Is(err, context.DeadlineExceeded) || !pgxexec.IsSerialization(err) {
 		t.Fatalf("err = %v: want both the deadline and the serialization failure", err)
+	}
+}
+
+type fakePreparerDB struct {
+	names []string
+}
+
+func (f *fakePreparerDB) Prepare(_ context.Context, name, _ string) (*pgconn.StatementDescription, error) {
+	for _, prev := range f.names {
+		if prev == name && name != "" {
+			return nil, &pgconn.PgError{Code: "42P05", Message: "prepared statement already exists"}
+		}
+	}
+	f.names = append(f.names, name)
+	return &pgconn.StatementDescription{}, nil
+}
+
+func TestPreparerUsesUnnamedStatement(t *testing.T) {
+	db := &fakePreparerDB{}
+	prep := pgxexec.Preparer(db)
+	ctx := context.Background()
+	if err := prep(ctx, "q1", "SELECT 1"); err != nil {
+		t.Fatalf("first prepare: %v", err)
+	}
+	if err := prep(ctx, "q2", "SELECT 2"); err != nil {
+		t.Fatalf("second prepare: %v", err)
+	}
+}
+
+type exhaustRows struct {
+	pgx.Rows
+	fds       []pgconn.FieldDescription
+	left      int
+	closed    bool
+	serverErr error
+}
+
+func (r *exhaustRows) FieldDescriptions() []pgconn.FieldDescription { return r.fds }
+func (r *exhaustRows) Close()                                       { r.closed = true }
+func (r *exhaustRows) Err() error {
+	if !r.closed {
+		return nil
+	}
+	return r.serverErr
+}
+func (r *exhaustRows) Next() bool {
+	if r.left > 0 {
+		r.left--
+		return true
+	}
+	r.Close()
+	return false
+}
+
+type exhaustDB struct{ rows pgx.Rows }
+
+func (d exhaustDB) Query(context.Context, string, ...any) (pgx.Rows, error) { return d.rows, nil }
+func (d exhaustDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func TestTracedRowsCompletesOnExhaustion(t *testing.T) {
+	var doneCalls int
+	var got pgxexec.QueryResult
+	tr := tracerFunc(func(ctx context.Context, _ pgxexec.QueryInfo) (context.Context, func(pgxexec.QueryResult)) {
+		return ctx, func(res pgxexec.QueryResult) {
+			doneCalls++
+			got = res
+		}
+	})
+	raw := &exhaustRows{left: 2}
+	db := pgxexec.Traced(exhaustDB{raw}, tr)
+	rows, err := db.Query(context.Background(), "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if doneCalls != 1 || got.Rows != 2 {
+		t.Fatalf("after exhaustion without Close: doneCalls=%d rows=%d", doneCalls, got.Rows)
+	}
+	rows.Close()
+	if doneCalls != 1 {
+		t.Fatalf("Close after exhaustion fired done %d times, want 1", doneCalls)
+	}
+}
+
+func TestDuplicateFieldErrorThroughAllOnSingleColumn(t *testing.T) {
+	type innerA struct{ ID int64 }
+	type innerB struct{ ID int64 }
+	type dupStruct struct {
+		innerA
+		innerB
+	}
+	raw := &exhaustRows{fds: []pgconn.FieldDescription{{Name: "id"}}}
+	_, err := pgxexec.All[dupStruct](context.Background(), exhaustDB{raw}, q.Stmt{SQL: "SELECT 1 AS id"})
+	if err == nil || !strings.Contains(err.Error(), "two struct fields") {
+		t.Fatalf("want duplicate field error, got %v", err)
+	}
+}
+
+func TestIsUniqueWildcard(t *testing.T) {
+	err := &pgconn.PgError{Code: "23505", ConstraintName: "users_email_key"}
+	if !pgxexec.IsUnique(err, "") {
+		t.Error("IsUnique(err, \"\") must match any unique constraint")
+	}
+	if !pgxexec.IsUnique(err, "users_email_key") {
+		t.Error("IsUnique(err, constraint) must match the named constraint")
+	}
+	if pgxexec.IsUnique(err, "other_key") {
+		t.Error("IsUnique(err, other) must not match")
+	}
+}
+
+type noopBatchSender struct{}
+
+func (noopBatchSender) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	panic("SendBatch must not be called when binding fails")
+}
+
+func TestPipelineBindingErrorFailsFutures(t *testing.T) {
+	id := q.NewParam[int64]()
+	st, err := q.Render(q.Dialect{Version: q.PG18}, q.Select(fx.Users.ID).From(fx.Users).Where(fx.Users.ID.EqX(id)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pl pgxexec.Pipeline
+	f1 := pgxexec.PipeOne[q.Tuple1[int64]](&pl, st) // missing bind for id
+	f2 := pgxexec.PipeExec(&pl, q.Stmt{SQL: "SELECT 1"})
+
+	runErr := pl.Run(context.Background(), noopBatchSender{})
+	if runErr == nil {
+		t.Fatal("expected binding error from Run")
+	}
+	if _, err := f1.Get(); err == nil || errors.Is(err, pgxexec.ErrNotRun) {
+		t.Errorf("f1.Get() = %v, want binding error (not ErrNotRun)", err)
+	}
+	if _, err := f2.Get(); err == nil || errors.Is(err, pgxexec.ErrNotRun) {
+		t.Errorf("f2.Get() = %v, want binding error (not ErrNotRun)", err)
 	}
 }

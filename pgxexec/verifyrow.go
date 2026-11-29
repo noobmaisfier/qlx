@@ -78,7 +78,7 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 		switch {
 		case perr == nil:
 			targets = plan.targets(unsafe.Pointer(&dst), make([]any, n))
-		case n == 1:
+		case n == 1 && !errors.Is(perr, errAmbiguousField):
 			targets = []any{&dst} // a struct that is one value, like time.Time
 		default:
 			return perr
@@ -125,8 +125,10 @@ func acceptsNull(target any) bool {
 	if t.Implements(scannerType) {
 		return true
 	}
-	// qt.Range keeps NULL in a field, and the codec sets it (RangeSetNull)
-	if _, ok := target.(qt.RangeWriter); ok {
+	switch target.(type) {
+	// qt.Range, pgtype.Array, pgtype.Range and pgtype.Multirange hold NULL in
+	// a field and the codecs write it through their setter/scanner interfaces.
+	case qt.RangeWriter, pgtype.ArraySetter, pgtype.RangeScanner, pgtype.MultirangeSetter:
 		return true
 	}
 	switch t.Elem().Kind() {

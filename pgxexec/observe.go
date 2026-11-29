@@ -118,6 +118,8 @@ func (r *tracedRows) Next() bool {
 	ok := r.Rows.Next()
 	if ok {
 		r.n++
+	} else {
+		r.Close()
 	}
 	return ok
 }

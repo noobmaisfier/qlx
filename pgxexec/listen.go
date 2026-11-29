@@ -2,7 +2,6 @@ package pgxexec
 
 import (
 	"context"
-	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,6 +53,9 @@ func ListenChan(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, chan
 	if opt.BackoffMax <= 0 {
 		opt.BackoffMax = 30 * time.Second
 	}
+	if opt.BackoffMax < opt.BackoffBase {
+		opt.BackoffMax = opt.BackoffBase
+	}
 	out := make(chan Notification, opt.Buffer)
 	go func() {
 		defer close(out)
@@ -66,7 +68,7 @@ func ListenChan(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, chan
 			if opt.OnError != nil && err != nil {
 				opt.OnError(err)
 			}
-			sleep := wait + time.Duration(rand.Int64N(int64(wait)/2+1))
+			sleep := jitteredWait(wait, opt.BackoffMax)
 			select {
 			case <-ctx.Done():
 				return

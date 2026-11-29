@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	q "github.com/noobmaisfier/qlx"
@@ -466,6 +467,41 @@ func TestVerifyRow(t *testing.T) {
 	bad("scalar width", pgxexec.VerifyRow[int64](ctx, c, two), "exactly one column")
 	bad("missing field", pgxexec.VerifyRow[verifyByName](ctx, c, nick), "no field for column")
 	ok("view into plain types", pgxexec.VerifyRow[string](ctx, c, q.Stmt{SQL: "SELECT tier::text FROM member_tiers"}))
+}
+
+func TestPreparerAgainstServer(t *testing.T) {
+	p := pool(t)
+	ctx := context.Background()
+	conn, err := p.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+
+	prep := pgxexec.Preparer(conn.Conn())
+	if err := prep(ctx, "a", "SELECT 1"); err != nil {
+		t.Fatalf("first prepare: %v", err)
+	}
+	if err := prep(ctx, "b", "SELECT 2"); err != nil {
+		t.Fatalf("second prepare: %v", err)
+	}
+}
+
+func TestVerifyRowPGTypeNullability(t *testing.T) {
+	p := pool(t)
+	inRollbackTx(t, p, func(ctx context.Context, tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, "CREATE TEMP TABLE verify_null_pgtype (a int4[], r int4range, iv interval)"); err != nil {
+			t.Fatal(err)
+		}
+		type row struct {
+			A  pgtype.Array[int32] `db:"a"`
+			R  pgtype.Range[int32] `db:"r"`
+			IV pgtype.Interval     `db:"iv"`
+		}
+		if err := pgxexec.VerifyRow[row](ctx, tx, q.Stmt{SQL: "SELECT a, r, iv FROM verify_null_pgtype"}); err != nil {
+			t.Fatalf("pgtype nullable containers rejected: %v", err)
+		}
+	})
 }
 
 // The fingerprint must not depend on the search_path of the connection that

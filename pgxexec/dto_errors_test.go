@@ -28,7 +28,7 @@ func toAPIError(err error) apiError {
 		return apiError{}
 	case errors.Is(err, qt.ErrBadID), errors.Is(err, pgx.ErrNoRows):
 		return apiError{http.StatusNotFound, "not_found", ""}
-	case isConstraint(err, "23505"): // IsUnique wants a constraint name; a catch-all checks the code
+	case pgxexec.IsUnique(err, ""):
 		return apiError{http.StatusConflict, "conflict", ""}
 	case pgxexec.IsForeignKey(err, ""):
 		return apiError{http.StatusUnprocessableEntity, "invalid_reference", ""}
@@ -36,11 +36,6 @@ func toAPIError(err error) apiError {
 		return apiError{http.StatusUnprocessableEntity, "invalid_value", ""}
 	}
 	return apiError{http.StatusInternalServerError, "internal", ""}
-}
-
-func isConstraint(err error, code string) bool {
-	var pg *pgconn.PgError
-	return errors.As(err, &pg) && pg.Code == code
 }
 
 func TestDTOErrorMapping(t *testing.T) {

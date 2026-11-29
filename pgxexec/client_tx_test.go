@@ -91,7 +91,7 @@ func TestClientTxSavepointKeepsTheTransactionUsable(t *testing.T) {
 			_, err := tx.InsertMany(ctx, q.InsertInto(fx.Users), dup, pgxexec.BulkOptions{})
 			return err
 		})
-		if !pgxexec.IsUnique(bad, "") && bad == nil {
+		if !pgxexec.IsUnique(bad, "") {
 			t.Errorf("the duplicate inside the savepoint must fail: %v", bad)
 		}
 		// the transaction is still alive and holds the first row
