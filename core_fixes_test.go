@@ -326,3 +326,66 @@ func TestCoreFixesAcceptOnPostgres(t *testing.T) {
 		}
 	}
 }
+
+func TestCmdsCopyAndCommandFixes(t *testing.T) {
+	d18 := q.Dialect{Version: q.PG18}
+	d19 := q.Dialect{Version: q.PG19}
+
+	badShape := []struct {
+		name string
+		d    q.Dialect
+		stmt q.Statement
+	}{
+		{"zero CopyOut", d18, q.CopyOut{}},
+		{"CopyQueryOut(nil)", d18, q.CopyQueryOut(nil)},
+		{"CopyIn(nil)", d18, q.CopyIn(nil)},
+		{"zero CopyFromStdin", d18, q.CopyFromStdin{}},
+		{"CopyTableOut(nil)", d18, q.CopyTableOut(nil)},
+		{"CopyIn nil col", d18, q.CopyIn(Users, nil)},
+		{"CopyTableOut nil col", d18, q.CopyTableOut(Users, nil)},
+		{"zero CopyOption", d18, q.CopyIn(Users).With(q.CopyOption{})},
+		{"WithForceQuote nil table", d18, q.CopyTableOut(Users).With(q.WithForceQuote(nil, Users.ID))},
+		{"WithForceQuote 0 cols", d18, q.CopyTableOut(Users).With(q.WithForceQuote(Users))},
+		{"WithForceNotNull 0 cols", d18, q.CopyIn(Users).With(q.WithForceNotNull(Users))},
+		{"WithForceNull 0 cols", d18, q.CopyIn(Users).With(q.WithForceNull(Users))},
+		{"WithRejectLimit 0", d18, q.CopyIn(Users).With(q.WithOnError(q.OnErrorIgnore), q.WithRejectLimit(0))},
+		{"WithRejectLimit -1", d18, q.CopyIn(Users).With(q.WithOnError(q.OnErrorIgnore), q.WithRejectLimit(-1))},
+		{"WithRejectLimit without ON_ERROR ignore", d18, q.CopyIn(Users).With(q.WithRejectLimit(5))},
+		{"Target(nil)", d18, q.Vacuum(nil, q.Target(nil))},
+		{"VacParallel(-1)", d18, q.Vacuum([]q.MaintOption{q.VacParallel(-1)}, q.Target(Users))},
+		{"zero MaintOption", d18, q.Vacuum([]q.MaintOption{{}}, q.Target(Users))},
+		{"Truncate(nil)", d18, q.Truncate(nil)},
+		{"LockTable(nil)", d18, q.LockTable(q.LockShare, false, nil)},
+		{"Grant OnTables(nil)", d18, q.Grant(q.PrivSelect).OnTables(nil).To(q.PublicRole)},
+		{"Grant.From", d18, q.Grant(q.PrivSelect).OnTables(Users).From(q.PublicRole)},
+		{"Revoke.To", d18, q.Revoke(q.PrivSelect).OnTables(Users).To(q.PublicRole)},
+		{"WaitForLSN negative timeout", d19, q.WaitForLSN("0/1", -5, false)},
+	}
+	for _, tc := range badShape {
+		if _, err := q.Render(tc.d, tc.stmt); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", tc.name, err)
+		}
+	}
+
+	if _, _, _, err := q.CopyIn(nil).Target(); !errors.Is(err, q.ErrShape) {
+		t.Errorf("CopyIn(nil).Target(): want ErrShape, got %v", err)
+	}
+	if _, _, _, err := q.CopyIn(Users, nil).Target(); !errors.Is(err, q.ErrShape) {
+		t.Errorf("CopyIn(Users, nil).Target(): want ErrShape, got %v", err)
+	}
+
+	good := []struct {
+		name string
+		d    q.Dialect
+		stmt q.Statement
+	}{
+		{"WithRejectLimit + OnErrorIgnore", d18, q.CopyIn(Users).With(q.WithOnError(q.OnErrorIgnore), q.WithRejectLimit(5))},
+		{"VacParallel(0)", d18, q.Vacuum([]q.MaintOption{q.VacParallel(0)}, q.Target(Users))},
+		{"WaitForLSN(0)", d19, q.WaitForLSN("0/1", 0, false)},
+	}
+	for _, tc := range good {
+		if _, err := q.Render(tc.d, tc.stmt); err != nil {
+			t.Errorf("%s: unexpected render error %v", tc.name, err)
+		}
+	}
+}

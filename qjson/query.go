@@ -232,16 +232,39 @@ func queryPlanOf(t reflect.Type) (*queryPlan, error) {
 	return pe.plan, pe.err
 }
 
+func embeddedTagMode(f reflect.StructField) (ignored, named bool) {
+	for _, tag := range [...]string{"query", "form", "json"} {
+		v, ok := f.Tag.Lookup(tag)
+		if !ok || v == "" {
+			continue
+		}
+		if v == "-" {
+			return true, false
+		}
+		name, _, _ := strings.Cut(v, ",")
+		if name != "" {
+			return false, true
+		}
+	}
+	return false, false
+}
+
 func (p *queryPlan) collect(t reflect.Type, prefix []int) error {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		idx := append(append([]int(nil), prefix...), i)
 		if f.Anonymous && f.Type.Kind() == reflect.Struct &&
-			!reflect.PointerTo(f.Type).Implements(textType) && f.Tag == "" {
-			if err := p.collect(f.Type, idx); err != nil {
-				return err
+			!reflect.PointerTo(f.Type).Implements(textType) {
+			ignored, named := embeddedTagMode(f)
+			if ignored {
+				continue
 			}
-			continue
+			if !named {
+				if err := p.collect(f.Type, idx); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		name, ok := queryName(f)
 		if !ok {

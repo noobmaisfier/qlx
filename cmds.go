@@ -39,6 +39,10 @@ func (b *builder) identList(names []string) {
 func colNamesOf(t TableRef, cols []ColumnRef, b *builder) []string {
 	out := make([]string, len(cols))
 	for i, c := range cols {
+		if c == nil {
+			b.fail(fmt.Errorf("%w: nil column reference", ErrShape))
+			return nil
+		}
 		r := c.columnRef()
 		if !sameTable(r.t, t) {
 			b.fail(fmt.Errorf("%w: column %s.%s is not a column of %s", ErrScope, r.t.key(), r.name, t.key()))

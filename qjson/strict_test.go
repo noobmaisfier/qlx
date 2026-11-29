@@ -206,3 +206,24 @@ func TestStrictRangeBounds(t *testing.T) {
 		t.Fatalf("valid range/multirange refused: %v", err)
 	}
 }
+
+func TestStrictEmbeddedShadowing(t *testing.T) {
+	type inner struct {
+		Value string `json:"shared"`
+	}
+	type nested struct {
+		Known int `json:"known"`
+	}
+	type outer struct {
+		inner
+		Shared qt.Opt[nested] `json:"shared"`
+	}
+	_, err := qjson.Decode[outer](strings.NewReader(`{"shared":{"typo":1}}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "shared.typo" {
+		t.Fatalf("want unknown_field at shared.typo, got %v", err)
+	}
+	if _, err := qjson.Decode[outer](strings.NewReader(`{"shared":{"known":1}}`)); err != nil {
+		t.Fatalf("valid shadowed outer field refused: %v", err)
+	}
+}

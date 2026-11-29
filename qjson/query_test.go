@@ -237,3 +237,26 @@ func TestDecodeQueryConcurrentPlanCache(t *testing.T) {
 		<-done
 	}
 }
+
+func TestDecodeQueryEmbeddedWithNonNamingTag(t *testing.T) {
+	type page struct {
+		Limit int `query:"limit"`
+	}
+	type ignored struct {
+		Secret string `query:"secret"`
+	}
+	type req struct {
+		page    `validate:"required" json:",omitempty"`
+		ignored `query:"-"`
+	}
+	var got req
+	if err := qjson.DecodeQueryInto(&got, url.Values{"limit": {"25"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Limit != 25 {
+		t.Errorf("Limit = %d, want 25", got.Limit)
+	}
+	if err := qjson.DecodeQueryInto(&got, url.Values{"secret": {"x"}}); asErr(t, err).Code != qjson.CodeUnknownParam {
+		t.Errorf("ignored embedded field accepted: %v", err)
+	}
+}

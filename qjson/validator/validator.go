@@ -309,7 +309,7 @@ func wrapperTypes(t reflect.Type) []reflect.Type {
 			}
 			for i := 0; i < t.NumField(); i++ {
 				f := t.Field(i)
-				if f.IsExported() {
+				if f.IsExported() || f.Anonymous {
 					walk(f.Type)
 				}
 			}
@@ -362,6 +362,9 @@ func provided(fl validator.FieldLevel) bool {
 	// The engine calls this rule on the unwrapped value, so look the original
 	// struct field back up to read Set.
 	if f, ok := structField(fl); ok && f.CanInterface() {
+		if !hasValue(f) {
+			return false
+		}
 		if s, ok := f.Interface().(interface{ IsSet() bool }); ok {
 			return s.IsSet()
 		}

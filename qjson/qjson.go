@@ -130,10 +130,11 @@ func Validate(v any) error {
 // in its json tag, or the Go name when the tag has no name. It returns "" for
 // a field tagged json:"-", which is not part of the contract.
 func JSONName(f reflect.StructField) string {
-	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-	if name == "-" {
+	tag := f.Tag.Get("json")
+	if tag == "-" {
 		return ""
 	}
+	name, _, _ := strings.Cut(tag, ",")
 	if name == "" {
 		return f.Name
 	}

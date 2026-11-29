@@ -446,3 +446,34 @@ func TestNonzeroOnNullChecksTheValue(t *testing.T) {
 		t.Fatalf("a non-zero value must pass: %v", err)
 	}
 }
+
+func TestValidateUnexportedEmbeddedOpt(t *testing.T) {
+	type embeddedPatch struct {
+		Email qt.Opt[string] `json:"email" validate:"omitempty,email"`
+	}
+	type body struct {
+		embeddedPatch
+	}
+	v := qvalidator.New()
+	if err := v.Validate(body{}); err != nil {
+		t.Fatalf("unset Opt in unexported embedded struct must pass: %v", err)
+	}
+	var fields qjson.Errors
+	if err := v.Validate(body{embeddedPatch{Email: qt.Of("not-an-email")}}); !errors.As(err, &fields) || len(fields) != 1 || fields[0].Field != "email" {
+		t.Fatalf("invalid email in unexported embedded Opt: got %v", err)
+	}
+}
+
+func TestProvidedOnNilOptPointer(t *testing.T) {
+	type body struct {
+		Email *qt.Opt[string] `json:"email" validate:"provided"`
+	}
+	v := qvalidator.New()
+	var fields qjson.Errors
+	if err := v.Validate(body{}); !errors.As(err, &fields) || len(fields) != 1 || fields[0].Field != "email" || fields[0].Code != qvalidator.TagProvided {
+		t.Fatalf("nil *Opt must fail provided cleanly, got %v", err)
+	}
+	if err := v.Validate(body{Email: &qt.Opt[string]{V: "a@b.c", Set: true}}); err != nil {
+		t.Fatalf("set *Opt must pass: %v", err)
+	}
+}

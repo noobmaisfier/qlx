@@ -256,3 +256,23 @@ func TestErrorJSONMarshal(t *testing.T) {
 		t.Errorf("got %s, want %s", string(fb), fwant)
 	}
 }
+
+func TestJSONNameDashComma(t *testing.T) {
+	type s struct {
+		Skip int `json:"-"`
+		Dash int `json:"-,"`
+	}
+	rt := reflect.TypeFor[s]()
+	if got := qjson.JSONName(rt.Field(0)); got != "" {
+		t.Errorf(`json:"-" JSONName = %q, want ""`, got)
+	}
+	if got := qjson.ValidatorName(rt.Field(0)); got != "Skip" {
+		t.Errorf(`json:"-" ValidatorName = %q, want "Skip"`, got)
+	}
+	if got := qjson.JSONName(rt.Field(1)); got != "-" {
+		t.Errorf(`json:"-," JSONName = %q, want "-"`, got)
+	}
+	if got := qjson.ValidatorName(rt.Field(1)); got != "-" {
+		t.Errorf(`json:"-," ValidatorName = %q, want "-"`, got)
+	}
+}

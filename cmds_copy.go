@@ -132,6 +132,11 @@ func WithOnError(m OnErrorMode) CopyOption {
 //
 // Requires PostgreSQL 18.
 func WithRejectLimit(n int64) CopyOption {
+	if n <= 0 {
+		return CopyOption{dir: dirFromOnly, min: PG18, what: "REJECT_LIMIT", f: func(b *builder) {
+			b.fail(fmt.Errorf("%w: REJECT_LIMIT must be positive, got %d", ErrShape, n))
+		}}
+	}
 	return CopyOption{dir: dirFromOnly, min: PG18, what: "REJECT_LIMIT", f: func(b *builder) { b.write("REJECT_LIMIT "); b.int(n) }}
 }
 
@@ -173,6 +178,14 @@ func WithForceNull(t Table, cols ...ColumnRef) CopyOption {
 func colListOption(dir copyDir, name string, t Table, cols []ColumnRef) CopyOption {
 	cols = slices.Clone(cols)
 	return CopyOption{dir: dir, what: name, f: func(b *builder) {
+		if t == nil {
+			b.fail(fmt.Errorf("%w: %s needs a table", ErrShape, name))
+			return
+		}
+		if len(cols) == 0 {
+			b.fail(fmt.Errorf("%w: %s needs at least one column", ErrShape, name))
+			return
+		}
 		b.write(name + " (")
 		b.identList(colNamesOf(t.tableRef(), cols, b))
 		b.write(")")
@@ -184,7 +197,13 @@ func renderCopyOptions(b *builder, opts []CopyOption, from bool) {
 		return
 	}
 	b.write(" (")
+	hasRejectLimit := false
+	hasOnErrorIgnore := false
 	for i, o := range opts {
+		if o.f == nil {
+			b.fail(fmt.Errorf("%w: empty COPY option", ErrShape))
+			return
+		}
 		if (o.dir == dirFromOnly && !from) || (o.dir == dirToOnly && from) {
 			dir := "COPY ... TO"
 			if from {
@@ -196,10 +215,19 @@ func renderCopyOptions(b *builder, opts []CopyOption, from bool) {
 		if o.min > 0 {
 			b.need(o.min, "COPY option "+o.what)
 		}
+		if o.what == "REJECT_LIMIT" {
+			hasRejectLimit = true
+		} else if o.what == "ON_ERROR ignore" {
+			hasOnErrorIgnore = true
+		}
 		if i > 0 {
 			b.write(", ")
 		}
 		o.f(b)
+	}
+	if hasRejectLimit && !hasOnErrorIgnore {
+		b.fail(fmt.Errorf("%w: REJECT_LIMIT requires WithOnError(OnErrorIgnore)", ErrShape))
+		return
 	}
 	b.write(")")
 }
@@ -216,6 +244,9 @@ type CopyFromStdin struct {
 }
 
 func CopyIn(t Table, cols ...ColumnRef) CopyFromStdin {
+	if t == nil {
+		return CopyFromStdin{cols: slices.Clone(cols)}
+	}
 	return CopyFromStdin{t: t.tableRef(), cols: slices.Clone(cols)}
 }
 func (c CopyFromStdin) With(opts ...CopyOption) CopyFromStdin {
@@ -233,6 +264,10 @@ func (c CopyFromStdin) Where(p Pred) CopyFromStdin { c.where = p; return c }
 func (c CopyFromStdin) InlineArgs() CopyFromStdin { c.inline = true; return c }
 
 func (c CopyFromStdin) render(b *builder) {
+	if c.t.Name == "" {
+		b.fail(fmt.Errorf("%w: COPY needs a table", ErrShape))
+		return
+	}
 	b.pushScope(c.t.key())
 	defer b.popScope()
 	b.write("COPY ")
@@ -268,6 +303,9 @@ func CopyQueryOut(q Query) CopyOut { return CopyOut{q: q} }
 // CopyTableOut copies a table (or some of its columns) out. Tables can be
 // partitioned (PostgreSQL 19) or materialized views (PostgreSQL 18).
 func CopyTableOut(t Table, cols ...ColumnRef) CopyOut {
+	if t == nil {
+		return CopyOut{cols: slices.Clone(cols)}
+	}
 	tr := t.tableRef()
 	return CopyOut{t: &tr, cols: slices.Clone(cols)}
 }
@@ -282,17 +320,21 @@ func (c CopyOut) InlineArgs() CopyOut { c.inline = true; return c }
 
 func (c CopyOut) render(b *builder) {
 	b.write("COPY ")
-	if c.q != nil {
+	switch {
+	case c.q != nil:
 		b.write("(")
 		b.noParams(c.inline, "COPY (query)", func() { c.q.render(b) })
 		b.write(")")
-	} else {
+	case c.t != nil && c.t.Name != "":
 		c.t.renderNoAlias(b, "COPY")
 		if len(c.cols) > 0 {
 			b.write(" (")
 			b.identList(colNamesOf(*c.t, c.cols, b))
 			b.write(")")
 		}
+	default:
+		b.fail(fmt.Errorf("%w: COPY needs a query or table", ErrShape))
+		return
 	}
 	b.write(" TO STDOUT")
 	renderCopyOptions(b, c.opts, false)
@@ -311,6 +353,9 @@ type MaintTarget struct {
 
 // Target names a table for VACUUM or ANALYZE.
 func Target(t Table, cols ...ColumnRef) MaintTarget {
+	if t == nil {
+		return MaintTarget{cols: slices.Clone(cols)}
+	}
 	return MaintTarget{t: t.tableRef(), cols: slices.Clone(cols)}
 }
 
@@ -320,6 +365,10 @@ func Target(t Table, cols ...ColumnRef) MaintTarget {
 func (m MaintTarget) Only() MaintTarget { m.only = true; return m }
 
 func (m MaintTarget) render(b *builder) {
+	if m.t.Name == "" {
+		b.fail(fmt.Errorf("%w: VACUUM/ANALYZE target needs a table", ErrShape))
+		return
+	}
 	if m.only {
 		b.need(PG18, "ONLY with VACUUM/ANALYZE")
 		b.write("ONLY ")
@@ -336,6 +385,7 @@ func (m MaintTarget) render(b *builder) {
 type MaintOption struct {
 	kw  string
 	min int
+	err error
 }
 
 var (
@@ -350,13 +400,26 @@ var (
 )
 
 // VacParallel sets PARALLEL n.
-func VacParallel(n int64) MaintOption { return MaintOption{kw: "PARALLEL " + fmt.Sprint(n)} }
+func VacParallel(n int64) MaintOption {
+	if n < 0 {
+		return MaintOption{err: fmt.Errorf("%w: PARALLEL workers must be non-negative, got %d", ErrShape, n)}
+	}
+	return MaintOption{kw: "PARALLEL " + fmt.Sprint(n)}
+}
 
 func renderMaint(b *builder, verb string, opts []MaintOption, targets []MaintTarget) {
 	b.write(verb)
 	if len(opts) > 0 {
 		b.write(" (")
 		for i, o := range opts {
+			if o.err != nil {
+				b.fail(o.err)
+				return
+			}
+			if o.kw == "" {
+				b.fail(fmt.Errorf("%w: empty %s option", ErrShape, verb))
+				return
+			}
 			if i > 0 {
 				b.write(", ")
 			}
@@ -464,6 +527,7 @@ func Checkpoint(opts ...CheckpointOption) Command {
 // TruncateStmt is TRUNCATE.
 type TruncateStmt struct {
 	ts      []TableRef
+	hasNil  bool
 	only    bool
 	restart bool
 	cascade bool
@@ -473,6 +537,10 @@ type TruncateStmt struct {
 func Truncate(ts ...Table) TruncateStmt {
 	s := TruncateStmt{}
 	for _, t := range ts {
+		if t == nil {
+			s.hasNil = true
+			continue
+		}
 		s.ts = append(s.ts, t.tableRef())
 	}
 	return s
@@ -483,7 +551,7 @@ func (s TruncateStmt) RestartIdentity() TruncateStmt { s.restart = true; return 
 func (s TruncateStmt) Cascade() TruncateStmt         { s.cascade = true; return s }
 
 func (s TruncateStmt) render(b *builder) {
-	if len(s.ts) == 0 {
+	if s.hasNil || len(s.ts) == 0 {
 		b.fail(fmt.Errorf("%w: TRUNCATE needs a table", ErrShape))
 		return
 	}
@@ -526,6 +594,12 @@ func LockTable(mode LockMode, noWait bool, ts ...Table) Command {
 		if len(ts) == 0 {
 			b.fail(fmt.Errorf("%w: LOCK TABLE needs a table", ErrShape))
 			return
+		}
+		for _, t := range ts {
+			if t == nil {
+				b.fail(fmt.Errorf("%w: LOCK TABLE received a nil table", ErrShape))
+				return
+			}
 		}
 		if !mode.valid() {
 			badEnum(b, "lock mode", string(mode))
@@ -578,13 +652,15 @@ func (r Role) render(b *builder) {
 
 // GrantStmt is GRANT or REVOKE on tables.
 type GrantStmt struct {
-	revoke    bool
-	privs     []Privilege
-	tables    []TableRef
-	roles     []Role
-	grantOpt  bool
-	grantedBy *Role
-	cascade   bool
+	revoke      bool
+	privs       []Privilege
+	tables      []TableRef
+	hasNilTable bool
+	roles       []Role
+	wrongDir    bool
+	grantOpt    bool
+	grantedBy   *Role
+	cascade     bool
 }
 
 // Grant starts GRANT privileges.
@@ -595,12 +671,28 @@ func Revoke(privs ...Privilege) GrantStmt { return GrantStmt{revoke: true, privs
 
 func (g GrantStmt) OnTables(ts ...Table) GrantStmt {
 	for _, t := range ts {
+		if t == nil {
+			g.hasNilTable = true
+			continue
+		}
 		g.tables = append(g.tables[:len(g.tables):len(g.tables)], t.tableRef())
 	}
 	return g
 }
-func (g GrantStmt) To(rs ...Role) GrantStmt   { g.roles = app(g.roles, rs...); return g }
-func (g GrantStmt) From(rs ...Role) GrantStmt { g.roles = app(g.roles, rs...); return g }
+func (g GrantStmt) To(rs ...Role) GrantStmt {
+	if g.revoke {
+		g.wrongDir = true
+	}
+	g.roles = app(g.roles, rs...)
+	return g
+}
+func (g GrantStmt) From(rs ...Role) GrantStmt {
+	if !g.revoke {
+		g.wrongDir = true
+	}
+	g.roles = app(g.roles, rs...)
+	return g
+}
 
 // WithGrantOption adds WITH GRANT OPTION (GRANT only).
 func (g GrantStmt) WithGrantOption() GrantStmt { g.grantOpt = true; return g }
@@ -614,6 +706,18 @@ func (g GrantStmt) GrantedBy(r Role) GrantStmt { g.grantedBy = &r; return g }
 func (g GrantStmt) Cascade() GrantStmt { g.cascade = true; return g }
 
 func (g GrantStmt) render(b *builder) {
+	if g.hasNilTable {
+		b.fail(fmt.Errorf("%w: GRANT/REVOKE received a nil table", ErrShape))
+		return
+	}
+	if g.wrongDir {
+		if g.revoke {
+			b.fail(fmt.Errorf("%w: REVOKE names its roles with From, not To", ErrShape))
+		} else {
+			b.fail(fmt.Errorf("%w: GRANT names its roles with To, not From", ErrShape))
+		}
+		return
+	}
 	if len(g.privs) == 0 || len(g.tables) == 0 || len(g.roles) == 0 {
 		b.fail(fmt.Errorf("%w: GRANT/REVOKE needs privileges, tables and roles", ErrShape))
 		return
@@ -676,6 +780,10 @@ func (g GrantStmt) render(b *builder) {
 func WaitForLSN(lsn string, timeoutMillis int64, noThrow bool) Command {
 	return cmd(func(b *builder) {
 		b.need(PG19, "WAIT FOR LSN")
+		if timeoutMillis < 0 {
+			b.fail(fmt.Errorf("%w: WAIT FOR LSN timeout must be non-negative, got %d", ErrShape, timeoutMillis))
+			return
+		}
 		if !lsnRe.MatchString(lsn) {
 			b.fail(fmt.Errorf("%w: %q is not an LSN such as 0/306EE20", ErrInvalidIdent, lsn))
 			return
@@ -723,7 +831,13 @@ func (b *builder) noParams(inline bool, what string, f func()) {
 // and the target columns, checked to belong to the table. Drivers that copy
 // through their own protocol call (pgx.CopyFrom) use it instead of the SQL.
 func (c CopyFromStdin) Target() (schema, table string, cols []string, err error) {
+	if c.t.Name == "" {
+		return "", "", nil, fmt.Errorf("%w: COPY needs a table", ErrShape)
+	}
 	for _, col := range c.cols {
+		if col == nil {
+			return "", "", nil, fmt.Errorf("%w: COPY has a nil column reference", ErrShape)
+		}
 		r := col.columnRef()
 		if !sameTable(r.t, c.t) {
 			return "", "", nil, fmt.Errorf("%w: column %s.%s is not a column of %s", ErrScope, r.t.key(), r.name, c.t.key())

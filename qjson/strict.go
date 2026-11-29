@@ -115,7 +115,8 @@ func checkNested(data []byte, dst any) error {
 
 // walk returns the path of the first unknown key under raw, if any.
 func walk(raw []byte, t reflect.Type, path string) (string, bool) {
-	if len(raw) == 0 || string(raw) == "null" {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return "", false
 	}
 	for t.Kind() == reflect.Pointer {
@@ -224,51 +225,96 @@ type fieldInfo struct {
 
 var fieldsCache sync.Map // reflect.Type -> []fieldInfo
 
+type structCand struct {
+	name   string
+	typ    reflect.Type
+	tagged bool
+}
+
 // structFields lists the JSON names a struct accepts, flattening embedded
-// structs that have no json name, as encoding/json does.
+// structs that have no json name using encoding/json's breadth-first
+// dominance rules (shallower fields shadow deeper ones).
 func structFields(t reflect.Type) []fieldInfo {
 	if v, ok := fieldsCache.Load(t); ok {
 		return v.([]fieldInfo)
 	}
-	var out []fieldInfo
-	var add func(t reflect.Type, seen map[reflect.Type]bool)
-	add = func(t reflect.Type, seen map[reflect.Type]bool) {
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			tag := f.Tag.Get("json")
-			if tag == "-" {
+	byName := map[string][]structCand{}
+	var order []string
+	seenType := map[reflect.Type]bool{}
+	current := []reflect.Type{t}
+	for len(current) > 0 {
+		var next []reflect.Type
+		level := map[string][]structCand{}
+		for _, st := range current {
+			if seenType[st] {
 				continue
 			}
-			name, _, _ := strings.Cut(tag, ",")
-			if f.Anonymous && name == "" {
-				ft := f.Type
-				if ft.Kind() == reflect.Pointer {
-					ft = ft.Elem()
-				}
-				if ft.Kind() == reflect.Struct && !opaque(ft) && !isWrapper(ft) {
-					if !seen[ft] {
-						next := make(map[reflect.Type]bool, len(seen)+1)
-						for k := range seen {
-							next[k] = true
-						}
-						next[ft] = true
-						add(ft, next)
-					}
+			seenType[st] = true
+			for i := 0; i < st.NumField(); i++ {
+				f := st.Field(i)
+				tag := f.Tag.Get("json")
+				if tag == "-" {
 					continue
 				}
+				name, _, _ := strings.Cut(tag, ",")
+				if f.Anonymous && name == "" {
+					ft := f.Type
+					isPtr := ft.Kind() == reflect.Pointer
+					if isPtr {
+						ft = ft.Elem()
+					}
+					if ft.Kind() == reflect.Struct && !opaque(ft) && !isWrapper(ft) {
+						if f.IsExported() || !isPtr {
+							next = append(next, ft)
+						}
+						continue
+					}
+				}
+				if !f.IsExported() {
+					continue
+				}
+				tagged := name != ""
+				if !tagged {
+					name = f.Name
+				}
+				if _, shadowed := byName[name]; shadowed {
+					continue
+				}
+				if _, seenAtLevel := level[name]; !seenAtLevel {
+					order = append(order, name)
+				}
+				level[name] = append(level[name], structCand{name, f.Type, tagged})
 			}
-			if !f.IsExported() {
-				continue
-			}
-			if name == "" {
-				name = f.Name
-			}
-			out = append(out, fieldInfo{name, f.Type})
+		}
+		for name, cs := range level {
+			byName[name] = cs
+		}
+		current = next
+	}
+	var out []fieldInfo
+	for _, name := range order {
+		if f, ok := dominantCandidate(byName[name]); ok {
+			out = append(out, fieldInfo{f.name, f.typ})
 		}
 	}
-	add(t, map[reflect.Type]bool{t: true})
 	fieldsCache.Store(t, out)
 	return out
+}
+
+func dominantCandidate(cs []structCand) (structCand, bool) {
+	if len(cs) == 1 {
+		return cs[0], true
+	}
+	var tagged []structCand
+	for _, c := range cs {
+		if c.tagged {
+			tagged = append(tagged, c)
+		}
+	}
+	if len(tagged) == 1 {
+		return tagged[0], true
+	}
+	return structCand{}, false
 }
 
 // lookupField matches a key like encoding/json: exact first, then
