@@ -1,6 +1,7 @@
 package qlx
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/noobmaisfier/qlx/qt"
@@ -177,13 +178,13 @@ type atZoneNode struct {
 
 func (n atZoneNode) render(b *builder) {
 	b.write("(")
-	n.n.render(b)
+	wrapIfCompound(b, n.n)
 	if n.zone == nil {
 		b.write(" AT LOCAL)")
 		return
 	}
 	b.write(" AT TIME ZONE ")
-	n.zone.render(b)
+	wrapIfCompound(b, n.zone)
 	b.write(")")
 }
 
@@ -330,6 +331,10 @@ type quantNode struct {
 }
 
 func (n quantNode) render(b *builder) {
+	if n.sub == nil {
+		b.fail(fmt.Errorf("%w: %s SELECT has nil query", ErrShape, n.q))
+		return
+	}
 	if !CmpOp(n.op).valid() {
 		badEnum(b, "comparison operator", n.op)
 		return
@@ -342,17 +347,17 @@ func (n quantNode) render(b *builder) {
 
 // NotInSelect is x NOT IN (SELECT ...).
 func NotInSelect[T any](e Operand[T], q Query) Pred {
-	return Not(Pred{inSelectNode{l: e.exprNode(), q: q}})
+	return Not(Pred{inSelectNode{l: operandNode(e), q: q}})
 }
 
 // AnySelect is x op ANY (SELECT ...), for op one of = <> < <= > >=.
 func AnySelect[T any](e Operand[T], op CmpOp, q Query) Pred {
-	return Pred{quantNode{l: e.exprNode(), op: string(op), q: "ANY", sub: q}}
+	return Pred{quantNode{l: operandNode(e), op: string(op), q: "ANY", sub: q}}
 }
 
 // AllSelect is x op ALL (SELECT ...).
 func AllSelect[T any](e Operand[T], op CmpOp, q Query) Pred {
-	return Pred{quantNode{l: e.exprNode(), op: string(op), q: "ALL", sub: q}}
+	return Pred{quantNode{l: operandNode(e), op: string(op), q: "ALL", sub: q}}
 }
 
 // CmpOp is a comparison operator usable with AnySelect and AllSelect.

@@ -103,6 +103,10 @@ func (q InsertQuery) Row(as ...RowValue) InsertQuery {
 // Values adds rows from generated insert types.
 func (q InsertQuery) Values(rows ...RowAssigner) InsertQuery {
 	for _, r := range rows {
+		if r == nil {
+			q.rows = app(q.rows, []Assignment(nil))
+			continue
+		}
 		q.rows = app(q.rows, slices.Clone(live(r.Assignments())))
 	}
 	return q
@@ -452,7 +456,12 @@ func (q UpdateQuery) Set(as ...Assignment) UpdateQuery { q.sets = app(q.sets, li
 
 // SetPatch applies a generated patch: only the fields that are set become
 // assignments, so an empty patch is reported instead of updating nothing.
-func (q UpdateQuery) SetPatch(p RowAssigner) UpdateQuery { return q.Set(p.Assignments()...) }
+func (q UpdateQuery) SetPatch(p RowAssigner) UpdateQuery {
+	if p == nil {
+		return q
+	}
+	return q.Set(p.Assignments()...)
+}
 
 // From adds UPDATE ... FROM items; join them to the target in Where.
 func (q UpdateQuery) From(items ...FromItem) UpdateQuery { q.from = app(q.from, items...); return q }

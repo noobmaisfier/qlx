@@ -361,6 +361,9 @@ func TestCmdsCopyAndCommandFixes(t *testing.T) {
 		{"Grant.From", d18, q.Grant(q.PrivSelect).OnTables(Users).From(q.PublicRole)},
 		{"Revoke.To", d18, q.Revoke(q.PrivSelect).OnTables(Users).To(q.PublicRole)},
 		{"WaitForLSN negative timeout", d19, q.WaitForLSN("0/1", -5, false)},
+		{"Insert Values(nil)", d18, q.InsertInto(Users).Values(nil)},
+		{"Insert Values(row, nil)", d18, q.InsertInto(Users).Values(sliceRow{[]q.Assignment{Users.Email.To("a@b.com")}}, nil)},
+		{"Update SetPatch(nil)", d18, q.Update(Users).SetPatch(nil).Where(Users.ID.Eq(1))},
 	}
 	for _, tc := range badShape {
 		if _, err := q.Render(tc.d, tc.stmt); !errors.Is(err, q.ErrShape) {

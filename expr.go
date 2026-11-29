@@ -299,6 +299,10 @@ func (n fnNode) render(b *builder) {
 type existsNode struct{ q Query }
 
 func (n existsNode) render(b *builder) {
+	if n.q == nil {
+		b.fail(fmt.Errorf("%w: Exists has nil query", ErrShape))
+		return
+	}
 	b.write("EXISTS (")
 	n.q.render(b)
 	b.write(")")
@@ -310,6 +314,10 @@ type inSelectNode struct {
 }
 
 func (n inSelectNode) render(b *builder) {
+	if n.q == nil {
+		b.fail(fmt.Errorf("%w: InSelect has nil query", ErrShape))
+		return
+	}
 	wrapIfCompound(b, n.l)
 	b.write(" IN (")
 	n.q.render(b)
@@ -580,7 +588,9 @@ func If(cond bool, p Pred) Pred {
 func Exists(q Query) Pred { return Pred{existsNode{q}} }
 
 // InSelect renders "expr IN (subquery)".
-func InSelect[T any](e Expr[T], q Query) Pred { return Pred{inSelectNode{l: e.n, q: q}} }
+func InSelect[T any](e Expr[T], q Query) Pred {
+	return Pred{inSelectNode{l: reqNode(e.n, "InSelect"), q: q}}
+}
 
 // ---------------------------------------------------------------------------
 // Ordering

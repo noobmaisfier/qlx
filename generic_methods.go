@@ -24,15 +24,15 @@ func (e Expr[T]) CastN[To any](t PgType[To]) Expr[qt.Null[To]] {
 //
 //	e.AtTimeZone[qt.LocalTime]("UTC")
 func (e TimeExpr[T]) AtTimeZone[To TimeT](zone string) TimeExpr[To] {
-	return TimeExpr[To]{Expr[To]{atZoneNode{e.n, argNode{zone}}}}
+	return TimeExpr[To]{Expr[To]{atZoneNode{reqNode(e.n, "AtTimeZone"), argNode{zone}}}}
 }
 
 // AtTimeZoneX is AtTimeZone with the zone taken from another expression.
 func (e TimeExpr[T]) AtTimeZoneX[To TimeT](zone Operand[string]) TimeExpr[To] {
-	return TimeExpr[To]{Expr[To]{atZoneNode{e.n, zone.exprNode()}}}
+	return TimeExpr[To]{Expr[To]{atZoneNode{reqNode(e.n, "AtTimeZoneX"), operandNode(zone)}}}
 }
 
 // AtLocal is x AT LOCAL: convert to the session time zone.
 func (e TimeExpr[T]) AtLocal[To TimeT]() TimeExpr[To] {
-	return TimeExpr[To]{Expr[To]{atZoneNode{e.n, nil}}}
+	return TimeExpr[To]{Expr[To]{atZoneNode{reqNode(e.n, "AtLocal"), nil}}}
 }
