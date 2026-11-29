@@ -74,21 +74,7 @@ type item struct {
 }
 
 func (c *checker) mappingCheck(call *ast.CallExpr) {
-	var id *ast.Ident
-	var typeArg ast.Expr // the explicit R of client.One[R](...) or pgxexec.One[R](...)
-	switch f := ast.Unparen(call.Fun).(type) {
-	case *ast.SelectorExpr:
-		id = f.Sel
-	case *ast.Ident:
-		id = f
-	case *ast.IndexExpr:
-		id, typeArg = identOf(f.X), f.Index
-	case *ast.IndexListExpr:
-		id = identOf(f.X)
-		if len(f.Indices) > 0 {
-			typeArg = f.Indices[0]
-		}
-	}
+	id, typeArg := callTypeArg(call)
 	if id == nil {
 		return
 	}
@@ -96,18 +82,7 @@ func (c *checker) mappingCheck(call *ast.CallExpr) {
 	if fn == nil || fn.Pkg() == nil || !isPgxexec(fn.Pkg().Path()) || !rowFuncs[fn.Name()] {
 		return
 	}
-	// R is read from the type argument as written: that works for a function
-	// (pgxexec.One[R]) and for a Go 1.27 generic method (client.One[R]) alike,
-	// whatever go/types records in Info.Instances for the latter.
-	var r types.Type
-	if typeArg != nil {
-		r = c.pass.TypesInfo.TypeOf(typeArg)
-	}
-	if r == nil {
-		if inst, ok := c.pass.TypesInfo.Instances[id]; ok && inst.TypeArgs != nil && inst.TypeArgs.Len() > 0 {
-			r = inst.TypeArgs.At(0)
-		}
-	}
+	r := c.firstTypeArg(id, typeArg)
 	if r == nil || hasTypeParam(r) {
 		return
 	}
@@ -603,9 +578,11 @@ func (c *checker) mapResult(call *ast.CallExpr, r types.Type, items []item) {
 		}
 		return
 	}
-	if len(items) == 1 {
-		// A struct that is one value (time.Time, qt.Null[T], ...). When the
-		// type is one the analyzer classifies, the column is compared with it.
+	var fields []field
+	collectFields(st, &fields)
+	if len(items) == 1 && isSingleValueType(r, fields) {
+		// A struct that is one value (time.Time, qt.Null[T], sql.Scanner, ...).
+		// When the type is one the analyzer classifies, the column is compared with it.
 		if classOf(r) != "" {
 			if msg := mismatch(items[0], r); msg != "" {
 				c.report(call, "V018", "column "+items[0].text+": "+msg+" ("+name+")")
@@ -613,10 +590,12 @@ func (c *checker) mapResult(call *ast.CallExpr, r types.Type, items []item) {
 		}
 		return
 	}
-	var fields []field
-	collectFields(st, &fields)
 	byName := map[string]field{}
 	for _, f := range fields {
+		if prev, dup := byName[f.name]; dup {
+			c.report(call, "V018", "two fields of "+name+" ("+prev.goName+" and "+f.goName+") map to column "+strconv.Quote(f.name)+": tag one `db:\"-\"` or give it a distinct `db:\"...\"` tag")
+			return
+		}
 		byName[f.name] = f
 	}
 	used := map[string]bool{}
@@ -700,6 +679,36 @@ func (c *checker) mapPositional(call *ast.CallExpr, r types.Type, name string, s
 }
 
 // ---- Go type compatibility ----
+
+// isSingleValueType reports whether a struct type scans a single SQL column as
+// a scalar value (no scannable fields, stdlib/pgtype/qt value wrapper, or
+// custom sql.Scanner / RangeWriter). Mirrors pgxexec.isSingleValueStruct.
+func isSingleValueType(r types.Type, fields []field) bool {
+	if len(fields) == 0 || classOf(r) != "" {
+		return true
+	}
+	if _, null := isNullType(r); null {
+		return true
+	}
+	if n, ok := r.(*types.Named); ok && n.Obj().Pkg() != nil {
+		pkg := n.Obj().Pkg().Path()
+		if pkg == "database/sql" || (strings.HasPrefix(pkg, "github.com/jackc/pgx/") && strings.HasSuffix(pkg, "/pgtype")) {
+			return true
+		}
+	}
+	ms := types.NewMethodSet(types.NewPointer(r))
+	if sel := ms.Lookup(nil, "Scan"); sel != nil {
+		if sig, ok := sel.Type().(*types.Signature); ok && sig.Params().Len() == 1 && sig.Results().Len() == 1 {
+			return true
+		}
+	}
+	for _, m := range []string{"RangeSetNull", "MultirangeSetNull"} {
+		if ms.Lookup(nil, m) != nil {
+			return true
+		}
+	}
+	return false
+}
 
 func isNullType(t types.Type) (types.Type, bool) {
 	n, ok := t.(*types.Named)

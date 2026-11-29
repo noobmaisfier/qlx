@@ -142,6 +142,12 @@ func distinctOrder() {
 	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.Email.Asc(), Users.ID.Asc())) // fine
 	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.ID.Asc()))                    // want `V029 DISTINCT ON expressions must match the leading ORDER BY expressions`
 	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email))                                            // fine: no ORDER BY
+	use(q.Select(Users.ID).From(Users).Distinct().DistinctOn(Users.Email))                                    // want `V013 Distinct and DistinctOn cannot be combined`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoNothing().ForUpdate())         // want `V013 ForUpdate applies to ON CONFLICT DO SELECT only`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).ForShare())                                              // want `V013 ForShare on INSERT requires OnConflict`
+	use(q.JSONArray(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                                 // want `V013 OrderBy applies to JSONArrayAgg only`
+	use(q.JSONArrayAgg(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                              // fine
+	use(q.ArrayFromQuery(q.Select(Users.ID, Users.Email).From(Users), Users.Email))                           // want `V013 ArrayFromQuery subquery selects 2 columns`
 }
 
 // ---- NULL assignments ----

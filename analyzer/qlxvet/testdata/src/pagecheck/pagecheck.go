@@ -7,6 +7,7 @@ import (
 	q "github.com/noobmaisfier/qlx"
 	. "github.com/noobmaisfier/qlx/fixture"
 	"github.com/noobmaisfier/qlx/qpage"
+	"github.com/noobmaisfier/qlx/qt"
 	"testdata/src/pgxexec"
 )
 
@@ -46,3 +47,20 @@ func list(c *pgxexec.Client, tx *pgxexec.Tx, w qpage.Window) {
 	base := q.Select(Users.ID, Users.CreatedAt).From(Users).OrderBy(Users.ID.Asc())
 	c.Page(nil, base, ok, nil) // a SELECT held in a variable is not followed
 }
+
+type nullableKeyRow struct {
+	ID       int64          `db:"id"`
+	Nickname qt.Null[string] `db:"nickname"`
+}
+
+type dupRow struct {
+	A int64 `db:"id"`
+	B int64 `db:"id"`
+}
+
+var (
+	dupTiebreak = qpage.Sorts[Row](qpage.Sort("email", qpage.Asc(Users.Email)), qpage.Tiebreak(qpage.Desc(Users.ID), qpage.Asc(Users.ID)))       // want `V033 qpage.Tiebreak: column Users.ID is a key twice`
+	dupSortKey  = qpage.Sorts[Row](qpage.Sort("id", qpage.Asc(Users.ID), qpage.Desc(Users.ID)), qpage.Tiebreak(qpage.Asc(Users.ID)))            // want `V033 qpage.Sort: column Users.ID is a key twice`
+	nullKey     = qpage.Sorts[nullableKeyRow](qpage.Sort("nick", qpage.Asc(Users.Nickname)), qpage.Tiebreak(qpage.Asc(Users.ID)))               // want `V033 key Users.Nickname is nullable`
+	dupFields   = qpage.Sorts[dupRow](qpage.Sort("id", qpage.Asc(Users.ID)), qpage.Tiebreak(qpage.Asc(Users.ID)))                               // want `V033 qpage.Sorts row type`
+)

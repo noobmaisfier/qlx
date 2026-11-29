@@ -233,12 +233,24 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 				c.report(l.call, "V017", l.name+" needs a recursive CTE: build it with Recursive or RecursiveDistinct, NewCTE makes an ordinary one")
 			}
 		}
+	case isFunc(fn, "JSONArray"), isFunc(fn, "JSONArrayFrom"):
+		if l := findLinks(links, "OrderBy"); len(l) > 0 {
+			c.report(l[0].call, "V013", "OrderBy applies to JSONArrayAgg only, not "+fn.Name())
+		}
 	}
 }
 
 func (c *checker) shapeSelect(root *ast.CallExpr, links []link, complete bool, stack []ast.Node) {
 	if noArgs(root) {
 		c.report(root, "V012", "Select with no item: SELECT needs at least one column or expression")
+	}
+	if hasLink(links, "Distinct") {
+		for _, l := range findLinks(links, "DistinctOn") {
+			if !noArgs(l.call) {
+				c.report(l.call, "V013", "Distinct and DistinctOn cannot be combined: DistinctOn already deduplicates")
+				break
+			}
+		}
 	}
 	if lim, fetch := findLinks(links, "Limit"), findLinks(links, "FetchFirst"); len(lim) > 0 && len(fetch) > 0 {
 		c.report(fetch[0].call, "V013", "Limit and FetchFirst cannot be combined: use one of them")
@@ -624,6 +636,17 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			}
 		}
 	}
+	var lockLinks []link
+	lockLinks = append(lockLinks, findLinks(links, "ForUpdate")...)
+	lockLinks = append(lockLinks, findLinks(links, "ForShare")...)
+	if len(lockLinks) > 0 {
+		switch {
+		case hasLink(links, "DoNothing", "DoUpdate", "DoUpdateWhere"):
+			c.report(lockLinks[0].call, "V013", lockLinks[0].name+" applies to ON CONFLICT DO SELECT only")
+		case complete && !hasLink(links, "DoSelect"):
+			c.report(lockLinks[0].call, "V013", lockLinks[0].name+" on INSERT requires OnConflict(...).DoSelect()")
+		}
+	}
 }
 
 func (c *checker) shapeMerge(root *ast.CallExpr, links []link, complete bool) {
@@ -697,6 +720,12 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 			r, rok := c.outWidth(call.Args[1])
 			if lok && rok && l != r {
 				c.report(call, "V013", fn.Name()+" operands have "+strconv.Itoa(l)+" and "+strconv.Itoa(r)+" columns")
+			}
+		}
+	case isFunc(fn, "ArrayFromQuery"), isFunc(fn, "Scalar"), isFunc(fn, "ScalarN"):
+		if len(call.Args) == 2 {
+			if n, ok := c.outWidth(call.Args[0]); ok && n != 1 {
+				c.report(call, "V013", fn.Name()+" subquery selects "+strconv.Itoa(n)+" columns; expected 1")
 			}
 		}
 	case isFunc(fn, "Truncate"):

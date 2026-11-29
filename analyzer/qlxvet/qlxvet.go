@@ -20,7 +20,7 @@
 //	V015 EXPLAIN options that need ANALYZE or cannot be combined with it
 //	V016 FOR ... OF a table that is not in the query's FROM/JOIN
 //	V017 CTE SEARCH/CYCLE on a non-recursive CTE
-//	V019 window function in WHERE/HAVING/ON/GROUP BY
+//	V019 window function in WHERE/HAVING/ON/GROUP BY/SET/RETURNING/FILTER/MERGE
 //	V020 named window used but not defined in the query
 //	V021 table function without As, JSON_TABLE/XMLTable without alias or columns
 //	V022 JSON path variable not passed, QUOTES combined with WITH WRAPPER
@@ -34,7 +34,7 @@
 //	V030 ToNull() on a column whose Go type cannot hold NULL
 //	V031 qt.Opt[qt.Null[T]] struct field without omitzero in its json tag (unset, it cannot be marshaled)
 //	V032 ORDER BY, LIMIT, OFFSET or FETCH FIRST on the SELECT given to Client.Page, Tx.Page or Window.Apply
-//	V033 qpage.Sorts without a Tiebreak
+//	V033 qpage.Sorts without a Tiebreak, duplicate or nullable keys, or ambiguous row struct fields
 //	V018 result type that does not match the selected columns (count, names, Go types, nullability, order)
 //
 // A finding is suppressed by a comment on the same or the previous line:

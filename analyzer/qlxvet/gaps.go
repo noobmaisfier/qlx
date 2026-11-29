@@ -203,7 +203,8 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 		}
 	case fn.Name() == "SearchOrder" && recvName(fn) == "CTE", fn.Name() == "CycleMark" && recvName(fn) == "CTE":
 		c.cteClause(call, fn.Name())
-	case recvName(fn) != "" && (fn.Name() == "Where" || fn.Name() == "Having" || fn.Name() == "On" || fn.Name() == "GroupBy"):
+	case recvName(fn) != "" && noWindowMethods[fn.Name()]:
+		clause := strings.ToUpper(fn.Name())
 		for _, a := range call.Args {
 			c.walkOuter(a, func(n ast.Node) {
 				ce, ok := n.(*ast.CallExpr)
@@ -211,11 +212,19 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 					return
 				}
 				if f := c.callee(ce); f != nil && f.Name() == "Over" && recvName(f) != "" {
-					c.report(ce, "V019", "window function in "+strings.ToUpper(fn.Name())+": PostgreSQL does not allow it there; compute it in a subquery or CTE and filter on the result")
+					c.report(ce, "V019", "window function in "+clause+": PostgreSQL does not allow it there; compute it in a subquery or CTE first")
 				}
 			})
 		}
 	}
+}
+
+var noWindowMethods = map[string]bool{
+	"Where": true, "Having": true, "On": true, "GroupBy": true,
+	"Returning": true, "Set": true, "Row": true, "Values": true,
+	"DoUpdate": true, "DoUpdateWhere": true, "Filter": true,
+	"WhenMatched": true, "WhenNotMatched": true, "WhenNotMatchedBySource": true,
+	"ThenUpdate": true, "ThenInsert": true,
 }
 
 // cteClause: SearchOrder/CycleMark on a CTE built without SEARCH/CYCLE.

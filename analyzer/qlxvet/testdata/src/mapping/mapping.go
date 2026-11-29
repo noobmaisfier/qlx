@@ -1,6 +1,7 @@
 package mapping
 
 import (
+	"database/sql"
 	"net/netip"
 	"time"
 
@@ -71,7 +72,15 @@ func byName() {
 	pgxexec.One[ByName](nil, nil, q.Select(Users.Email.As("id"), Users.Email).From(Users)) // want `V018 column id into ByName.ID: string column`
 	pgxexec.One[ByNameTagged](nil, nil, q.Select(Users.ID, Users.Email).From(Users))       // fine
 	pgxexec.One[ByName](nil, nil, q.Select(Users.ID, q.CountAll()).From(Users))            // want `V007`
-	pgxexec.One[Nullable](nil, nil, q.Select(Users.Nickname).From(Users))                  // fine: one column may be a scalar
+	pgxexec.One[Nullable](nil, nil, q.Select(Users.Nickname).From(Users))                  // want `V018 column nickname into Nullable.Nickname: the column can be NULL`
+	pgxexec.One[NullableOK](nil, nil, q.Select(Users.Nickname).From(Users))                // fine: NullableOK.Nickname holds NULL
+	pgxexec.One[ByName](nil, nil, q.Select(Users.ID).From(Users))                          // want `V018 field ByName.Email has no column`
+	pgxexec.One[time.Time](nil, nil, q.Select(Users.CreatedAt).From(Users))                // fine: real single-value struct
+	pgxexec.One[sql.NullString](nil, nil, q.Select(Users.Nickname).From(Users))            // fine: sql.Scanner single-value struct
+	pgxexec.One[struct { // want `V018 two fields of .* map to column "id"`
+		A int64 `db:"id"`
+		B int64 `db:"id"`
+	}](nil, nil, q.Select(Users.ID).From(Users))
 	pgxexec.One[struct {                                                                   // want `V018 column nickname into struct\{ID int64; Nickname string\}.Nickname: the column can be NULL`
 		ID       int64
 		Nickname string
