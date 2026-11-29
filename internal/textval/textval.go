@@ -6,8 +6,10 @@ package textval
 import (
 	"encoding"
 	"errors"
+	"math"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -39,6 +41,9 @@ var (
 
 // Supported reports whether Set can fill a value of type t.
 func Supported(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
 	if reflect.PointerTo(t).Implements(textType) {
 		return true
 	}
@@ -91,7 +96,7 @@ func Set(v reflect.Value, raw string) error {
 	case reflect.Bool:
 		b, err := strconv.ParseBool(raw)
 		if err != nil {
-			return &Error{Want: "a boolean", Err: err}
+			return &Error{Want: "a boolean", Err: unwrapNum(err)}
 		}
 		v.SetBool(b)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
@@ -107,9 +112,15 @@ func Set(v reflect.Value, raw string) error {
 		}
 		v.SetUint(n)
 	case reflect.Float32, reflect.Float64:
+		if strings.ContainsAny(raw, "_xX") {
+			return &Error{Want: "a number", Err: strconv.ErrSyntax}
+		}
 		f, err := strconv.ParseFloat(raw, v.Type().Bits())
 		if err != nil {
 			return &Error{Want: "a number", Err: unwrapNum(err)}
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return &Error{Want: "a number", Err: strconv.ErrSyntax}
 		}
 		v.SetFloat(f)
 	default:
