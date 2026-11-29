@@ -121,3 +121,70 @@ func TestJSONDefaultIsLiteralNotParameter(t *testing.T) {
 		t.Errorf("NaN default must be refused, got %v", err)
 	}
 }
+
+func TestSQLJSONAndPathValidationFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+	doc := q.NewParam[qt.RawJSON]()
+	minPrice := q.NewParam[int64]()
+	items := q.Root().Key("items").AllElements()
+	name := q.NewField[string]("name")
+	price := q.NewField[int64]("price")
+	okField := q.NewField[bool]("ok")
+
+	// PASSING variables in JSON_TABLE column / nested paths must be checked, and accepted when passed.
+	badColVar := q.JSONTable(doc, items, "jt",
+		q.JSONColExists(okField, q.At().Filter(q.At().Key("price").Gt(q.Var("min")))))
+	if _, err := q.Render(d, q.Select(q.RefBool(badColVar, okField)).From(badColVar)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("unpassed var in JSONColExists: want ErrShape, got %v", err)
+	}
+	badNestedVar := q.JSONTable(doc, items, "jt",
+		q.JSONColNested(q.At().Key("tags"), q.JSONColValue(name, q.PgText, q.At().Filter(q.At().Gt(q.Var("min"))))))
+	if _, err := q.Render(d, q.Select(q.RefText(badNestedVar, name)).From(badNestedVar)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("unpassed var in JSONColNested: want ErrShape, got %v", err)
+	}
+	goodNestedVar := badNestedVar.Passing(q.Pass("min", minPrice))
+	if _, err := q.Render(d, q.Select(q.RefText(goodNestedVar, name)).From(goodNestedVar)); err != nil {
+		t.Errorf("passed var in JSONColNested failed: %v", err)
+	}
+
+	for nameCase, st := range map[string]q.Statement{
+		"empty JSONColNested":           q.Select(q.Val(1)).From(q.JSONTable(doc, items, "jt", q.JSONColNested(q.At().Key("tags")))),
+		"zero JSONColumn":               q.Select(q.Val(1)).From(q.JSONTable(doc, items, "jt", q.JSONColumn{})),
+		"zero JSONExistsBuilder":        q.Select(Users.ID).From(Users).Where(q.JSONExistsBuilder{}.Pred()),
+		"zero JSONValueBuilder":         q.Select(q.JSONValueBuilder[string]{}.Expr().As("v")),
+		"zero JSONQueryBuilder":         q.Select(q.JSONQueryBuilder{}.Expr().As("v")),
+		"zero JSONPath":                 q.Select(q.JSONValue(doc, q.JSONPath{}, q.PgText).Expr().As("v")),
+		"empty PathCond filter":         q.Select(q.JSONValue(doc, items.Filter(q.PathCond{}), q.PgText).Expr().As("v")),
+		"PathAnd with empty PathCond":   q.Select(q.JSONValue(doc, items.Filter(q.PathAnd(q.PathCond{}, q.At().Exists())), q.PgText).Expr().As("v")),
+		"PathNot with empty PathCond":   q.Select(q.JSONValue(doc, items.Filter(q.PathNot(q.PathCond{})), q.PgText).Expr().As("v")),
+		"JSONPath.Gt on empty JSONPath": q.Select(q.JSONValue(doc, items.Filter(q.JSONPath{}.Gt(1)), q.PgText).Expr().As("v")),
+		"cmp against empty JSONPath":    q.Select(q.JSONValue(doc, items.Filter(q.At().Key("x").Gt(q.JSONPath{})), q.PgText).Expr().As("v")),
+	} {
+		if _, err := q.Render(d, st); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", nameCase, err)
+		}
+	}
+
+	for nameCase, st := range map[string]q.Statement{
+		"zero PgType in JSONColValue": q.Select(q.Val(1)).From(q.JSONTable(doc, items, "jt", q.JSONColValue(price, q.PgType[int64]{}, q.At().Key("price")))),
+		"zero PgType in JSONValue":    q.Select(q.JSONValue(doc, q.Root().Key("a"), q.PgType[string]{}).Expr().As("v")),
+	} {
+		if _, err := q.Render(d, st); !errors.Is(err, q.ErrInvalidIdent) {
+			t.Errorf("%s: want ErrInvalidIdent, got %v", nameCase, err)
+		}
+	}
+
+	for _, badVar := range []string{"", "123", "a b", "x) ? (@.a == 1"} {
+		st := q.Select(q.JSONValue(doc, q.Root().Filter(q.At().Gt(q.Var(badVar))), q.PgText).Expr().As("v"))
+		if _, err := q.Render(d, st); !errors.Is(err, q.ErrInvalidIdent) {
+			t.Errorf("Var(%q): want ErrInvalidIdent, got %v", badVar, err)
+		}
+	}
+
+	for _, badNum := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		st := q.Select(q.JSONValue(doc, items.Filter(q.At().Key("price").Gt(badNum)), q.PgText).Expr().As("v"))
+		if _, err := q.Render(d, st); !errors.Is(err, q.ErrParams) {
+			t.Errorf("path float %v: want ErrParams, got %v", badNum, err)
+		}
+	}
+}

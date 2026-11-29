@@ -46,6 +46,10 @@ func XMLAttribute[T any](name string, v Operand[T]) XMLAttr {
 }
 
 func (a XMLAttr) render(b *builder) {
+	if a.v == nil {
+		b.fail(fmt.Errorf("%w: empty XMLAttr", ErrShape))
+		return
+	}
 	a.v.render(b)
 	b.write(" AS ")
 	b.ident(a.name)
@@ -91,7 +95,7 @@ func (e XMLElementBuilder) Attrs(attrs ...XMLAttr) XMLElementBuilder {
 // Content adds the element's content values, in order.
 func (e XMLElementBuilder) Content(vals ...Value) XMLElementBuilder {
 	for _, v := range vals {
-		e.content = append(e.content[:len(e.content):len(e.content)], v.valueNode())
+		e.content = append(e.content[:len(e.content):len(e.content)], valNode(v))
 	}
 	return e
 }
@@ -155,6 +159,10 @@ func (x XMLParseBuilder) StripWhitespace() XMLParseBuilder { x.ws = " STRIP WHIT
 type xmlParseNode struct{ x XMLParseBuilder }
 
 func (n xmlParseNode) render(b *builder) {
+	if n.x.text == nil {
+		b.fail(fmt.Errorf("%w: empty XMLPARSE builder", ErrShape))
+		return
+	}
 	if !n.x.kind.valid() {
 		badEnum(b, "XML kind", string(n.x.kind))
 		return
@@ -221,6 +229,10 @@ func (r XMLRootBuilder) StandaloneNoValue() XMLRootBuilder {
 type xmlRootNode struct{ r XMLRootBuilder }
 
 func (n xmlRootNode) render(b *builder) {
+	if n.r.x == nil {
+		b.fail(fmt.Errorf("%w: empty XMLROOT builder", ErrShape))
+		return
+	}
 	b.write("XMLROOT(")
 	n.r.x.render(b)
 	b.write(", VERSION ")
@@ -259,6 +271,10 @@ type xmlSerializeNode struct {
 }
 
 func (n xmlSerializeNode) render(b *builder) {
+	if n.s.x == nil {
+		b.fail(fmt.Errorf("%w: empty XMLSERIALIZE builder", ErrShape))
+		return
+	}
 	if !n.s.kind.valid() {
 		badEnum(b, "XML kind", string(n.s.kind))
 		return
@@ -342,7 +358,7 @@ func (c XMLColumn) Path(xpath Operand[string]) XMLColumn {
 }
 
 // Default sets DEFAULT v for a missing element.
-func (c XMLColumn) Default(v Value) XMLColumn { c.def = v.valueNode(); return c }
+func (c XMLColumn) Default(v Value) XMLColumn { c.def = valNode(v); return c }
 
 // NotNull adds NOT NULL.
 func (c XMLColumn) NotNull() XMLColumn { c.nullity = " NOT NULL"; return c }
@@ -351,11 +367,20 @@ func (c XMLColumn) NotNull() XMLColumn { c.nullity = " NOT NULL"; return c }
 func (c XMLColumn) Nullable() XMLColumn { c.nullity = " NULL"; return c }
 
 func (c XMLColumn) render(b *builder) {
-	b.ident(c.name)
 	if c.ordinal {
+		if c.path != nil || c.def != nil || c.nullity != "" {
+			b.fail(fmt.Errorf("%w: FOR ORDINALITY column %q cannot have PATH, DEFAULT, or NULL constraint", ErrShape, c.name))
+			return
+		}
+		b.ident(c.name)
 		b.write(" FOR ORDINALITY")
 		return
 	}
+	if c.typ == nil {
+		b.fail(fmt.Errorf("%w: XMLColumn %q requires a PgType", ErrShape, c.name))
+		return
+	}
+	b.ident(c.name)
 	b.write(" ")
 	c.typ.renderType(b)
 	if c.path != nil {
@@ -408,8 +433,8 @@ func (t XMLTableFrom) colNames() []string {
 }
 
 func (t XMLTableFrom) renderFrom(b *builder) {
-	if t.alias == "" || len(t.cols) == 0 {
-		b.fail(fmt.Errorf("%w: XMLTABLE needs an alias and at least one column", ErrShape))
+	if t.row == nil || t.doc == nil || t.alias == "" || len(t.cols) == 0 {
+		b.fail(fmt.Errorf("%w: XMLTABLE needs row XPath, document, alias and at least one column", ErrShape))
 		return
 	}
 	b.write("XMLTABLE(")

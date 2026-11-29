@@ -3,6 +3,7 @@ package qlx
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -18,6 +19,7 @@ type JSONPath struct {
 	root  string // "$" or "@"
 	steps []string
 	mode  string // "", "lax", "strict"
+	err   error
 }
 
 // Root is the context item: $.
@@ -26,8 +28,27 @@ func Root() JSONPath { return JSONPath{root: "$"} }
 // At is the current item inside a filter: @.
 func At() JSONPath { return JSONPath{root: "@"} }
 
+func validPathVar(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || (i > 0 && c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // Var is a PASSING variable: $name. The name must be declared with Passing.
-func Var(name string) JSONPath { return JSONPath{root: "$" + name} }
+func Var(name string) JSONPath {
+	if !validPathVar(name) {
+		return JSONPath{err: fmt.Errorf("%w: invalid JSON path variable %q", ErrInvalidIdent, name)}
+	}
+	return JSONPath{root: "$" + name}
+}
 
 func (p JSONPath) add(s string) JSONPath {
 	p.steps = append(p.steps[:len(p.steps):len(p.steps)], s)
@@ -75,7 +96,16 @@ func (p JSONPath) Integer() JSONPath  { return p.add(".integer()") }
 func (p JSONPath) Datetime() JSONPath { return p.add(".datetime()") }
 
 // Filter keeps the items for which the condition holds: ? (cond).
-func (p JSONPath) Filter(c PathCond) JSONPath { return p.add(" ? (" + c.s + ")") }
+func (p JSONPath) Filter(c PathCond) JSONPath {
+	if p.err == nil {
+		if c.err != nil {
+			p.err = c.err
+		} else if c.s == "" {
+			p.err = fmt.Errorf("%w: empty JSON path filter condition", ErrShape)
+		}
+	}
+	return p.add(" ? (" + c.s + ")")
+}
 
 func (p JSONPath) text() string {
 	var b strings.Builder
@@ -90,26 +120,38 @@ func (p JSONPath) text() string {
 }
 
 // PathCond is a filter condition.
-type PathCond struct{ s string }
+type PathCond struct {
+	s   string
+	err error
+}
 
-func pathLit(v any) string {
+func pathLit(v any) (string, error) {
 	switch x := v.(type) {
 	case nil:
-		return "null"
+		return "null", nil
 	case bool:
-		return strconv.FormatBool(x)
+		return strconv.FormatBool(x), nil
 	case string:
-		return jsonQuote(x)
+		return jsonQuote(x), nil
 	case int:
-		return strconv.Itoa(x)
+		return strconv.Itoa(x), nil
 	case int32:
-		return strconv.FormatInt(int64(x), 10)
+		return strconv.FormatInt(int64(x), 10), nil
 	case int64:
-		return strconv.FormatInt(x, 10)
+		return strconv.FormatInt(x, 10), nil
 	case float64:
-		return strconv.FormatFloat(x, 'g', -1, 64)
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return "", fmt.Errorf("%w: %v is not a valid JSON path number", ErrParams, x)
+		}
+		return strconv.FormatFloat(x, 'g', -1, 64), nil
 	case JSONPath:
-		return x.text()
+		if x.err != nil {
+			return "", x.err
+		}
+		if x.root == "" {
+			return "", fmt.Errorf("%w: empty JSON path", ErrShape)
+		}
+		return x.text(), nil
 	}
 	panic(fmt.Sprintf("qlx: unsupported JSON path literal %T", v))
 }
@@ -119,8 +161,25 @@ func jsonQuote(s string) string {
 	return string(b)
 }
 
+func (p JSONPath) pathErr() error {
+	if p.err != nil {
+		return p.err
+	}
+	if p.root == "" {
+		return fmt.Errorf("%w: empty JSON path", ErrShape)
+	}
+	return nil
+}
+
 func (p JSONPath) cmp(op string, v any) PathCond {
-	return PathCond{"(" + p.text() + " " + op + " " + pathLit(v) + ")"}
+	if err := p.pathErr(); err != nil {
+		return PathCond{err: err}
+	}
+	lit, err := pathLit(v)
+	if err != nil {
+		return PathCond{err: err}
+	}
+	return PathCond{s: "(" + p.text() + " " + op + " " + lit + ")"}
 }
 
 // Comparisons against a literal (number, string, bool, nil) or another path.
@@ -132,17 +191,55 @@ func (p JSONPath) Lt(v any) PathCond  { return p.cmp("<", v) }
 func (p JSONPath) Lte(v any) PathCond { return p.cmp("<=", v) }
 
 // Exists is exists(path).
-func (p JSONPath) Exists() PathCond { return PathCond{"exists(" + p.text() + ")"} }
+func (p JSONPath) Exists() PathCond {
+	if err := p.pathErr(); err != nil {
+		return PathCond{err: err}
+	}
+	return PathCond{s: "exists(" + p.text() + ")"}
+}
 
 // StartsWith is path starts with "prefix".
 func (p JSONPath) StartsWith(prefix string) PathCond {
-	return PathCond{"(" + p.text() + " starts with " + jsonQuote(prefix) + ")"}
+	if err := p.pathErr(); err != nil {
+		return PathCond{err: err}
+	}
+	return PathCond{s: "(" + p.text() + " starts with " + jsonQuote(prefix) + ")"}
+}
+
+func combinePathErr(a, b PathCond) error {
+	for _, c := range []PathCond{a, b} {
+		if c.err != nil {
+			return c.err
+		}
+		if c.s == "" {
+			return fmt.Errorf("%w: empty JSON path filter condition", ErrShape)
+		}
+	}
+	return nil
 }
 
 // PathAnd, PathOr and PathNot combine conditions.
-func PathAnd(a, b PathCond) PathCond { return PathCond{"(" + a.s + " && " + b.s + ")"} }
-func PathOr(a, b PathCond) PathCond  { return PathCond{"(" + a.s + " || " + b.s + ")"} }
-func PathNot(a PathCond) PathCond    { return PathCond{"!(" + a.s + ")"} }
+func PathAnd(a, b PathCond) PathCond {
+	if err := combinePathErr(a, b); err != nil {
+		return PathCond{err: err}
+	}
+	return PathCond{s: "(" + a.s + " && " + b.s + ")"}
+}
+func PathOr(a, b PathCond) PathCond {
+	if err := combinePathErr(a, b); err != nil {
+		return PathCond{err: err}
+	}
+	return PathCond{s: "(" + a.s + " || " + b.s + ")"}
+}
+func PathNot(a PathCond) PathCond {
+	if a.err != nil {
+		return PathCond{err: a.err}
+	}
+	if a.s == "" {
+		return PathCond{err: fmt.Errorf("%w: empty JSON path filter condition", ErrShape)}
+	}
+	return PathCond{s: "!(" + a.s + ")"}
+}
 
 // pathNode renders the path as a string literal. E” form is used so the
 // result does not depend on standard_conforming_strings: backslashes are
@@ -151,6 +248,10 @@ func PathNot(a PathCond) PathCond    { return PathCond{"!(" + a.s + ")"} }
 type pathNode struct{ p JSONPath }
 
 func (n pathNode) render(b *builder) {
+	if err := n.p.pathErr(); err != nil {
+		b.fail(err)
+		return
+	}
 	s := n.p.text()
 	if strings.ContainsRune(s, 0) {
 		b.fail(fmt.Errorf("%w: NUL in JSON path", ErrShape))

@@ -20,7 +20,9 @@ type TableFunc struct {
 	alias        string
 	cols         []string
 	ord          string
+	hasOrd       bool
 	min, until   int
+	err          error
 }
 
 // Func starts a table function call. The columns it produces are named by As.
@@ -49,6 +51,12 @@ func (t TableFunc) As(alias string, cols ...NameRef) TableFunc {
 	t.alias = alias
 	t.cols = nil
 	for _, c := range cols {
+		if c == nil {
+			if t.err == nil {
+				t.err = fmt.Errorf("%w: nil column in TableFunc.As", ErrShape)
+			}
+			return t
+		}
 		t.cols = append(t.cols, c.outName())
 	}
 	return t
@@ -58,6 +66,7 @@ func (t TableFunc) As(alias string, cols ...NameRef) TableFunc {
 // row number (a bigint).
 func (t TableFunc) WithOrdinality(col Field[int64]) TableFunc {
 	t.ord = col.name
+	t.hasOrd = true
 	return t
 }
 
@@ -71,8 +80,16 @@ func (t TableFunc) colNames() []string {
 }
 
 func (t TableFunc) renderFrom(b *builder) {
+	if t.err != nil {
+		b.fail(t.err)
+		return
+	}
 	if t.alias == "" || len(t.cols) == 0 {
 		b.fail(fmt.Errorf("%w: table function %s needs As(alias, columns...)", ErrShape, t.name))
+		return
+	}
+	if t.hasOrd && t.ord == "" {
+		b.fail(fmt.Errorf("%w: empty ordinality column name", ErrInvalidIdent))
 		return
 	}
 	if t.min > 0 {

@@ -1,6 +1,7 @@
 package qlx_test
 
 import (
+	"errors"
 	"testing"
 
 	q "github.com/noobmaisfier/qlx"
@@ -27,3 +28,28 @@ func jsonCtorCases() []goldenCase {
 }
 
 func TestJSONCtorGolden(t *testing.T) { checkGolden(t, "jsonctor", jsonCtorCases()) }
+
+func TestJSONCtorValidationFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+
+	// Empty JSONArray() (not subquery) remains valid.
+	if _, err := q.Render(d, q.Select(q.JSONArray().Expr().As("a"))); err != nil {
+		t.Fatalf("empty JSONArray() failed: %v", err)
+	}
+
+	sub := q.Select(Orders.ID).From(Orders)
+	for name, st := range map[string]q.Statement{
+		"zero JSONPair in JSONObject":    q.Select(q.JSONObject(q.JSONPair{}).Expr()),
+		"zero JSONPair in JSONObjectAgg": q.Select(q.JSONObjectAgg(q.JSONPair{}).Expr()).From(Orders),
+		"nil query in JSONArrayFrom":     q.Select(q.JSONArrayFrom(nil).Expr()),
+		"NullOnNull on JSONArrayFrom":    q.Select(q.JSONArrayFrom(sub).NullOnNull().Expr()),
+		"AbsentOnNull on JSONArrayFrom":  q.Select(q.JSONArrayFrom(sub).AbsentOnNull().Expr()),
+		"zero JSONObjectBuilder":         q.Select(q.JSONObjectBuilder{}.Expr()),
+		"zero JSONArrayBuilder":          q.Select(q.JSONArrayBuilder{}.Expr()),
+		"zero JSONParseBuilder":          q.Select(q.JSONParseBuilder{}.Expr()),
+	} {
+		if _, err := q.Render(d, st); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
+		}
+	}
+}

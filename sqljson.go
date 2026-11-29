@@ -94,6 +94,10 @@ type jsonExistsNode struct {
 
 func (n jsonExistsNode) render(b *builder) {
 	b.need(PG17, "JSON_EXISTS")
+	if n.doc == nil {
+		b.fail(fmt.Errorf("%w: empty JSON_EXISTS builder", ErrShape))
+		return
+	}
 	checkVars(b, n.path, n.passing)
 	b.write("JSON_EXISTS(")
 	n.doc.render(b)
@@ -157,6 +161,14 @@ func (n jsonValueNode) render(b *builder) {
 		name = "JSON_QUERY"
 	}
 	b.need(PG17, name)
+	if n.doc == nil {
+		b.fail(fmt.Errorf("%w: empty %s builder", ErrShape, name))
+		return
+	}
+	if !n.query && n.ret == nil {
+		b.fail(fmt.Errorf("%w: JSON_VALUE requires a RETURNING type", ErrShape))
+		return
+	}
 	checkVars(b, n.path, n.passing)
 	b.write(name + "(")
 	n.doc.render(b)
@@ -275,58 +287,94 @@ func (j JSONQueryBuilder) Expr() Expr[qt.RawJSON] { return Expr[qt.RawJSON]{j.n}
 type JSONColumn struct {
 	render func(b *builder)
 	names  []string
+	paths  []JSONPath
+	err    error
 }
 
 func colType(t typeRef) func(b *builder) { return func(b *builder) { t.renderType(b) } }
 
 // JSONColOrdinality is `name FOR ORDINALITY`.
 func JSONColOrdinality(f Field[int64]) JSONColumn {
-	return JSONColumn{func(b *builder) { b.ident(f.name); b.write(" FOR ORDINALITY") }, []string{f.name}}
+	return JSONColumn{
+		render: func(b *builder) { b.ident(f.name); b.write(" FOR ORDINALITY") },
+		names:  []string{f.name},
+	}
 }
 
 // JSONColValue is `name type PATH path`, a scalar extracted as type T.
 func JSONColValue[T any](f Field[T], as PgType[T], path JSONPath) JSONColumn {
-	return JSONColumn{func(b *builder) {
-		b.ident(f.name)
-		b.write(" ")
-		as.renderType(b)
-		b.write(" PATH ")
-		pathNode{colPath(path)}.render(b)
-	}, []string{f.name}}
+	p := colPath(path)
+	return JSONColumn{
+		render: func(b *builder) {
+			b.ident(f.name)
+			b.write(" ")
+			as.renderType(b)
+			b.write(" PATH ")
+			pathNode{p}.render(b)
+		},
+		names: []string{f.name},
+		paths: []JSONPath{p},
+	}
 }
 
 // JSONColExists is `name boolean EXISTS PATH path`.
 func JSONColExists(f Field[bool], path JSONPath) JSONColumn {
-	return JSONColumn{func(b *builder) {
-		b.ident(f.name)
-		b.write(" boolean EXISTS PATH ")
-		pathNode{colPath(path)}.render(b)
-	}, []string{f.name}}
+	p := colPath(path)
+	return JSONColumn{
+		render: func(b *builder) {
+			b.ident(f.name)
+			b.write(" boolean EXISTS PATH ")
+			pathNode{p}.render(b)
+		},
+		names: []string{f.name},
+		paths: []JSONPath{p},
+	}
 }
 
 // JSONColQuery is `name jsonb FORMAT JSON PATH path`, a fragment.
 func JSONColQuery(f Field[qt.RawJSON], path JSONPath) JSONColumn {
-	return JSONColumn{func(b *builder) {
-		b.ident(f.name)
-		b.write(" jsonb FORMAT JSON PATH ")
-		pathNode{colPath(path)}.render(b)
-	}, []string{f.name}}
+	p := colPath(path)
+	return JSONColumn{
+		render: func(b *builder) {
+			b.ident(f.name)
+			b.write(" jsonb FORMAT JSON PATH ")
+			pathNode{p}.render(b)
+		},
+		names: []string{f.name},
+		paths: []JSONPath{p},
+	}
 }
 
 // JSONColNested is NESTED PATH path COLUMNS (...): rows of a nested array.
 func JSONColNested(path JSONPath, cols ...JSONColumn) JSONColumn {
-	cols = slices.Clone(cols)
-	var names []string
-	for _, c := range cols {
-		names = append(names, c.names...)
+	if len(cols) == 0 {
+		return JSONColumn{err: fmt.Errorf("%w: NESTED PATH needs at least one column", ErrShape)}
 	}
-	return JSONColumn{func(b *builder) {
-		b.write("NESTED PATH ")
-		pathNode{colPath(path)}.render(b)
-		b.write(" COLUMNS (")
-		joinParts(b, len(cols), func(i int) { cols[i].render(b) })
-		b.write(")")
-	}, names}
+	cols = slices.Clone(cols)
+	p := colPath(path)
+	names := make([]string, 0, len(cols))
+	paths := []JSONPath{p}
+	for _, c := range cols {
+		if c.err != nil {
+			return JSONColumn{err: c.err}
+		}
+		if c.render == nil {
+			return JSONColumn{err: fmt.Errorf("%w: empty JSONColumn in NESTED PATH", ErrShape)}
+		}
+		names = append(names, c.names...)
+		paths = append(paths, c.paths...)
+	}
+	return JSONColumn{
+		render: func(b *builder) {
+			b.write("NESTED PATH ")
+			pathNode{p}.render(b)
+			b.write(" COLUMNS (")
+			joinParts(b, len(cols), func(i int) { cols[i].render(b) })
+			b.write(")")
+		},
+		names: names,
+		paths: paths,
+	}
 }
 
 // JSONTableFrom is JSON_TABLE(...) used as a row source.
@@ -365,11 +413,24 @@ func (t JSONTableFrom) colNames() []string {
 
 func (t JSONTableFrom) renderFrom(b *builder) {
 	b.need(PG17, "JSON_TABLE")
-	if t.alias == "" || len(t.cols) == 0 {
-		b.fail(fmt.Errorf("%w: JSON_TABLE needs an alias and at least one column", ErrShape))
+	if t.doc == nil || t.alias == "" || len(t.cols) == 0 {
+		b.fail(fmt.Errorf("%w: JSON_TABLE needs a document, alias and at least one column", ErrShape))
 		return
 	}
 	checkVars(b, t.path, t.passing)
+	for _, c := range t.cols {
+		if c.err != nil {
+			b.fail(c.err)
+			return
+		}
+		if c.render == nil {
+			b.fail(fmt.Errorf("%w: empty JSONColumn", ErrShape))
+			return
+		}
+		for _, p := range c.paths {
+			checkVars(b, p, t.passing)
+		}
+	}
 	b.write("JSON_TABLE(")
 	t.doc.render(b)
 	b.write(", ")

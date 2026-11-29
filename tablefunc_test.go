@@ -1,6 +1,7 @@
 package qlx_test
 
 import (
+	"errors"
 	"testing"
 
 	q "github.com/noobmaisfier/qlx"
@@ -32,5 +33,21 @@ func TestUndefinedNamedWindowIsRefused(t *testing.T) {
 	_, _, err := q.SQL(q.Dialect{Version: q.PG19}, q.Select(q.RowNumber().Over(w.Spec())).From(Orders))
 	if err == nil {
 		t.Fatal("window used without being defined must fail")
+	}
+}
+
+func TestTableFuncValidationFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+	x := q.NewField[int64]("x")
+	arr := q.NewParam[[]int64]()
+
+	nilCol := q.GenerateSeries(q.Val[int64](1), q.Val[int64](5)).As("s", nil)
+	if _, err := q.Render(d, q.Select(q.Val(1)).From(nilCol)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("TableFunc.As(nil): want ErrShape, got %v", err)
+	}
+
+	emptyOrd := q.Unnest(arr).As("u", x).WithOrdinality(q.NewField[int64](""))
+	if _, err := q.Render(d, q.Select(q.RefNum(emptyOrd, x)).From(emptyOrd)); !errors.Is(err, q.ErrInvalidIdent) {
+		t.Errorf("TableFunc.WithOrdinality(empty): want ErrInvalidIdent, got %v", err)
 	}
 }

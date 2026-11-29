@@ -21,6 +21,7 @@ type jsonCtor struct {
 	pairs     []JSONPair
 	items     []node
 	query     Query
+	isQuery   bool
 	absent    bool // ABSENT ON NULL (otherwise NULL ON NULL)
 	absentSet bool
 	unique    bool
@@ -30,6 +31,18 @@ type jsonCtor struct {
 }
 
 func (n jsonCtor) render(b *builder) {
+	if n.fn == "" {
+		b.fail(fmt.Errorf("%w: empty JSON constructor", ErrShape))
+		return
+	}
+	if n.isQuery && n.query == nil {
+		b.fail(fmt.Errorf("%w: JSON_ARRAY subquery must not be nil", ErrShape))
+		return
+	}
+	if n.isQuery && n.absentSet {
+		b.fail(fmt.Errorf("%w: ON NULL is not allowed on JSON_ARRAY subquery", ErrShape))
+		return
+	}
 	if n.filter != nil && (n.fn != "JSON_OBJECTAGG" && n.fn != "JSON_ARRAYAGG") {
 		b.fail(fmt.Errorf("%w: FILTER on %s", ErrShape, n.fn))
 		return
@@ -51,6 +64,10 @@ func (n jsonCtor) render(b *builder) {
 			return
 		}
 		joinParts(b, len(n.pairs), func(i int) {
+			if n.pairs[i].k == nil || n.pairs[i].v == nil {
+				b.fail(fmt.Errorf("%w: empty JSONPair", ErrShape))
+				return
+			}
 			b.write("(") // the grammar wants a c_expr here; parentheses make any expression one
 			n.pairs[i].k.render(b)
 			b.write(") VALUE ")
@@ -67,7 +84,7 @@ func (n jsonCtor) render(b *builder) {
 			joinParts(b, len(n.order), func(i int) { n.order[i].render(b) })
 		}
 	}
-	if n.absentSet && n.query == nil {
+	if n.absentSet && !n.isQuery {
 		if n.absent {
 			b.write(" ABSENT ON NULL")
 		} else {
@@ -128,7 +145,7 @@ func JSONArray(items ...Value) JSONArrayBuilder {
 
 // JSONArrayFrom is JSON_ARRAY(subquery): one array of the single column's rows.
 func JSONArrayFrom(q Query) JSONArrayBuilder {
-	return JSONArrayBuilder{jsonCtor{fn: "JSON_ARRAY", query: q, ret: "jsonb"}}
+	return JSONArrayBuilder{jsonCtor{fn: "JSON_ARRAY", query: q, isQuery: true, ret: "jsonb"}}
 }
 
 // JSONArrayAgg is the aggregate form.
@@ -183,6 +200,10 @@ type isJSONNode struct {
 }
 
 func (n isJSONNode) render(b *builder) {
+	if n.n == nil {
+		b.fail(fmt.Errorf("%w: empty IS JSON argument", ErrShape))
+		return
+	}
 	b.write("(")
 	n.n.render(b)
 	b.write(" IS ")
@@ -223,6 +244,10 @@ type jsonParseNode struct {
 
 func (n jsonParseNode) render(b *builder) {
 	b.need(PG17, "JSON()")
+	if n.arg == nil {
+		b.fail(fmt.Errorf("%w: empty JSON() builder", ErrShape))
+		return
+	}
 	b.write("JSON(")
 	n.arg.render(b)
 	if n.unique {
@@ -253,6 +278,10 @@ type jsonSerializeNode struct {
 
 func (n jsonSerializeNode) render(b *builder) {
 	b.need(PG17, "JSON_SERIALIZE")
+	if n.arg == nil {
+		b.fail(fmt.Errorf("%w: empty JSON_SERIALIZE argument", ErrShape))
+		return
+	}
 	b.write("JSON_SERIALIZE(")
 	n.arg.render(b)
 	if n.ret != "" {

@@ -1,6 +1,7 @@
 package qlx_test
 
 import (
+	"errors"
 	"testing"
 
 	q "github.com/noobmaisfier/qlx"
@@ -39,12 +40,24 @@ func TestXMLGolden(t *testing.T) { checkGolden(t, "xml", xmlCases()) }
 
 func TestXMLShapeErrors(t *testing.T) {
 	for name, st := range map[string]q.Statement{
-		"empty xmlforest":  q.Select(q.XMLForest().As("x")),
-		"empty xmlconcat":  q.Select(q.XMLConcat().As("x")),
-		"xmltable no cols": q.Select(Users.ID).From(q.XMLTable(q.Val("/a"), q.NewParam[qt.XML](), "t")),
+		"empty xmlforest":            q.Select(q.XMLForest().As("x")),
+		"empty xmlconcat":            q.Select(q.XMLConcat().As("x")),
+		"xmltable no cols":           q.Select(q.Val(1)).From(q.XMLTable(q.Val("/a"), q.NewParam[qt.XML](), "t")),
+		"xmlelement nil content":     q.Select(q.XMLElement("a").Content(nil).Expr().As("x")),
+		"xmlelement empty content":   q.Select(q.XMLElement("a").Content(q.Expr[string]{}).Expr().As("x")),
+		"xmlcolumn nil default":      q.Select(q.Val(1)).From(q.XMLTable(q.Val("/a"), q.NewParam[qt.XML](), "t", q.XMLColValue(q.NewField[string]("s"), q.PgText).Default(nil))),
+		"xmlcolumn empty default":    q.Select(q.Val(1)).From(q.XMLTable(q.Val("/a"), q.NewParam[qt.XML](), "t", q.XMLColValue(q.NewField[string]("s"), q.PgText).Default(q.Expr[string]{}))),
+		"zero xmlcolumn":             q.Select(q.Val(1)).From(q.XMLTable(q.Val("/a"), q.NewParam[qt.XML](), "t", q.XMLColumn{})),
+		"ordinality with path":       q.Select(q.Val(1)).From(q.XMLTable(q.Val("/a"), q.NewParam[qt.XML](), "t", q.XMLColOrdinality(q.NewField[int64]("n")).Path(q.Val("@n")))),
+		"ordinality with not null":   q.Select(q.Val(1)).From(q.XMLTable(q.Val("/a"), q.NewParam[qt.XML](), "t", q.XMLColOrdinality(q.NewField[int64]("n")).NotNull())),
+		"zero xmlattr in xmlforest":  q.Select(q.XMLForest(q.XMLAttr{}).As("x")),
+		"zero xmlattr in xmlelement": q.Select(q.XMLElement("a").Attrs(q.XMLAttr{}).Expr().As("x")),
+		"zero xmlparse":              q.Select(q.XMLParseBuilder{}.Expr().As("x")),
+		"zero xmlroot":               q.Select(q.XMLRootBuilder{}.Expr().As("x")),
+		"zero xmlserialize":          q.Select(q.XMLSerializeBuilder{}.Text().As("x")),
 	} {
-		if _, err := q.Render(q.Dialect{Version: q.PG19}, st); err == nil {
-			t.Errorf("%s rendered", name)
+		if _, err := q.Render(q.Dialect{Version: q.PG19}, st); !errors.Is(err, q.ErrShape) {
+			t.Errorf("%s: want ErrShape, got %v", name, err)
 		}
 	}
 }
