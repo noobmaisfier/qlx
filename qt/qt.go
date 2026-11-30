@@ -220,6 +220,17 @@ func Of[T any](v T) Opt[T] { return Opt[T]{V: v, Set: true} }
 // Unset returns an absent Opt.
 func Unset[T any]() Opt[T] { return Opt[T]{} }
 
+// OptSome lifts an Opt[T] into an Opt[Null[T]], holding Some(V) when set and
+// staying unset otherwise. It bridges an optional non-null input (a query
+// filter, or an assignment without NULL clearing) to a nullable column's EqIf,
+// GtIf, BetweenIf, ToIf, and ToOrDefault methods.
+func OptSome[T any](o Opt[T]) Opt[Null[T]] {
+	if !o.Set {
+		return Opt[Null[T]]{}
+	}
+	return Opt[Null[T]]{V: Some(o.V), Set: true}
+}
+
 // FromPtr turns a pointer into a Null: nil is NULL, otherwise a copy of the
 // pointed-to value. It is the bridge from APIs that model optionality with
 // pointers (JSON payloads, protobuf) to QLX's explicit Null[T].

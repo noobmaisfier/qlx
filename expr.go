@@ -720,6 +720,11 @@ func (c colOps[T]) ToOrDefault(o qt.Opt[T]) DefaultingAssignment {
 // the column.
 type DefaultingAssignment struct{ a Assignment }
 
+// Assignment returns the underlying Assignment so callers can include
+// ToOrDefault values in custom RowAssigner slices (such as pgxexec.InsertMany
+// and InsertManyReturning).
+func (d DefaultingAssignment) Assignment() Assignment { return d.a }
+
 // RowValue is what a row of values accepts: an Assignment or a
 // DefaultingAssignment.
 type RowValue interface{ rowAssignment() Assignment }

@@ -104,3 +104,37 @@ func TestDateClockOptionalPredicates(t *testing.T) {
 		})
 	}
 }
+
+func TestOptSomeNullableColumn(t *testing.T) {
+	compareAt := q.NewNumCol[qt.Null[int64]](Users.TableRef, "compare_at_cents")
+	unset := qt.Unset[int64]()
+
+	cases := []struct {
+		name string
+		st   q.Statement
+		want string
+		args int
+	}{
+		{"eq unset", q.Select(Users.ID).From(Users).Where(compareAt.EqIf(qt.OptSome(unset))), "", 0},
+		{"eq set", q.Select(Users.ID).From(Users).Where(compareAt.EqIf(qt.OptSome(qt.Of[int64](1999)))), `WHERE "users"."compare_at_cents" = $1`, 1},
+		{"between partial", q.Select(Users.ID).From(Users).Where(compareAt.BetweenIf(qt.OptSome(qt.Of[int64](500)), qt.OptSome(unset))), `WHERE "users"."compare_at_cents" >= $1`, 1},
+		{"when set", q.Select(Users.ID).From(Users).Where(q.When(qt.OptSome(qt.Of[int64](0)), compareAt.Ne)), `WHERE "users"."compare_at_cents" <> $1`, 1},
+		{"update ToIf set", q.Update(Users).Set(Users.Tier.To("pro"), Users.Nickname.ToIf(qt.OptSome(qt.Of("ada")))).Where(Users.ID.Eq(1)), `SET "tier" = $1, "nickname" = $2`, 3},
+		{"update ToIf unset", q.Update(Users).Set(Users.Tier.To("pro"), Users.Nickname.ToIf(qt.OptSome(qt.Unset[string]()))).Where(Users.ID.Eq(1)), `SET "tier" = $1 WHERE`, 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			st, args := renderIf(t, c.st)
+			if c.want == "" {
+				if strings.Contains(st.SQL, "WHERE") {
+					t.Fatalf("want no WHERE, got %s", st.SQL)
+				}
+			} else if !strings.Contains(st.SQL, c.want) {
+				t.Fatalf("got %s\nwant …%s…", st.SQL, c.want)
+			}
+			if len(args) != c.args {
+				t.Fatalf("args = %d, want %d (%v)", len(args), c.args, args)
+			}
+		})
+	}
+}

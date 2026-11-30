@@ -108,3 +108,27 @@ func TestToIfOnConflictAndMerge(t *testing.T) {
 		t.Errorf("DoUpdate: %s %v", st.SQL, args)
 	}
 }
+
+type defaultingRow []q.Assignment
+
+func (r defaultingRow) Assignments() []q.Assignment { return r }
+
+func TestDefaultingAssignment(t *testing.T) {
+	rows := []q.RowAssigner{
+		defaultingRow{
+			Users.Email.To("a@b.c"),
+			Users.Tier.ToOrDefault(qt.Of("pro")).Assignment(),
+		},
+		defaultingRow{
+			Users.Email.To("d@e.f"),
+			Users.Tier.ToOrDefault(qt.Unset[string]()).Assignment(),
+		},
+	}
+	st, args := renderIf(t, q.InsertInto(Users).Values(rows...))
+	if !strings.Contains(st.SQL, `VALUES ($1, $2), ($3, DEFAULT)`) {
+		t.Fatalf("Rows with DefaultingAssignment.Assignment(): %s", st.SQL)
+	}
+	if len(args) != 3 || args[0] != "a@b.c" || args[1] != "pro" || args[2] != "d@e.f" {
+		t.Fatalf("args = %v", args)
+	}
+}

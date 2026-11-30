@@ -9,7 +9,7 @@ columns cannot receive a plain value, and a required `INSERT` column cannot be
 forgotten. The analyzer catches the SQL mistakes the Go compiler cannot, and a
 real `PREPARE` checks the rest in tests.
 
-> **Status: general availability.** Current release: `v1.5.0`. The core,
+> **Status: general availability.** Current release: `v1.6.0`. The core,
 > generator, executor and analyzer are verified on PostgreSQL 16, 17, 18 and
 > 19. See [Verification](#verification) for what has been run.
 
@@ -591,7 +591,9 @@ users, err := client.All[UserRow](ctx,
 
 An `...If` predicate is a real `WHERE` predicate only when its `qt.Opt` is set.
 `NeIf`, `InIf`, `IsNullIf`, `GtIf`/`GteIf`/`LtIf`/`LteIf` and `BetweenIf` cover
-the other comparisons; `BetweenIf` keeps whichever bounds are set. On text,
+the other comparisons; `BetweenIf` keeps whichever bounds are set. On a
+nullable column (`Col[qt.Null[T]]`), use `qt.OptSome(filter.X)` to lift a
+`qt.Opt[T]` filter to `qt.Opt[qt.Null[T]]`. On text,
 `ContainsIf`, `ContainsFoldIf`, `HasPrefixIf`, `LikeIf` and `ILikeIf` also treat
 an empty string as absent. `InIf` with a list that is set but empty matches
 nothing (`FALSE`), like `In`. `q.When(opt, func(v T) Pred)` handles anything
@@ -781,8 +783,8 @@ regression case.
 
 The root module has no third-party dependencies. Anything that needs one lives
 in its own module, so your `go.mod` only gains what you import. The published
-modules are tagged separately (`v1.5.0`, `analyzer/v1.5.0`,
-`pgxexec/v1.5.0`, `otelqlx/v1.5.0`, `qjson/validator/v1.5.0`);
+modules are tagged separately (`v1.6.0`, `analyzer/v1.6.0`,
+`pgxexec/v1.6.0`, `otelqlx/v1.6.0`, `qjson/validator/v1.6.0`);
 `bench` is internal and is not released.
 
 ## Types in custom structs
@@ -1182,7 +1184,7 @@ your `-targets` is caught by V009 and by the renderer.
 | Analyzer | real `analysistest`, including Go 1.27 generic methods |
 | Executor | integration suite green on all four majors |
 
-GitHub Actions runs on the PostgreSQL 16–19 matrix (`postgres:16`..`postgres:19`), including the `v1.5.0` release.
+GitHub Actions runs on the PostgreSQL 16–19 matrix (`postgres:16`..`postgres:19`), including the `v1.6.0` release.
 
 ## Documentation
 

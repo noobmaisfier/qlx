@@ -3,6 +3,17 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.6.0 - 2026-11-30
+
+### Added
+
+- **`qt.OptSome`**: added `qt.OptSome[T any](o Opt[T]) Opt[Null[T]]` to lift an optional non-null input (`qt.Opt[T]`) into `qt.Opt[qt.Null[T]]` with `qt.Some(o.V)` when set, bridging `EqIf`, `GtIf`, `BetweenIf`, `ToIf`, `ToOrDefault`, and `q.When` on nullable columns.
+- **`DefaultingAssignment.Assignment`**: exported `(d DefaultingAssignment) Assignment() Assignment` so `ToOrDefault` values can be included in custom `RowAssigner` implementations (`pgxexec.InsertMany` / `InsertManyReturning`) without loosening `Set(...)` compile-time checks.
+
+### Docs
+
+- Documented `qt.OptSome` in `README.md` and `llms-full.txt`.
+
 ## v1.5.0 - 2026-11-29
 
 ### Added

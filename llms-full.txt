@@ -303,7 +303,7 @@ QLX provides first-class Go representations for PostgreSQL data types. Never use
 - `qt.Opt[T]`: Models dynamic filter / PATCH argument presence or absence. Implements `encoding.TextUnmarshaler` (except `Opt[Null[T]]`).
   - `qt.Of(v)`: Field provided.
   - `qt.Unset[T]()`: Field omitted.
-  - Methods: `.Set`, `.V`, `.IsSet()`, `.IsZero()`, `.String()` (implements `fmt.Stringer`: `%v` prints `"unset"` or formatted value).
+  - Methods: `.Set`, `.V`, `.IsSet()`, `.IsZero()`, `.String()` (implements `fmt.Stringer`: `%v` prints `"unset"` or formatted value); helper `qt.OptSome(o)` lifts `qt.Opt[T]` to `qt.Opt[qt.Null[T]]` using `qt.Some(V)` when set (bridges optional non-null inputs to a nullable column's `EqIf`, `GtIf`, `BetweenIf`, `ToIf`, `ToOrDefault`, or `q.When`).
 - `qt.Opt[qt.Null[T]]`: Models HTTP PATCH three-state updates.
   - `qt.Unset[qt.Null[T]]()`: Omitted in JSON -> Keep database column untouched.
   - `qt.Of(qt.None[T]())`: JSON is `null` -> Update column to SQL NULL.

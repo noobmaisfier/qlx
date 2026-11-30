@@ -136,3 +136,18 @@ func TestNullCharScanAndJSONWhitespace(t *testing.T) {
 		t.Fatalf("Null[S].UnmarshalJSON must not leak stale fields: %+v %v", n2, err)
 	}
 }
+
+func TestOptSome(t *testing.T) {
+	if got := qt.OptSome(qt.Unset[int64]()); got.Set || got.V.Valid {
+		t.Fatalf("OptSome(Unset) = %+v, want unset", got)
+	}
+	if got := qt.OptSome(qt.Of(int64(42))); !got.Set || !got.V.Valid || got.V.V != 42 {
+		t.Fatalf("OptSome(Of(42)) = %+v, want set Some(42)", got)
+	}
+	if got := qt.OptSome(qt.Of(int64(0))); !got.Set || !got.V.Valid || got.V.V != 0 {
+		t.Fatalf("OptSome(Of(0)) = %+v, want set Some(0)", got)
+	}
+	if got := qt.OptSome(qt.Of("")); !got.Set || !got.V.Valid || got.V.V != "" {
+		t.Fatalf("OptSome(Of(\"\")) = %+v, want set Some(\"\")", got)
+	}
+}
