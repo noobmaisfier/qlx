@@ -70,7 +70,6 @@ func TestGenerateShape(t *testing.T) {
 		"qlx.ArrayCol[string]", // text[]
 		"qlx.JSONBCol[qt.Null[qt.JSONB[json.RawMessage]]]",
 		"func (t MembersT) ReturningAll() []qlx.ReturningItem",
-		"Deprecated: prefer InsertInto(...).Row(...) or qlx.RowValues(...)",
 		"func NewMemberInsert(",
 		"Required: []string{",
 	} {

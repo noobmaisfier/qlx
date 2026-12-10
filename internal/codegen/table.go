@@ -258,7 +258,7 @@ func (g *tableGen) emit(f *file, nm *namer) {
 func (g *tableGen) emitInsert(f *file, nm *namer) {
 	ins := nm.take(g.row+"Insert", "")
 	newIns := nm.take("New"+ins, "")
-	f.p("// %s is a row to insert. Build it with %s, which takes the columns\n// that have no default, then chain setters for the rest.\n//\n// Deprecated: prefer InsertInto(...).Row(...) or qlx.RowValues(...) with\n// To, ToOrDefault and ToX (checked by qlxvet V008); scheduled for removal in v2.\ntype %s struct{ as []qlx.Assignment }\n\n", ins, newIns, ins)
+	f.p("// %s is a row to insert. Build it with %s, which takes the columns\n// that have no default, then chain setters for the rest. For DTOs carrying\n// qt.Opt fields, SQL expressions (ToX), or symmetric bulk inserts, prefer\n// InsertInto(...).Row(...) or qlx.RowValues(...).\ntype %s struct{ as []qlx.Assignment }\n\n", ins, newIns, ins)
 	var params []string
 	var sets []string
 	taken := map[string]bool{}
@@ -273,7 +273,7 @@ func (g *tableGen) emitInsert(f *file, nm *namer) {
 			sets = append(sets, g.sym+"."+c.field+".To("+p+")")
 		}
 	}
-	f.p("// %s starts an insert with its required columns.\n//\n// Deprecated: prefer InsertInto(...).Row(...) or qlx.RowValues(...) with\n// To, ToOrDefault and ToX (checked by qlxvet V008); scheduled for removal in v2.\nfunc %s(%s) %s {\n\treturn %s{as: []qlx.Assignment{%s}}\n}\n\n",
+	f.p("// %s starts an insert with its required columns.\nfunc %s(%s) %s {\n\treturn %s{as: []qlx.Assignment{%s}}\n}\n\n",
 		newIns, newIns, strings.Join(params, ", "), ins, ins, strings.Join(sets, ", "))
 	for _, c := range g.cols {
 		if !c.settable || c.required {

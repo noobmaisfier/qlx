@@ -12,10 +12,6 @@ code that compiled, or produced a value, before behave differently.
 - **`qlx.SelectExists` & `pgxexec.Exists`**: added `qlx.SelectExists(from FromItem, where ...Pred) SelectQuery` (`SELECT EXISTS (SELECT 1 FROM ... WHERE ...)`) and `pgxexec.Exists` / `(*Client).Exists` / `(*Tx).Exists`.
 - **`pgxexec.ExecAffected` & `ExecOne`**: added `ExecAffected` (returning `tag.RowsAffected()`) and `ExecOne` (returning `pgx.ErrNoRows` on 0 affected rows and `pgx.ErrTooManyRows` on >1) at package level and on `*Client` and `*Tx`.
 
-### Deprecated
-
-- **Generated `<Row>Insert` & `New<Row>Insert`**: marked deprecated (scheduled for removal in v2). Prefer `InsertInto(...).Row(...)` and `qlx.RowValues(...)` with `To`, `ToOrDefault`, and `ToX`, which support DTOs (`qt.Opt`), keep columns symmetric in `InsertMany`, and are checked by `qlxvet` `V008`; `New<Row>Insert` remains an optional shortcut for simple hand-written concrete inserts.
-
 ### Changed
 
 - **`analyzer/qlxvet`**:

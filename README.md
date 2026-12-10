@@ -468,10 +468,11 @@ ids, err := client.InsertManyReturning[int64](ctx,
 ```
 
 `.Row(...)` and `q.RowValues(...)` are the recommended, complete, and safest
-APIs for inserts (DTOs with `qt.Opt` as well as bulk writes). Generated
-`New<Table>Insert` / `<Table>Insert` builders are deprecated (scheduled for
-removal in v2) and remain only as an optional shortcut for simple hand-written
-inserts with concrete Go values.
+APIs for inserts (DTOs with `qt.Opt`, `ToOrDefault`, `ToX`, and bulk writes,
+checked by `qlxvet` `V008`). Generated `New<Table>Insert` / `<Table>Insert`
+builders remain available as an optional shortcut for simple hand-written
+inserts with concrete Go values when you want the Go compiler to require the
+mandatory columns directly.
 
 To reuse the same column projection across `Select` and `Returning` (without
 losing `qlxvet` `V018` checking), declare a `q.Cols(...)` list (aggregates and
