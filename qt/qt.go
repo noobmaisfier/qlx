@@ -240,3 +240,21 @@ func FromPtr[T any](p *T) Null[T] {
 	}
 	return Null[T]{V: *p, Valid: true}
 }
+
+// Parse decodes text into T via (*T).UnmarshalText. For generated ID aliases
+// such as db.UserID, qt.Parse[db.UserID](s) infers the pointer constraint
+// automatically without naming the underlying IDSpace marker, while preserving
+// cross-table validation (ErrBadID). It also works for any other type whose
+// pointer implements encoding.TextUnmarshaler (Date, TimeOfDay, Interval,
+// netip.Addr, ...).
+func Parse[T any, PT interface {
+	*T
+	encoding.TextUnmarshaler
+}](s string) (T, error) {
+	var v T
+	if err := PT(&v).UnmarshalText([]byte(s)); err != nil {
+		var zero T
+		return zero, err
+	}
+	return v, nil
+}

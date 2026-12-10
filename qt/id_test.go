@@ -208,6 +208,42 @@ func TestIDNoAllocs(t *testing.T) {
 	}
 }
 
+type (
+	testAliasA = ID[spaceA]
+	testAliasB = ID[spaceB]
+)
+
+func TestParse(t *testing.T) {
+	idKey.Store(nil)
+	if _, err := Parse[testAliasA]("11111111111"); !errors.Is(err, ErrIDKey) {
+		t.Fatalf("Parse without key: got %v, want ErrIDKey", err)
+	}
+
+	setTestKey(t)
+	want := IDOf[spaceA](42)
+	got, err := Parse[testAliasA](want.String())
+	if err != nil {
+		t.Fatalf("Parse[testAliasA]: %v", err)
+	}
+	if got != want {
+		t.Fatalf("Parse[testAliasA] = %v, want %v", got, want)
+	}
+	if _, err := Parse[testAliasB](want.String()); !errors.Is(err, ErrBadID) {
+		t.Fatalf("cross-table Parse accepted: %v", err)
+	}
+	if _, err := Parse[testAliasA]("not-an-id"); !errors.Is(err, ErrBadID) {
+		t.Fatalf("malformed Parse: %v", err)
+	}
+
+	d, err := Parse[Date]("2026-12-10")
+	if err != nil || d.String() != "2026-12-10" {
+		t.Fatalf("Parse[Date] = (%v, %v)", d, err)
+	}
+	if _, err := Parse[Date]("bad-date"); err == nil {
+		t.Fatalf("expected error for invalid Date")
+	}
+}
+
 func BenchmarkIDEncode(b *testing.B) {
 	setTestKey(b)
 	id := IDOf[spaceA](123456789)

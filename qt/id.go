@@ -45,7 +45,10 @@ func (i ID[S]) Int64() int64 { return i.n }
 // IsZero reports whether the id is 0 (the zero value, "no id yet").
 func (i ID[S]) IsZero() bool { return i.n == 0 }
 
-// ParseID decodes the text form.
+// ParseID decodes the text form for an explicit IDSpace marker. Callers
+// holding a generated alias such as db.UserID can use Parse[db.UserID](s)
+// instead, which delegates to the same UnmarshalText check without naming the
+// marker type.
 func ParseID[S IDSpace](s string) (ID[S], error) {
 	var i ID[S]
 	err := i.UnmarshalText([]byte(s))

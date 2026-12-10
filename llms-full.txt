@@ -344,7 +344,7 @@ type UserID = qt.ID[UserSpace]
 // Usage:
 id := qt.IDOf[UserSpace](42)
 encoded := id.String() // 11-char base58 string, e.g. "7mQp3VxK9cE"
-parsed, err := qt.ParseID[UserSpace](encoded)
+parsed, err := qt.Parse[UserID](encoded) // or qt.ParseID[UserSpace](encoded)
 rawInt := parsed.Int64()
 ```
 

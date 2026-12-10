@@ -1146,7 +1146,7 @@ users, err := client.All[UserSummary](ctx,
 
 b, _ := json.Marshal(users) // [{"id":"7mQp3VxK9cE","email":"ada@example.com"}]
 
-id, err := qt.ParseID[db.UsersIDSpace](r.PathValue("id"))
+id, err := qt.Parse[db.UserID](r.PathValue("id")) // or qt.ParseID[db.UsersIDSpace](...)
 if errors.Is(err, qt.ErrBadID) {
     // 404: malformed, forged, or an id from another table
 }
