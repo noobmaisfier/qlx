@@ -601,7 +601,8 @@ func (c *checker) descend(e ast.Expr, outer *scope) {
 
 func (c *checker) scopeCheck(root *ast.CallExpr, links []link, fn *types.Func, outer *scope) {
 	sc := outer.clone()
-	if !isFunc(fn, "Select") && len(root.Args) > 0 {
+	selectExists := isFunc(fn, "SelectExists")
+	if !isFunc(fn, "Select") && !selectExists && len(root.Args) > 0 {
 		if v := c.tableVar(root.Args[0]); v != nil {
 			sc.tables[v] = true
 			if c.isAliasObj(v) {
@@ -627,63 +628,37 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, fn *types.Func, o
 			}
 		}
 	}
-	check := func(args []ast.Expr) {
-		for _, a := range args {
-			ast.Inspect(a, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.CallExpr:
-					r, _ := chain(n)
-					rf := c.callee(r)
-					if isFunc(rf, "Select") || isFunc(rf, "SelectExists") || isFunc(rf, "Update") || isFunc(rf, "DeleteFrom") || isFunc(rf, "InsertInto") {
-						c.chainChecks(n, sc)
-						return false
-					}
-				case *ast.SelectorExpr:
-					if sc.unknown {
-						return true
-					}
-					if !c.isFieldSel(n) {
-						return true // a method value such as Users.As, not a column
-					}
-					if v := c.tableVar(n.X); v != nil && !sc.tables[v] && !c.declaredInside(v, root) {
-						if sc.aliased && !c.isKnownTable(v) {
-							return true // an alias is in scope and v may be spelled the same: not sure
-						}
-						c.report(n, "V006", "column "+types.ExprString(n)+" belongs to table variable "+v.Name()+", which is not in this query's FROM/JOIN scope")
-					}
+	if selectExists {
+		// SelectExists(from, where...) puts `from` in scope only for its own
+		// inner WHERE predicates, not for clauses chained onto the outer query.
+		inner := sc.clone()
+		if len(root.Args) > 0 {
+			if v := c.tableVar(root.Args[0]); v != nil {
+				inner.tables[v] = true
+				if c.isAliasObj(v) {
+					inner.aliased = true
 				}
-				return true
-			})
+			} else {
+				inner.unknown = true
+			}
 		}
+		c.checkScopeArgs(root, root.Args, inner)
+	} else {
+		c.checkScopeArgs(root, root.Args, sc)
 	}
-	check(root.Args)
 	for _, l := range links {
 		if scopeAdders[l.name] {
 			// join items may be nested queries; still descend for those
 			for _, a := range l.call.Args {
 				c.descend(a, sc)
 			}
-			if l.name == "Join" || strings.HasSuffix(l.name, "Join") {
-				continue
-			}
 			continue
 		}
-		check(l.call.Args)
+		c.checkScopeArgs(root, l.call.Args, sc)
 	}
 }
 
-// scopeCheckExistsArgs runs V006 on pgxexec.Exists / Client.Exists / Tx.Exists,
-// where args[0] is the FROM item and args[1:] are WHERE predicates.
-func (c *checker) scopeCheckExistsArgs(root *ast.CallExpr, args []ast.Expr, outer *scope) {
-	sc := outer.clone()
-	if v := c.tableVar(args[0]); v != nil {
-		sc.tables[v] = true
-		if c.isAliasObj(v) {
-			sc.aliased = true
-		}
-	} else {
-		sc.unknown = true
-	}
+func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope) {
 	for _, a := range args {
 		ast.Inspect(a, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -700,7 +675,7 @@ func (c *checker) scopeCheckExistsArgs(root *ast.CallExpr, args []ast.Expr, oute
 				}
 				if v := c.tableVar(n.X); v != nil && !sc.tables[v] && !c.declaredInside(v, root) {
 					if sc.aliased && !c.isKnownTable(v) {
-						return true
+						return true // an alias is in scope and v may be spelled the same: not sure
 					}
 					c.report(n, "V006", "column "+types.ExprString(n)+" belongs to table variable "+v.Name()+", which is not in this query's FROM/JOIN scope")
 				}
@@ -708,6 +683,21 @@ func (c *checker) scopeCheckExistsArgs(root *ast.CallExpr, args []ast.Expr, oute
 			return true
 		})
 	}
+}
+
+// scopeCheckExistsArgs runs V006 on pgxexec.Exists / Client.Exists / Tx.Exists,
+// where args[0] is the FROM item and args[1:] are WHERE predicates.
+func (c *checker) scopeCheckExistsArgs(root *ast.CallExpr, args []ast.Expr, outer *scope) {
+	sc := outer.clone()
+	if v := c.tableVar(args[0]); v != nil {
+		sc.tables[v] = true
+		if c.isAliasObj(v) {
+			sc.aliased = true
+		}
+	} else {
+		sc.unknown = true
+	}
+	c.checkScopeArgs(root, args, sc)
 }
 
 // declaredInside is true for variables declared within the chain itself

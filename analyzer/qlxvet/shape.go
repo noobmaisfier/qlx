@@ -244,6 +244,8 @@ func (c *checker) outWidth(e ast.Expr) (int, bool) {
 			return 0, false
 		}
 		return len(root.Args), true
+	case isFunc(fn, "SelectExists"):
+		return 1, true
 	case isFunc(fn, "Union"), isFunc(fn, "Intersect"), isFunc(fn, "Except"):
 		if len(root.Args) == 2 && !spread(root) {
 			return c.outWidth(root.Args[0])

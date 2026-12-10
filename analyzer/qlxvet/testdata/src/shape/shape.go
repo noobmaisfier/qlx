@@ -198,9 +198,12 @@ func bulkAndErgonomics(cl *pgxexec.Client, tx *pgxexec.Tx, rows []q.RowAssigner)
 	use(q.RowValues(Users.Email.ToOrDefault(qt.Of("a"))))                             // want `V008 INSERT INTO users sets required column email with ToOrDefault`
 	use(q.RowValues(Users.Email.To("a"), Users.Tier.ToOrDefault(qt.Unset[string]()))) // fine
 
-	// SelectExists & pgxexec.Exists V006 scope checks.
+	// SelectExists & pgxexec.Exists V006 scope checks and V013 width checks.
 	use(q.SelectExists(Users, Users.ID.Eq(1)))                                                                  // fine
 	use(q.SelectExists(Users, Orders.ID.Eq(1)))                                                                 // want `V006`
+	use(q.SelectExists(Users).Where(Users.ID.Eq(1)))                                                            // want `V006`
+	use(q.Union(q.SelectExists(Users), q.Select(Users.ID, Users.Email).From(Users)))                            // want `V013 Union operands have 1 and 2 columns`
+	use(q.InsertInto(Users).Columns(Users.Email, Users.Tier).FromQuery(q.SelectExists(Users)))                  // want `V013 INSERT names 2 columns but the query produces 1`
 	_, _ = pgxexec.Exists(nil, nil, nil, Users, Users.ID.Eq(1))                                                 // fine
 	_, _ = pgxexec.Exists(nil, nil, nil, Users, Orders.ID.Eq(1))                                                // want `V006`
 	_, _ = cl.Exists(nil, Users, Orders.ID.Eq(1))                                                               // want `V006`
