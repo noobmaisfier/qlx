@@ -545,3 +545,59 @@ func TestFingerprintIgnoresSearchPath(t *testing.T) {
 		}
 	})
 }
+
+func TestExistsAndExecHelpers(t *testing.T) {
+	p := pool(t)
+	d := q.Dialect{Version: q.PG18}
+	inRollbackTx(t, p, func(ctx context.Context, tx pgx.Tx) {
+		if _, err := pgxexec.Exists(ctx, tx, d, nil); !errors.Is(err, q.ErrShape) {
+			t.Fatalf("Exists(nil): want ErrShape, got %v", err)
+		}
+		ok, err := pgxexec.Exists(ctx, tx, d, fx.Users, fx.Users.Email.Eq("zzex-1@example.com"))
+		if err != nil || ok {
+			t.Fatalf("Exists before insert: ok=%v err=%v", ok, err)
+		}
+		rows := []q.RowAssigner{
+			q.RowValues(fx.Users.Email.To("zzex-1@example.com"), fx.Users.Tier.ToOrDefault(qt.Of("pro"))),
+			q.RowValues(fx.Users.Email.To("zzex-2@example.com"), fx.Users.Tier.ToOrDefault(qt.Unset[string]())),
+		}
+		cols := q.Cols(fx.Users.Email, fx.Users.Tier)
+		got, err := pgxexec.InsertManyReturning[q.Tuple2[string, string]](ctx, tx, d,
+			q.InsertInto(fx.Users).Returning(cols.Returning()...), rows, pgxexec.BulkOptions{})
+		if err != nil || len(got) != 2 || got[0].V2 != "pro" || got[1].V2 != "free" {
+			t.Fatalf("InsertManyReturning with RowValues+Cols: got=%+v err=%v", got, err)
+		}
+		ok, err = pgxexec.Exists(ctx, tx, d, fx.Users, fx.Users.Email.Eq("zzex-1@example.com"), fx.Users.Tier.EqIf(qt.Of("pro")))
+		if err != nil || !ok {
+			t.Fatalf("Exists after insert: ok=%v err=%v", ok, err)
+		}
+		ok, err = pgxexec.Exists(ctx, tx, d, fx.Users, fx.Users.Email.Eq("zzex-1@example.com"), fx.Users.Tier.EqIf(qt.Unset[string]()))
+		if err != nil || !ok {
+			t.Fatalf("Exists with unset EqIf: ok=%v err=%v", ok, err)
+		}
+
+		// ExecAffected: 0, 1, 2
+		n, err := pgxexec.ExecAffected(ctx, tx, render(t, q.Update(fx.Users).Set(fx.Users.Balance.To(10)).Where(fx.Users.Email.Eq("zzex-missing"))))
+		if err != nil || n != 0 {
+			t.Fatalf("ExecAffected 0: n=%d err=%v", n, err)
+		}
+		n, err = pgxexec.ExecAffected(ctx, tx, render(t, q.Update(fx.Users).Set(fx.Users.Balance.To(10)).Where(fx.Users.Email.HasPrefix("zzex-"))))
+		if err != nil || n != 2 {
+			t.Fatalf("ExecAffected 2: n=%d err=%v", n, err)
+		}
+
+		// ExecOne: 0 -> ErrNoRows, 2 -> ErrTooManyRows, 1 -> nil
+		err = pgxexec.ExecOne(ctx, tx, render(t, q.DeleteFrom(fx.Users).Where(fx.Users.Email.Eq("zzex-missing"))))
+		if !pgxexec.IsNoRows(err) {
+			t.Fatalf("ExecOne 0: want ErrNoRows, got %v", err)
+		}
+		err = pgxexec.ExecOne(ctx, tx, render(t, q.Update(fx.Users).Set(fx.Users.Balance.To(99)).Where(fx.Users.Email.HasPrefix("zzex-"))))
+		if !errors.Is(err, pgx.ErrTooManyRows) {
+			t.Fatalf("ExecOne 2: want ErrTooManyRows, got %v", err)
+		}
+		err = pgxexec.ExecOne(ctx, tx, render(t, q.DeleteFrom(fx.Users).Where(fx.Users.Email.Eq("zzex-1@example.com"))))
+		if err != nil {
+			t.Fatalf("ExecOne 1: %v", err)
+		}
+	})
+}

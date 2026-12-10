@@ -49,6 +49,52 @@ func Exec(ctx context.Context, db Querier, st qlx.Stmt, binds ...qlx.Binding) (p
 	return db.Exec(ctx, st.SQL, args...)
 }
 
+// ExecAffected runs a statement that returns no rows and reports how many rows
+// PostgreSQL affected (tag.RowsAffected()).
+func ExecAffected(ctx context.Context, db Querier, st qlx.Stmt, binds ...qlx.Binding) (int64, error) {
+	tag, err := Exec(ctx, db, st, binds...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ExecOne runs a statement that returns no rows and requires exactly one
+// affected row. It returns pgx.ErrNoRows when zero rows were affected and
+// pgx.ErrTooManyRows when more than one row was affected.
+//
+// Outside an explicit transaction, PostgreSQL has already committed the
+// statement before pgx.ErrTooManyRows is returned; run the statement inside
+// InTx when a multi-row match must be rolled back.
+func ExecOne(ctx context.Context, db Querier, st qlx.Stmt, binds ...qlx.Binding) error {
+	n, err := ExecAffected(ctx, db, st, binds...)
+	if err != nil {
+		return err
+	}
+	return checkAffectedOne(n)
+}
+
+func checkAffectedOne(n int64) error {
+	switch n {
+	case 0:
+		return pgx.ErrNoRows
+	case 1:
+		return nil
+	default:
+		return pgx.ErrTooManyRows
+	}
+}
+
+// Exists reports whether any row matches where in from, using
+// SELECT EXISTS (SELECT 1 FROM ... WHERE ...).
+func Exists(ctx context.Context, db Querier, d qlx.Dialect, from qlx.FromItem, where ...qlx.Pred) (bool, error) {
+	st, err := qlx.Render(d, qlx.SelectExists(from, where...))
+	if err != nil {
+		return false, err
+	}
+	return One[bool](ctx, db, st)
+}
+
 // TxStarter is satisfied by *pgxpool.Pool and *pgx.Conn.
 type TxStarter interface {
 	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
@@ -190,7 +236,7 @@ func IsCheck(err error, constraint string) bool {
 // IsSerialization reports a serialization failure (40001) or deadlock (40P01).
 func IsSerialization(err error) bool { return retryable(err) }
 
-// IsNoRows reports pgx.ErrNoRows, which One returns for an empty result.
+// IsNoRows reports pgx.ErrNoRows, which One and ExecOne return when zero rows match.
 func IsNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 
 // ---------------------------------------------------------------------------

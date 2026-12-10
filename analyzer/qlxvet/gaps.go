@@ -285,7 +285,7 @@ func (c *checker) gapChain(call *ast.CallExpr, stack []ast.Node) {
 	if fn == nil {
 		return
 	}
-	complete := handedOn(call, stack)
+	complete := c.handedOn(call, stack)
 	switch {
 	case isFunc(fn, "Grant"), isFunc(fn, "Revoke"):
 		c.grantShape(fn.Name() == "Revoke", root, links, complete)

@@ -55,6 +55,10 @@ func TestCompileFailCorpus(t *testing.T) {
 		{"ToOrDefault in an UPDATE SET", `_ = q.Update(fx.Users).Set(fx.Users.Tier.ToOrDefault(qt.Unset[string]()))`, "DefaultingAssignment"},
 		{"ToOrDefault in ON CONFLICT DO UPDATE", `_ = q.InsertInto(fx.Users).Row(fx.Users.Email.To("a")).OnConflict(fx.Users.Email).DoUpdate(fx.Users.Tier.ToOrDefault(qt.Unset[string]()))`, "DefaultingAssignment"},
 		{"function result of the wrong type in a typed slot", `var x q.Expr[string] = q.CountAll(); _ = x`, "cannot use"},
+		{"control: RowValues accepts To and ToOrDefault", `_ = q.RowValues(fx.Users.Email.To("a"), fx.Users.Tier.ToOrDefault(qt.Unset[string]()))`, ""},
+		{"control: Cols accepts columns and aliases", `c := q.Cols(fx.Users.ID, fx.Users.Email.As("mail")); _ = q.Select(c.Select()...).From(fx.Users); _ = q.InsertInto(fx.Users).Row(fx.Users.Email.To("a")).Returning(c.Returning()...)`, ""},
+		{"aggregate in Cols", `_ = q.Cols(q.CountAll())`, "ColItem"},
+		{"OLD in Cols", `_ = q.Cols(fx.Accounts.Balance.Old())`, "ColItem"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

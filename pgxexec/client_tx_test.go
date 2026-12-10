@@ -11,6 +11,7 @@ import (
 	q "github.com/noobmaisfier/qlx"
 	fx "github.com/noobmaisfier/qlx/fixture"
 	"github.com/noobmaisfier/qlx/pgxexec"
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 // client connects with the test DSN and removes the rows these tests insert.
@@ -153,5 +154,78 @@ func TestClientRunPipeline(t *testing.T) {
 	y, err2 := b.Get()
 	if err1 != nil || err2 != nil || x.V1 != 1 || y.V1 != 2 {
 		t.Errorf("%v %v %v %v", x, y, err1, err2)
+	}
+}
+
+func TestClientAndTxExistsAndExecHelpers(t *testing.T) {
+	tr := &countTracer{}
+	shapes := q.NewShapeCache(64)
+	c := client(t, pgxexec.ConnectOptions{Tracer: tr, Shapes: shapes})
+	ctx := context.Background()
+
+	cols := q.Cols(fx.Users.Email, fx.Users.Tier)
+	rows := []q.RowAssigner{
+		q.RowValues(fx.Users.Email.To("zzctx-e1"), fx.Users.Tier.ToOrDefault(qt.Of("pro"))),
+		q.RowValues(fx.Users.Email.To("zzctx-e2"), fx.Users.Tier.ToOrDefault(qt.Unset[string]())),
+	}
+	inserted, err := c.InsertManyReturning[q.Tuple2[string, string]](ctx,
+		q.InsertInto(fx.Users).Returning(cols.Returning()...), rows, pgxexec.BulkOptions{})
+	if err != nil || len(inserted) != 2 || inserted[0].V2 != "pro" || inserted[1].V2 != "free" {
+		t.Fatalf("Client.InsertManyReturning: %+v %v", inserted, err)
+	}
+
+	// Client.Exists (traced + shape-cached on second call)
+	trBefore := tr.n
+	ok, err := c.Exists(ctx, fx.Users, fx.Users.Email.Eq("zzctx-e1"))
+	if err != nil || !ok {
+		t.Fatalf("Client.Exists true: ok=%v err=%v", ok, err)
+	}
+	ok, err = c.Exists(ctx, fx.Users, fx.Users.Email.Eq("zzctx-missing"))
+	if err != nil || ok {
+		t.Fatalf("Client.Exists false: ok=%v err=%v", ok, err)
+	}
+	if tr.n < trBefore+2 {
+		t.Errorf("Client.Exists should be traced: before=%d after=%d", trBefore, tr.n)
+	}
+	if st := shapes.Stats(); st.Hits < 1 {
+		t.Errorf("Client.Exists should hit ShapeCache on second call: %+v", st)
+	}
+
+	// Client.ExecAffected and Client.ExecOne
+	n, err := c.ExecAffected(ctx, q.Update(fx.Users).Set(fx.Users.Balance.To(5)).Where(fx.Users.Email.HasPrefix("zzctx-e")))
+	if err != nil || n != 2 {
+		t.Fatalf("Client.ExecAffected: n=%d err=%v", n, err)
+	}
+	err = c.ExecOne(ctx, q.DeleteFrom(fx.Users).Where(fx.Users.Email.Eq("zzctx-missing")))
+	if !pgxexec.IsNoRows(err) {
+		t.Fatalf("Client.ExecOne missing: want ErrNoRows, got %v", err)
+	}
+
+	// Tx.Exists, Tx.ExecAffected, Tx.ExecOne (rollback on ErrTooManyRows)
+	err = c.InTx(ctx, pgx.TxOptions{}, pgxexec.Retry{}, func(ctx context.Context, tx *pgxexec.Tx) error {
+		ex, err := tx.Exists(ctx, fx.Users, fx.Users.Email.Eq("zzctx-e1"))
+		if err != nil || !ex {
+			t.Errorf("Tx.Exists: ex=%v err=%v", ex, err)
+		}
+		n, err := tx.ExecAffected(ctx, q.Update(fx.Users).Set(fx.Users.Balance.To(7)).Where(fx.Users.Email.Eq("zzctx-e1")))
+		if err != nil || n != 1 {
+			t.Errorf("Tx.ExecAffected: n=%d err=%v", n, err)
+		}
+		// Deleting 2 rows with Tx.ExecOne returns ErrTooManyRows and rolls back the tx.
+		return tx.ExecOne(ctx, q.DeleteFrom(fx.Users).Where(fx.Users.Email.HasPrefix("zzctx-e")))
+	})
+	if !errors.Is(err, pgx.ErrTooManyRows) {
+		t.Fatalf("Tx.ExecOne 2 rows: want ErrTooManyRows, got %v", err)
+	}
+	if got := countCtx(t, c); got != 2 {
+		t.Fatalf("Tx.ExecOne rollback: %d rows remain, want 2", got)
+	}
+
+	// Single-row delete succeeds via Client.ExecOne
+	if err := c.ExecOne(ctx, q.DeleteFrom(fx.Users).Where(fx.Users.Email.Eq("zzctx-e1"))); err != nil {
+		t.Fatalf("Client.ExecOne 1 row: %v", err)
+	}
+	if got := countCtx(t, c); got != 1 {
+		t.Fatalf("after Client.ExecOne delete: %d rows remain, want 1", got)
 	}
 }

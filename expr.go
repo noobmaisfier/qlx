@@ -347,6 +347,41 @@ type Selectable interface{ selectNode() selectItem }
 // Selectable: OLD and NEW references are accepted here and nowhere else.
 type ReturningItem interface{ returningNode() selectItem }
 
+// ColItem is an item accepted by both SELECT and RETURNING (columns, scalar
+// expressions and their .As aliases). Aggregates and OLD/NEW references do not
+// implement it.
+type ColItem interface {
+	Selectable
+	ReturningItem
+}
+
+// ColList holds a fixed list of ColItems usable in both Select and Returning
+// without type assertions or per-query allocations.
+type ColList struct {
+	sel []Selectable
+	ret []ReturningItem
+}
+
+// Cols builds a reusable ColList for SELECT and RETURNING.
+func Cols(items ...ColItem) ColList {
+	sel := make([]Selectable, len(items))
+	ret := make([]ReturningItem, len(items))
+	for i, it := range items {
+		sel[i] = it
+		ret[i] = it
+	}
+	return ColList{sel: sel, ret: ret}
+}
+
+// Select returns the items for q.Select(cols.Select()...).
+func (c ColList) Select() []Selectable { return c.sel[:len(c.sel):len(c.sel)] }
+
+// Returning returns the items for stmt.Returning(cols.Returning()...).
+func (c ColList) Returning() []ReturningItem { return c.ret[:len(c.ret):len(c.ret)] }
+
+// Len reports how many items the list holds.
+func (c ColList) Len() int { return len(c.sel) }
+
 type selectItem struct {
 	n     node
 	alias string

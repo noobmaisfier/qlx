@@ -69,6 +69,8 @@ func TestGenerateShape(t *testing.T) {
 		"qlx.Col[Tier]",        // enum column
 		"qlx.ArrayCol[string]", // text[]
 		"qlx.JSONBCol[qt.Null[qt.JSONB[json.RawMessage]]]",
+		"func (t MembersT) ReturningAll() []qlx.ReturningItem",
+		"Deprecated: prefer InsertInto(...).Row(...) or qlx.RowValues(...)",
 		"func NewMemberInsert(",
 		"Required: []string{",
 	} {
@@ -181,5 +183,33 @@ func TestInsertPatchTableCollisionAndOverrideParamShadow(t *testing.T) {
 	all := string(res.Files["users.go"]) + "\n" + string(res.Files["user_inserts.go"])
 	if strings.Count(all, "type UserInsert struct") != 1 {
 		t.Errorf("duplicate type UserInsert generated:\n%s", all)
+	}
+}
+
+func TestReturningAllReservedColumn(t *testing.T) {
+	s := &catalog.Schema{
+		Tables: []catalog.Table{{
+			Schema: "public", Name: "items", Kind: "r",
+			Columns: []catalog.Column{
+				{Name: "id", TypeOID: 23, NotNull: true},
+				{Name: "returning_all", TypeOID: 25, NotNull: true},
+			},
+			PrimaryKey: []string{"id"},
+		}},
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+			{OID: 25, Schema: "pg_catalog", Name: "text", Kind: "b"},
+		},
+	}
+	res, err := codegen.Generate(s, codegen.Config{Package: "gen", Schemas: []string{"public"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(res.Files["items.go"])
+	if !strings.Contains(src, "ReturningAllCol qlx.TextCol[string]") {
+		t.Errorf("expected returning_all column to become ReturningAllCol:\n%s", src)
+	}
+	if !strings.Contains(src, "func (t ItemsT) ReturningAll() []qlx.ReturningItem") {
+		t.Errorf("expected ReturningAll method:\n%s", src)
 	}
 }

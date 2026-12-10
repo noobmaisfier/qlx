@@ -31,7 +31,7 @@ type tableGen struct {
 
 // Names that a column field must not take: the generated types (or the
 // embedded qlx.TableRef) have these methods, and a field of the same name would not compile.
-var reservedField = map[string]bool{"As": true, "Assignments": true, "All": true, "ScanTargets": true, "TableSample": true}
+var reservedField = map[string]bool{"As": true, "Assignments": true, "All": true, "ReturningAll": true, "ScanTargets": true, "TableSample": true}
 
 func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTypes map[string]string) *tableGen {
 	g := &tableGen{t: t, m: m, usedFld: map[string]bool{}}
@@ -209,8 +209,16 @@ func (g *tableGen) emit(f *file, nm *namer) {
 	}
 	f.p("}\n\n")
 
-	// Reflection-free scanning for SELECT of the whole row.
+	// Reflection-free scanning for SELECT and RETURNING of the whole row.
 	f.p("// All lists every column in table order, for SELECT; scan the rows into %s.\nfunc (t %s) All() []qlx.Selectable {\n\treturn []qlx.Selectable{", g.row, g.tname)
+	for i, c := range g.cols {
+		if i > 0 {
+			f.p(", ")
+		}
+		f.p("t.%s", c.field)
+	}
+	f.p("}\n}\n\n")
+	f.p("// ReturningAll lists every column in table order, for RETURNING; scan the rows into %s.\nfunc (t %s) ReturningAll() []qlx.ReturningItem {\n\treturn []qlx.ReturningItem{", g.row, g.tname)
 	for i, c := range g.cols {
 		if i > 0 {
 			f.p(", ")
@@ -250,7 +258,7 @@ func (g *tableGen) emit(f *file, nm *namer) {
 func (g *tableGen) emitInsert(f *file, nm *namer) {
 	ins := nm.take(g.row+"Insert", "")
 	newIns := nm.take("New"+ins, "")
-	f.p("// %s is a row to insert. Build it with %s, which takes the columns\n// that have no default, then chain setters for the rest.\ntype %s struct{ as []qlx.Assignment }\n\n", ins, newIns, ins)
+	f.p("// %s is a row to insert. Build it with %s, which takes the columns\n// that have no default, then chain setters for the rest.\n//\n// Deprecated: prefer InsertInto(...).Row(...) or qlx.RowValues(...) with\n// To, ToOrDefault and ToX (checked by qlxvet V008); scheduled for removal in v2.\ntype %s struct{ as []qlx.Assignment }\n\n", ins, newIns, ins)
 	var params []string
 	var sets []string
 	taken := map[string]bool{}
@@ -265,7 +273,7 @@ func (g *tableGen) emitInsert(f *file, nm *namer) {
 			sets = append(sets, g.sym+"."+c.field+".To("+p+")")
 		}
 	}
-	f.p("// %s starts an insert with its required columns.\nfunc %s(%s) %s {\n\treturn %s{as: []qlx.Assignment{%s}}\n}\n\n",
+	f.p("// %s starts an insert with its required columns.\n//\n// Deprecated: prefer InsertInto(...).Row(...) or qlx.RowValues(...) with\n// To, ToOrDefault and ToX (checked by qlxvet V008); scheduled for removal in v2.\nfunc %s(%s) %s {\n\treturn %s{as: []qlx.Assignment{%s}}\n}\n\n",
 		newIns, newIns, strings.Join(params, ", "), ins, ins, strings.Join(sets, ", "))
 	for _, c := range g.cols {
 		if !c.settable || c.required {

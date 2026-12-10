@@ -3,6 +3,8 @@ package shape
 import (
 	q "github.com/noobmaisfier/qlx"
 	. "github.com/noobmaisfier/qlx/fixture"
+	"github.com/noobmaisfier/qlx/qt"
+	"testdata/src/pgxexec"
 )
 
 func use(...any) {}
@@ -165,4 +167,42 @@ func nulls() {
 func dynamicAlias(name string) {
 	use(q.Select(Users.As(name).Email, q.CountAll()).From(Users).GroupBy(Users.As(name).Tier)) // fine: unknown table, silence
 	use(q.Select(Users.As(name).Email, q.CountAll()).From(Users).GroupBy(Orders.Status))       // want `V006`
+}
+
+// ---- bulk inserts, RowValues, SelectExists, pgxexec.Exists ----
+
+func customBulkWrapper(base q.InsertQuery, rows []q.RowAssigner) {}
+
+func bulkAndErgonomics(cl *pgxexec.Client, tx *pgxexec.Tx, rows []q.RowAssigner) {
+	// Concrete InsertQuery base passed to bulk helpers or Chunks: no V012.
+	_ = pgxexec.InsertMany(nil, nil, nil, q.InsertInto(Users), rows)
+	_, _ = pgxexec.InsertManyReturning[int64](nil, nil, nil, q.InsertInto(Users).Returning(Users.ID), rows)
+	_ = cl.InsertMany(nil, q.InsertInto(Users).OnConflict(Users.Email).DoNothing(), rows)
+	_, _ = tx.InsertManyReturning(nil, q.InsertInto(Users).Returning(Users.ID), rows)
+	customBulkWrapper(q.InsertInto(Users).Returning(Users.ID), rows)
+	use(q.InsertInto(Users).Returning(Users.ID).Chunks(rows, 0))
+
+	// Base already carrying rows / DefaultValues: V013.
+	_ = pgxexec.InsertMany(nil, nil, nil, q.InsertInto(Users).Row(Users.Email.To("a")), rows)           // want `V013 InsertMany needs an insert without rows`
+	_, _ = pgxexec.InsertManyReturning[int64](nil, nil, nil, q.InsertInto(Users).DefaultValues(), rows) // want `V013 InsertManyReturning needs an insert without rows`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).Chunks(rows, 0))                                   // want `V013 Chunks needs an insert without rows`
+
+	// Broken DoUpdate inside a bulk base still reports V012.
+	_ = cl.InsertMany(nil, q.InsertInto(Users).OnConflict(Users.Email).DoUpdate(), rows) // want `V012 DoUpdate needs at least one assignment`
+
+	// RowValues checks: V012, V013, V008.
+	use(q.RowValues())                                                                // want `V012 RowValues needs at least one assignment`
+	use(q.RowValues(Users.Email.To("a"), Users.Email.To("b")))                        // want `V013 column Users.Email is assigned twice in this row`
+	use(q.RowValues(Users.Email.To("a"), Users.Tier.ToIf(qt.Of("pro"))))              // want `V013 ToIf can leave a column out`
+	use(q.RowValues(Users.Tier.To("pro")))                                            // want `V008 INSERT INTO users does not set required column\(s\) email`
+	use(q.RowValues(Users.Email.ToOrDefault(qt.Of("a"))))                             // want `V008 INSERT INTO users sets required column email with ToOrDefault`
+	use(q.RowValues(Users.Email.To("a"), Users.Tier.ToOrDefault(qt.Unset[string]()))) // fine
+
+	// SelectExists & pgxexec.Exists V006 scope checks.
+	use(q.SelectExists(Users, Users.ID.Eq(1)))                                                                  // fine
+	use(q.SelectExists(Users, Orders.ID.Eq(1)))                                                                 // want `V006`
+	_, _ = pgxexec.Exists(nil, nil, nil, Users, Users.ID.Eq(1))                                                 // fine
+	_, _ = pgxexec.Exists(nil, nil, nil, Users, Orders.ID.Eq(1))                                                // want `V006`
+	_, _ = cl.Exists(nil, Users, Orders.ID.Eq(1))                                                               // want `V006`
+	_, _ = cl.Exists(nil, Users, q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID)))) // fine: correlated subquery
 }

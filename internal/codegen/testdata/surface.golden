@@ -22,12 +22,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to TypeT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (TypeRowInsert) Assignments() []qlx.Assignment
 func (TypeRowInsert) Other(v qt.Null[string]) TypeRowInsert
 func (TypeRowInsert) Type2(v int32) TypeRowInsert
 func (TypeRowPatch) Assignments() []qlx.Assignment
 func (TypeT) All() []qlx.Selectable
 func (TypeT) As(alias string) TypeT
+func (TypeT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewTypeRowInsert(type_ int64) TypeRowInsert
 type ChildRow struct
@@ -68,12 +70,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to FuncT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (FuncRowInsert) Assignments() []qlx.Assignment
 func (FuncRowInsert) Func2(v int32) FuncRowInsert
 func (FuncRowInsert) Other(v qt.Null[string]) FuncRowInsert
 func (FuncRowPatch) Assignments() []qlx.Assignment
 func (FuncT) All() []qlx.Selectable
 func (FuncT) As(alias string) FuncT
+func (FuncT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewFuncRowInsert(func_ int64) FuncRowInsert
 type ChildRow struct
@@ -114,12 +118,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to RangeT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (RangeRowInsert) Assignments() []qlx.Assignment
 func (RangeRowInsert) Other(v qt.Null[string]) RangeRowInsert
 func (RangeRowInsert) Range2(v int32) RangeRowInsert
 func (RangeRowPatch) Assignments() []qlx.Assignment
 func (RangeT) All() []qlx.Selectable
 func (RangeT) As(alias string) RangeT
+func (RangeT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewRangeRowInsert(range_ int64) RangeRowInsert
 type ChildRow struct
@@ -160,12 +166,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to SelectT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (SelectRowInsert) Assignments() []qlx.Assignment
 func (SelectRowInsert) Other(v qt.Null[string]) SelectRowInsert
 func (SelectRowInsert) Select2(v int32) SelectRowInsert
 func (SelectRowPatch) Assignments() []qlx.Assignment
 func (SelectT) All() []qlx.Selectable
 func (SelectT) As(alias string) SelectT
+func (SelectT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewSelectRowInsert(select_ int64) SelectRowInsert
 type ChildRow struct
@@ -206,12 +214,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to PackageT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (PackageRowInsert) Assignments() []qlx.Assignment
 func (PackageRowInsert) Other(v qt.Null[string]) PackageRowInsert
 func (PackageRowInsert) Package2(v int32) PackageRowInsert
 func (PackageRowPatch) Assignments() []qlx.Assignment
 func (PackageT) All() []qlx.Selectable
 func (PackageT) As(alias string) PackageT
+func (PackageT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewPackageRowInsert(package_ int64) PackageRowInsert
 type ChildRow struct
@@ -252,12 +262,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to GoT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (GoRowInsert) Assignments() []qlx.Assignment
 func (GoRowInsert) Go2(v int32) GoRowInsert
 func (GoRowInsert) Other(v qt.Null[string]) GoRowInsert
 func (GoRowPatch) Assignments() []qlx.Assignment
 func (GoT) All() []qlx.Selectable
 func (GoT) As(alias string) GoT
+func (GoT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewGoRowInsert(go_ int64) GoRowInsert
 type ChildRow struct
@@ -298,12 +310,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to VarT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (VarRowInsert) Assignments() []qlx.Assignment
 func (VarRowInsert) Other(v qt.Null[string]) VarRowInsert
 func (VarRowInsert) Var2(v int32) VarRowInsert
 func (VarRowPatch) Assignments() []qlx.Assignment
 func (VarT) All() []qlx.Selectable
 func (VarT) As(alias string) VarT
+func (VarT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewVarRowInsert(var_ int64) VarRowInsert
 type ChildRow struct
@@ -344,12 +358,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to MapT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (MapRowInsert) Assignments() []qlx.Assignment
 func (MapRowInsert) Map2(v int32) MapRowInsert
 func (MapRowInsert) Other(v qt.Null[string]) MapRowInsert
 func (MapRowPatch) Assignments() []qlx.Assignment
 func (MapT) All() []qlx.Selectable
 func (MapT) As(alias string) MapT
+func (MapT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewMapRowInsert(map_ int64) MapRowInsert
 type ChildRow struct
@@ -390,12 +406,14 @@ func (ChanRowInsert) Other(v qt.Null[string]) ChanRowInsert
 func (ChanRowPatch) Assignments() []qlx.Assignment
 func (ChanT) All() []qlx.Selectable
 func (ChanT) As(alias string) ChanT
+func (ChanT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ChanT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewChanRowInsert(chan_ int64) ChanRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ChanRow struct
@@ -436,12 +454,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to InterfaceT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (InterfaceRowInsert) Assignments() []qlx.Assignment
 func (InterfaceRowInsert) Interface2(v int32) InterfaceRowInsert
 func (InterfaceRowInsert) Other(v qt.Null[string]) InterfaceRowInsert
 func (InterfaceRowPatch) Assignments() []qlx.Assignment
 func (InterfaceT) All() []qlx.Selectable
 func (InterfaceT) As(alias string) InterfaceT
+func (InterfaceT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewInterfaceRowInsert(interface_ int64) InterfaceRowInsert
 type ChildRow struct
@@ -482,12 +502,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to DefaultT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (DefaultRowInsert) Assignments() []qlx.Assignment
 func (DefaultRowInsert) Default2(v int32) DefaultRowInsert
 func (DefaultRowInsert) Other(v qt.Null[string]) DefaultRowInsert
 func (DefaultRowPatch) Assignments() []qlx.Assignment
 func (DefaultT) All() []qlx.Selectable
 func (DefaultT) As(alias string) DefaultT
+func (DefaultT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewDefaultRowInsert(default_ int64) DefaultRowInsert
 type ChildRow struct
@@ -528,12 +550,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ReturnT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (ReturnRowInsert) Assignments() []qlx.Assignment
 func (ReturnRowInsert) Other(v qt.Null[string]) ReturnRowInsert
 func (ReturnRowInsert) Return2(v int32) ReturnRowInsert
 func (ReturnRowPatch) Assignments() []qlx.Assignment
 func (ReturnT) All() []qlx.Selectable
 func (ReturnT) As(alias string) ReturnT
+func (ReturnT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewReturnRowInsert(return_ int64) ReturnRowInsert
 type ChildRow struct
@@ -574,12 +598,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to StringT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (StringRowInsert) Assignments() []qlx.Assignment
 func (StringRowInsert) Other(v qt.Null[string]) StringRowInsert
 func (StringRowInsert) String2(v int32) StringRowInsert
 func (StringRowPatch) Assignments() []qlx.Assignment
 func (StringT) All() []qlx.Selectable
 func (StringT) As(alias string) StringT
+func (StringT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewStringRowInsert(string_ int64) StringRowInsert
 type ChildRow struct
@@ -620,12 +646,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to IntT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (IntRowInsert) Assignments() []qlx.Assignment
 func (IntRowInsert) Int2(v int32) IntRowInsert
 func (IntRowInsert) Other(v qt.Null[string]) IntRowInsert
 func (IntRowPatch) Assignments() []qlx.Assignment
 func (IntT) All() []qlx.Selectable
 func (IntT) As(alias string) IntT
+func (IntT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewIntRowInsert(int_ int64) IntRowInsert
 type ChildRow struct
@@ -666,12 +694,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to NilT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (NilRowInsert) Assignments() []qlx.Assignment
 func (NilRowInsert) Nil2(v int32) NilRowInsert
 func (NilRowInsert) Other(v qt.Null[string]) NilRowInsert
 func (NilRowPatch) Assignments() []qlx.Assignment
 func (NilT) All() []qlx.Selectable
 func (NilT) As(alias string) NilT
+func (NilT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewNilRowInsert(nil_ int64) NilRowInsert
 type ChildRow struct
@@ -712,12 +742,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to TrueT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (TrueRowInsert) Assignments() []qlx.Assignment
 func (TrueRowInsert) Other(v qt.Null[string]) TrueRowInsert
 func (TrueRowInsert) True2(v int32) TrueRowInsert
 func (TrueRowPatch) Assignments() []qlx.Assignment
 func (TrueT) All() []qlx.Selectable
 func (TrueT) As(alias string) TrueT
+func (TrueT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewTrueRowInsert(true_ int64) TrueRowInsert
 type ChildRow struct
@@ -758,12 +790,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ErrorT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (ErrorRowInsert) Assignments() []qlx.Assignment
 func (ErrorRowInsert) Error2(v int32) ErrorRowInsert
 func (ErrorRowInsert) Other(v qt.Null[string]) ErrorRowInsert
 func (ErrorRowPatch) Assignments() []qlx.Assignment
 func (ErrorT) All() []qlx.Selectable
 func (ErrorT) As(alias string) ErrorT
+func (ErrorT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewErrorRowInsert(error_ int64) ErrorRowInsert
 type ChildRow struct
@@ -804,12 +838,14 @@ func (AnyRowInsert) Other(v qt.Null[string]) AnyRowInsert
 func (AnyRowPatch) Assignments() []qlx.Assignment
 func (AnyT) All() []qlx.Selectable
 func (AnyT) As(alias string) AnyT
+func (AnyT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AnyT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAnyRowInsert(any_ int64) AnyRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type AnyRow struct
@@ -850,12 +886,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to InitT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (InitRowInsert) Assignments() []qlx.Assignment
 func (InitRowInsert) Init2(v int32) InitRowInsert
 func (InitRowInsert) Other(v qt.Null[string]) InitRowInsert
 func (InitRowPatch) Assignments() []qlx.Assignment
 func (InitT) All() []qlx.Selectable
 func (InitT) As(alias string) InitT
+func (InitT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewInitRowInsert(init int64) InitRowInsert
 type ChildRow struct
@@ -896,12 +934,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to MainT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (MainRowInsert) Assignments() []qlx.Assignment
 func (MainRowInsert) Main2(v int32) MainRowInsert
 func (MainRowInsert) Other(v qt.Null[string]) MainRowInsert
 func (MainRowPatch) Assignments() []qlx.Assignment
 func (MainT) All() []qlx.Selectable
 func (MainT) As(alias string) MainT
+func (MainT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewMainRowInsert(main int64) MainRowInsert
 type ChildRow struct
@@ -942,12 +982,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to LenT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (LenRowInsert) Assignments() []qlx.Assignment
 func (LenRowInsert) Len2(v int32) LenRowInsert
 func (LenRowInsert) Other(v qt.Null[string]) LenRowInsert
 func (LenRowPatch) Assignments() []qlx.Assignment
 func (LenT) All() []qlx.Selectable
 func (LenT) As(alias string) LenT
+func (LenT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewLenRowInsert(len_ int64) LenRowInsert
 type ChildRow struct
@@ -988,12 +1030,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to NewT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (NewRowInsert) Assignments() []qlx.Assignment
 func (NewRowInsert) New2(v int32) NewRowInsert
 func (NewRowInsert) Other(v qt.Null[string]) NewRowInsert
 func (NewRowPatch) Assignments() []qlx.Assignment
 func (NewT) All() []qlx.Selectable
 func (NewT) As(alias string) NewT
+func (NewT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewNewRowInsert(new_ int64) NewRowInsert
 type ChildRow struct
@@ -1034,12 +1078,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to IDT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (IDRowInsert) Assignments() []qlx.Assignment
 func (IDRowInsert) Id2(v int32) IDRowInsert
 func (IDRowInsert) Other(v qt.Null[string]) IDRowInsert
 func (IDRowPatch) Assignments() []qlx.Assignment
 func (IDT) All() []qlx.Selectable
 func (IDT) As(alias string) IDT
+func (IDT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewIDRowInsert(id int64) IDRowInsert
 type ChildRow struct
@@ -1080,12 +1126,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to IDT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (IDRowInsert) Assignments() []qlx.Assignment
 func (IDRowInsert) Id2(v int32) IDRowInsert
 func (IDRowInsert) Other(v qt.Null[string]) IDRowInsert
 func (IDRowPatch) Assignments() []qlx.Assignment
 func (IDT) All() []qlx.Selectable
 func (IDT) As(alias string) IDT
+func (IDT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewIDRowInsert(id int64) IDRowInsert
 type ChildRow struct
@@ -1126,12 +1174,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to IDT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (IDRowInsert) Assignments() []qlx.Assignment
 func (IDRowInsert) Id2(v int32) IDRowInsert
 func (IDRowInsert) Other(v qt.Null[string]) IDRowInsert
 func (IDRowPatch) Assignments() []qlx.Assignment
 func (IDT) All() []qlx.Selectable
 func (IDT) As(alias string) IDT
+func (IDT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewIDRowInsert(id int64) IDRowInsert
 type ChildRow struct
@@ -1172,12 +1222,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to IDT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (IDRowInsert) Assignments() []qlx.Assignment
 func (IDRowInsert) Id2(v int32) IDRowInsert
 func (IDRowInsert) Other(v qt.Null[string]) IDRowInsert
 func (IDRowPatch) Assignments() []qlx.Assignment
 func (IDT) All() []qlx.Selectable
 func (IDT) As(alias string) IDT
+func (IDT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewIDRowInsert(id int64) IDRowInsert
 type ChildRow struct
@@ -1218,12 +1270,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -1264,12 +1318,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -1310,12 +1366,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -1356,12 +1414,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -1402,12 +1462,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -1448,12 +1510,14 @@ func (AbRowInsert) Other(v qt.Null[string]) AbRowInsert
 func (AbRowPatch) Assignments() []qlx.Assignment
 func (AbT) All() []qlx.Selectable
 func (AbT) As(alias string) AbT
+func (AbT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AbT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAbRowInsert(ab int64) AbRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type AbRow struct
@@ -1494,12 +1558,14 @@ func (AbRowInsert) Other(v qt.Null[string]) AbRowInsert
 func (AbRowPatch) Assignments() []qlx.Assignment
 func (AbT) All() []qlx.Selectable
 func (AbT) As(alias string) AbT
+func (AbT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AbT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAbRowInsert(ab int64) AbRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type AbRow struct
@@ -1540,12 +1606,14 @@ func (AbRowInsert) Other(v qt.Null[string]) AbRowInsert
 func (AbRowPatch) Assignments() []qlx.Assignment
 func (AbT) All() []qlx.Selectable
 func (AbT) As(alias string) AbT
+func (AbT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AbT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAbRowInsert(ab int64) AbRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type AbRow struct
@@ -1586,12 +1654,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -1632,12 +1702,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -1678,12 +1750,14 @@ func (AInsert) Other(v qt.Null[string]) AInsert
 func (APatch) Assignments() []qlx.Assignment
 func (AsT) All() []qlx.Selectable
 func (AsT) As(alias string) AsT
+func (AsT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AsT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAInsert(as int64) AInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type A struct
@@ -1724,12 +1798,14 @@ func (AllRowInsert) Other(v qt.Null[string]) AllRowInsert
 func (AllRowPatch) Assignments() []qlx.Assignment
 func (AllT) All() []qlx.Selectable
 func (AllT) As(alias string) AllT
+func (AllT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AllT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAllRowInsert(all int64) AllRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type AllRow struct
@@ -1770,12 +1846,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to SchemaT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (SchemaRowInsert) Assignments() []qlx.Assignment
 func (SchemaRowInsert) Other(v qt.Null[string]) SchemaRowInsert
 func (SchemaRowInsert) Schema2(v int32) SchemaRowInsert
 func (SchemaRowPatch) Assignments() []qlx.Assignment
 func (SchemaT) All() []qlx.Selectable
 func (SchemaT) As(alias string) SchemaT
+func (SchemaT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewSchemaRowInsert(schema int64) SchemaRowInsert
 type ChildRow struct
@@ -1816,12 +1894,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to NameT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (NameRowInsert) Assignments() []qlx.Assignment
 func (NameRowInsert) Name2(v int32) NameRowInsert
 func (NameRowInsert) Other(v qt.Null[string]) NameRowInsert
 func (NameRowPatch) Assignments() []qlx.Assignment
 func (NameT) All() []qlx.Selectable
 func (NameT) As(alias string) NameT
+func (NameT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewNameRowInsert(name int64) NameRowInsert
 type ChildRow struct
@@ -1862,12 +1942,14 @@ func (AliasRowInsert) Other(v qt.Null[string]) AliasRowInsert
 func (AliasRowPatch) Assignments() []qlx.Assignment
 func (AliasT) All() []qlx.Selectable
 func (AliasT) As(alias string) AliasT
+func (AliasT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AliasT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAliasRowInsert(alias int64) AliasRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type AliasRow struct
@@ -1908,12 +1990,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to TablerefT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (TablerefRowInsert) Assignments() []qlx.Assignment
 func (TablerefRowInsert) Other(v qt.Null[string]) TablerefRowInsert
 func (TablerefRowInsert) Tableref2(v int32) TablerefRowInsert
 func (TablerefRowPatch) Assignments() []qlx.Assignment
 func (TablerefT) All() []qlx.Selectable
 func (TablerefT) As(alias string) TablerefT
+func (TablerefT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewTablerefRowInsert(tableref int64) TablerefRowInsert
 type ChildRow struct
@@ -1954,12 +2038,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ScantargetsT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (ScantargetInsert) Assignments() []qlx.Assignment
 func (ScantargetInsert) Other(v qt.Null[string]) ScantargetInsert
 func (ScantargetInsert) Scantargets2(v int32) ScantargetInsert
 func (ScantargetPatch) Assignments() []qlx.Assignment
 func (ScantargetsT) All() []qlx.Selectable
 func (ScantargetsT) As(alias string) ScantargetsT
+func (ScantargetsT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewScantargetInsert(scantargets int64) ScantargetInsert
 type ChildRow struct
@@ -2000,12 +2086,14 @@ func (AssignmentInsert) Other(v qt.Null[string]) AssignmentInsert
 func (AssignmentPatch) Assignments() []qlx.Assignment
 func (AssignmentsT) All() []qlx.Selectable
 func (AssignmentsT) As(alias string) AssignmentsT
+func (AssignmentsT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to AssignmentsT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewAssignmentInsert(assignments int64) AssignmentInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type Assignment struct
@@ -2046,12 +2134,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to RequiredT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (RequiredRowInsert) Assignments() []qlx.Assignment
 func (RequiredRowInsert) Other(v qt.Null[string]) RequiredRowInsert
 func (RequiredRowInsert) Required2(v int32) RequiredRowInsert
 func (RequiredRowPatch) Assignments() []qlx.Assignment
 func (RequiredT) All() []qlx.Selectable
 func (RequiredT) As(alias string) RequiredT
+func (RequiredT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewRequiredRowInsert(required int64) RequiredRowInsert
 type ChildRow struct
@@ -2092,12 +2182,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to PkT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (PkRowInsert) Assignments() []qlx.Assignment
 func (PkRowInsert) Other(v qt.Null[string]) PkRowInsert
 func (PkRowInsert) Pk2(v int32) PkRowInsert
 func (PkRowPatch) Assignments() []qlx.Assignment
 func (PkT) All() []qlx.Selectable
 func (PkT) As(alias string) PkT
+func (PkT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewPkRowInsert(pk int64) PkRowInsert
 type ChildRow struct
@@ -2138,12 +2230,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to QlxT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (QlxRowInsert) Assignments() []qlx.Assignment
 func (QlxRowInsert) Other(v qt.Null[string]) QlxRowInsert
 func (QlxRowInsert) Qlx2(v int32) QlxRowInsert
 func (QlxRowPatch) Assignments() []qlx.Assignment
 func (QlxT) All() []qlx.Selectable
 func (QlxT) As(alias string) QlxT
+func (QlxT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewQlxRowInsert(qlx_ int64) QlxRowInsert
 type ChildRow struct
@@ -2184,12 +2278,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to QtT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (QtRowInsert) Assignments() []qlx.Assignment
 func (QtRowInsert) Other(v qt.Null[string]) QtRowInsert
 func (QtRowInsert) Qt2(v int32) QtRowInsert
 func (QtRowPatch) Assignments() []qlx.Assignment
 func (QtT) All() []qlx.Selectable
 func (QtT) As(alias string) QtT
+func (QtT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewQtRowInsert(qt_ int64) QtRowInsert
 type ChildRow struct
@@ -2230,12 +2326,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to DBT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (DBRowInsert) Assignments() []qlx.Assignment
 func (DBRowInsert) Db2(v int32) DBRowInsert
 func (DBRowInsert) Other(v qt.Null[string]) DBRowInsert
 func (DBRowPatch) Assignments() []qlx.Assignment
 func (DBT) All() []qlx.Selectable
 func (DBT) As(alias string) DBT
+func (DBT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewDBRowInsert(db int64) DBRowInsert
 type ChildRow struct
@@ -2276,12 +2374,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to FmtT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (FmtRowInsert) Assignments() []qlx.Assignment
 func (FmtRowInsert) Fmt2(v int32) FmtRowInsert
 func (FmtRowInsert) Other(v qt.Null[string]) FmtRowInsert
 func (FmtRowPatch) Assignments() []qlx.Assignment
 func (FmtT) All() []qlx.Selectable
 func (FmtT) As(alias string) FmtT
+func (FmtT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewFmtRowInsert(fmt_ int64) FmtRowInsert
 type ChildRow struct
@@ -2322,12 +2422,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to TimeT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (TimeRowInsert) Assignments() []qlx.Assignment
 func (TimeRowInsert) Other(v qt.Null[string]) TimeRowInsert
 func (TimeRowInsert) Time2(v int32) TimeRowInsert
 func (TimeRowPatch) Assignments() []qlx.Assignment
 func (TimeT) All() []qlx.Selectable
 func (TimeT) As(alias string) TimeT
+func (TimeT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewTimeRowInsert(time_ int64) TimeRowInsert
 type ChildRow struct
@@ -2368,12 +2470,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to JSONT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (JSONRowInsert) Assignments() []qlx.Assignment
 func (JSONRowInsert) Json2(v int32) JSONRowInsert
 func (JSONRowInsert) Other(v qt.Null[string]) JSONRowInsert
 func (JSONRowPatch) Assignments() []qlx.Assignment
 func (JSONT) All() []qlx.Selectable
 func (JSONT) As(alias string) JSONT
+func (JSONT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewJSONRowInsert(json_ int64) JSONRowInsert
 type ChildRow struct
@@ -2414,12 +2518,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to UUIDT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (UUIDRowInsert) Assignments() []qlx.Assignment
 func (UUIDRowInsert) Other(v qt.Null[string]) UUIDRowInsert
 func (UUIDRowInsert) Uuid2(v int32) UUIDRowInsert
 func (UUIDRowPatch) Assignments() []qlx.Assignment
 func (UUIDT) All() []qlx.Selectable
 func (UUIDT) As(alias string) UUIDT
+func (UUIDT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewUUIDRowInsert(uuid_ int64) UUIDRowInsert
 type ChildRow struct
@@ -2460,12 +2566,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ContextT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (ContextRowInsert) Assignments() []qlx.Assignment
 func (ContextRowInsert) Context2(v int32) ContextRowInsert
 func (ContextRowInsert) Other(v qt.Null[string]) ContextRowInsert
 func (ContextRowPatch) Assignments() []qlx.Assignment
 func (ContextT) All() []qlx.Selectable
 func (ContextT) As(alias string) ContextT
+func (ContextT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewContextRowInsert(context int64) ContextRowInsert
 type ChildRow struct
@@ -2506,12 +2614,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ErrT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (ErrRowInsert) Assignments() []qlx.Assignment
 func (ErrRowInsert) Err2(v int32) ErrRowInsert
 func (ErrRowInsert) Other(v qt.Null[string]) ErrRowInsert
 func (ErrRowPatch) Assignments() []qlx.Assignment
 func (ErrT) All() []qlx.Selectable
 func (ErrT) As(alias string) ErrT
+func (ErrT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewErrRowInsert(err int64) ErrRowInsert
 type ChildRow struct
@@ -2552,12 +2662,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to CtxT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (CtxRowInsert) Assignments() []qlx.Assignment
 func (CtxRowInsert) Ctx2(v int32) CtxRowInsert
 func (CtxRowInsert) Other(v qt.Null[string]) CtxRowInsert
 func (CtxRowPatch) Assignments() []qlx.Assignment
 func (CtxT) All() []qlx.Selectable
 func (CtxT) As(alias string) CtxT
+func (CtxT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewCtxRowInsert(ctx int64) CtxRowInsert
 type ChildRow struct
@@ -2598,12 +2710,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to TT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (TRowInsert) Assignments() []qlx.Assignment
 func (TRowInsert) Other(v qt.Null[string]) TRowInsert
 func (TRowInsert) T2(v int32) TRowInsert
 func (TRowPatch) Assignments() []qlx.Assignment
 func (TT) All() []qlx.Selectable
 func (TT) As(alias string) TT
+func (TT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewTRowInsert(t int64) TRowInsert
 type ChildRow struct
@@ -2644,12 +2758,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to RT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (RRowInsert) Assignments() []qlx.Assignment
 func (RRowInsert) Other(v qt.Null[string]) RRowInsert
 func (RRowInsert) R2(v int32) RRowInsert
 func (RRowPatch) Assignments() []qlx.Assignment
 func (RT) All() []qlx.Selectable
 func (RT) As(alias string) RT
+func (RT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewRRowInsert(r int64) RRowInsert
 type ChildRow struct
@@ -2690,12 +2806,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to PT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (PRowInsert) Assignments() []qlx.Assignment
 func (PRowInsert) Other(v qt.Null[string]) PRowInsert
 func (PRowInsert) P2(v int32) PRowInsert
 func (PRowPatch) Assignments() []qlx.Assignment
 func (PT) All() []qlx.Selectable
 func (PT) As(alias string) PT
+func (PT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewPRowInsert(p int64) PRowInsert
 type ChildRow struct
@@ -2736,12 +2854,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to VT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (VRowInsert) Assignments() []qlx.Assignment
 func (VRowInsert) Other(v qt.Null[string]) VRowInsert
 func (VRowInsert) V2(v int32) VRowInsert
 func (VRowPatch) Assignments() []qlx.Assignment
 func (VT) All() []qlx.Selectable
 func (VT) As(alias string) VT
+func (VT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewVRowInsert(v int64) VRowInsert
 type ChildRow struct
@@ -2782,12 +2902,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to T0T) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (T0RowInsert) Assignments() []qlx.Assignment
 func (T0RowInsert) Other(v qt.Null[string]) T0RowInsert
 func (T0RowInsert) T02(v int32) T0RowInsert
 func (T0RowPatch) Assignments() []qlx.Assignment
 func (T0T) All() []qlx.Selectable
 func (T0T) As(alias string) T0T
+func (T0T) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewT0RowInsert(t0 int64) T0RowInsert
 type ChildRow struct
@@ -2828,12 +2950,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to TT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (TRowInsert) Assignments() []qlx.Assignment
 func (TRowInsert) Other(v qt.Null[string]) TRowInsert
 func (TRowInsert) T2(v int32) TRowInsert
 func (TRowPatch) Assignments() []qlx.Assignment
 func (TT) All() []qlx.Selectable
 func (TT) As(alias string) TT
+func (TT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewTRowInsert(t int64) TRowInsert
 type ChildRow struct
@@ -2874,12 +2998,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to UsersT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (UserInsert) Assignments() []qlx.Assignment
 func (UserInsert) Other(v qt.Null[string]) UserInsert
 func (UserInsert) Users2(v int32) UserInsert
 func (UserPatch) Assignments() []qlx.Assignment
 func (UsersT) All() []qlx.Selectable
 func (UsersT) As(alias string) UsersT
+func (UsersT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewUserInsert(users int64) UserInsert
 type ChildRow struct
@@ -2920,12 +3046,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to UserT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (UserRowInsert) Assignments() []qlx.Assignment
 func (UserRowInsert) Other(v qt.Null[string]) UserRowInsert
 func (UserRowInsert) User2(v int32) UserRowInsert
 func (UserRowPatch) Assignments() []qlx.Assignment
 func (UserT) All() []qlx.Selectable
 func (UserT) As(alias string) UserT
+func (UserT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewUserRowInsert(user int64) UserRowInsert
 type ChildRow struct
@@ -2966,12 +3094,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to UsersT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (UserInsert) Assignments() []qlx.Assignment
 func (UserInsert) Other(v qt.Null[string]) UserInsert
 func (UserInsert) Users2(v int32) UserInsert
 func (UserPatch) Assignments() []qlx.Assignment
 func (UsersT) All() []qlx.Selectable
 func (UsersT) As(alias string) UsersT
+func (UsersT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewUserInsert(users int64) UserInsert
 type ChildRow struct
@@ -3012,12 +3142,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to UserT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (UserRowInsert) Assignments() []qlx.Assignment
 func (UserRowInsert) Other(v qt.Null[string]) UserRowInsert
 func (UserRowInsert) User2(v int32) UserRowInsert
 func (UserRowPatch) Assignments() []qlx.Assignment
 func (UserT) All() []qlx.Selectable
 func (UserT) As(alias string) UserT
+func (UserT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewUserRowInsert(user int64) UserRowInsert
 type ChildRow struct
@@ -3058,12 +3190,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to InsertT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (InsertRowInsert) Assignments() []qlx.Assignment
 func (InsertRowInsert) Insert2(v int32) InsertRowInsert
 func (InsertRowInsert) Other(v qt.Null[string]) InsertRowInsert
 func (InsertRowPatch) Assignments() []qlx.Assignment
 func (InsertT) All() []qlx.Selectable
 func (InsertT) As(alias string) InsertT
+func (InsertT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewInsertRowInsert(insert int64) InsertRowInsert
 type ChildRow struct
@@ -3104,12 +3238,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to PatchT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (PatchRowInsert) Assignments() []qlx.Assignment
 func (PatchRowInsert) Other(v qt.Null[string]) PatchRowInsert
 func (PatchRowInsert) Patch2(v int32) PatchRowInsert
 func (PatchRowPatch) Assignments() []qlx.Assignment
 func (PatchT) All() []qlx.Selectable
 func (PatchT) As(alias string) PatchT
+func (PatchT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewPatchRowInsert(patch int64) PatchRowInsert
 type ChildRow struct
@@ -3150,12 +3286,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to UserinsertT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (UserinsertRowInsert) Assignments() []qlx.Assignment
 func (UserinsertRowInsert) Other(v qt.Null[string]) UserinsertRowInsert
 func (UserinsertRowInsert) Userinsert2(v int32) UserinsertRowInsert
 func (UserinsertRowPatch) Assignments() []qlx.Assignment
 func (UserinsertT) All() []qlx.Selectable
 func (UserinsertT) As(alias string) UserinsertT
+func (UserinsertT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewUserinsertRowInsert(userinsert int64) UserinsertRowInsert
 type ChildRow struct
@@ -3196,12 +3334,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to UserpatchT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (UserpatchRowInsert) Assignments() []qlx.Assignment
 func (UserpatchRowInsert) Other(v qt.Null[string]) UserpatchRowInsert
 func (UserpatchRowInsert) Userpatch2(v int32) UserpatchRowInsert
 func (UserpatchRowPatch) Assignments() []qlx.Assignment
 func (UserpatchT) All() []qlx.Selectable
 func (UserpatchT) As(alias string) UserpatchT
+func (UserpatchT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewUserpatchRowInsert(userpatch int64) UserpatchRowInsert
 type ChildRow struct
@@ -3242,12 +3382,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to StatusT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (StatusRowInsert) Assignments() []qlx.Assignment
 func (StatusRowInsert) Other(v qt.Null[string]) StatusRowInsert
 func (StatusRowInsert) Status2(v int32) StatusRowInsert
 func (StatusRowPatch) Assignments() []qlx.Assignment
 func (StatusT) All() []qlx.Selectable
 func (StatusT) As(alias string) StatusT
+func (StatusT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewStatusRowInsert(status int64) StatusRowInsert
 type ChildRow struct
@@ -3288,12 +3430,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to TableT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (TableRowInsert) Assignments() []qlx.Assignment
 func (TableRowInsert) Other(v qt.Null[string]) TableRowInsert
 func (TableRowInsert) Table2(v int32) TableRowInsert
 func (TableRowPatch) Assignments() []qlx.Assignment
 func (TableT) All() []qlx.Selectable
 func (TableT) As(alias string) TableT
+func (TableT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewTableRowInsert(table int64) TableRowInsert
 type ChildRow struct
@@ -3334,12 +3478,14 @@ func (CaféRowInsert) Other(v qt.Null[string]) CaféRowInsert
 func (CaféRowPatch) Assignments() []qlx.Assignment
 func (CaféT) All() []qlx.Selectable
 func (CaféT) As(alias string) CaféT
+func (CaféT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to CaféT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewCaféRowInsert(café int64) CaféRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type CaféRow struct
@@ -3380,12 +3526,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to X日本語T) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (X日本語RowInsert) Assignments() []qlx.Assignment
 func (X日本語RowInsert) Other(v qt.Null[string]) X日本語RowInsert
 func (X日本語RowInsert) X日本語2(v int32) X日本語RowInsert
 func (X日本語RowPatch) Assignments() []qlx.Assignment
 func (X日本語T) All() []qlx.Selectable
 func (X日本語T) As(alias string) X日本語T
+func (X日本語T) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewX日本語RowInsert(x日本語 int64) X日本語RowInsert
 type ChildRow struct
@@ -3426,12 +3574,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ÑT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (ÑRowInsert) Assignments() []qlx.Assignment
 func (ÑRowInsert) Other(v qt.Null[string]) ÑRowInsert
 func (ÑRowInsert) Ñ2(v int32) ÑRowInsert
 func (ÑRowPatch) Assignments() []qlx.Assignment
 func (ÑT) All() []qlx.Selectable
 func (ÑT) As(alias string) ÑT
+func (ÑT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewÑRowInsert(ñ int64) ÑRowInsert
 type ChildRow struct
@@ -3472,12 +3622,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ΩmegaT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (ΩmegaRowInsert) Assignments() []qlx.Assignment
 func (ΩmegaRowInsert) Other(v qt.Null[string]) ΩmegaRowInsert
 func (ΩmegaRowInsert) Ωmega2(v int32) ΩmegaRowInsert
 func (ΩmegaRowPatch) Assignments() []qlx.Assignment
 func (ΩmegaT) All() []qlx.Selectable
 func (ΩmegaT) As(alias string) ΩmegaT
+func (ΩmegaT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewΩmegaRowInsert(ωmega int64) ΩmegaRowInsert
 type ChildRow struct
@@ -3518,12 +3670,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3564,12 +3718,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3610,12 +3766,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3656,12 +3814,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3702,12 +3862,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3748,12 +3910,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3794,12 +3958,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3840,12 +4006,14 @@ func (ABRowInsert) Other(v qt.Null[string]) ABRowInsert
 func (ABRowPatch) Assignments() []qlx.Assignment
 func (ABT) All() []qlx.Selectable
 func (ABT) As(alias string) ABT
+func (ABT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ABT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewABRowInsert(ab int64) ABRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ABRow struct
@@ -3886,12 +4054,14 @@ func (ASbRowInsert) Other(v qt.Null[string]) ASbRowInsert
 func (ASbRowPatch) Assignments() []qlx.Assignment
 func (ASbT) All() []qlx.Selectable
 func (ASbT) As(alias string) ASbT
+func (ASbT) ReturningAll() []qlx.ReturningItem
 func (ChildRowInsert) Assignments() []qlx.Assignment
 func (ChildRowInsert) Parent(v qt.Null[int64]) ChildRowInsert
 func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to ASbT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func NewASbRowInsert(aSb int64) ASbRowInsert
 func NewChildRowInsert(id int32) ChildRowInsert
 type ASbRow struct
@@ -3932,12 +4102,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -3978,12 +4150,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -4024,12 +4198,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -4070,12 +4246,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to XT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (XRowInsert) Assignments() []qlx.Assignment
 func (XRowInsert) Other(v qt.Null[string]) XRowInsert
 func (XRowInsert) X2(v int32) XRowInsert
 func (XRowPatch) Assignments() []qlx.Assignment
 func (XT) All() []qlx.Selectable
 func (XT) As(alias string) XT
+func (XT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewXRowInsert(x int64) XRowInsert
 type ChildRow struct
@@ -4116,12 +4294,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to X1stT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (X1stRowInsert) Assignments() []qlx.Assignment
 func (X1stRowInsert) Other(v qt.Null[string]) X1stRowInsert
 func (X1stRowInsert) X1st2(v int32) X1stRowInsert
 func (X1stRowPatch) Assignments() []qlx.Assignment
 func (X1stT) All() []qlx.Selectable
 func (X1stT) As(alias string) X1stT
+func (X1stT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewX1stRowInsert(x1st int64) X1stRowInsert
 type ChildRow struct
@@ -4162,12 +4342,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to X9T) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (X9RowInsert) Assignments() []qlx.Assignment
 func (X9RowInsert) Other(v qt.Null[string]) X9RowInsert
 func (X9RowInsert) X92(v int32) X9RowInsert
 func (X9RowPatch) Assignments() []qlx.Assignment
 func (X9T) All() []qlx.Selectable
 func (X9T) As(alias string) X9T
+func (X9T) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewX9RowInsert(x9 int64) X9RowInsert
 type ChildRow struct
@@ -4208,12 +4390,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to X0x1T) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (X0x1RowInsert) Assignments() []qlx.Assignment
 func (X0x1RowInsert) Other(v qt.Null[string]) X0x1RowInsert
 func (X0x1RowInsert) X0x12(v int32) X0x1RowInsert
 func (X0x1RowPatch) Assignments() []qlx.Assignment
 func (X0x1T) All() []qlx.Selectable
 func (X0x1T) As(alias string) X0x1T
+func (X0x1T) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewX0x1RowInsert(x0x1 int64) X0x1RowInsert
 type ChildRow struct
@@ -4254,12 +4438,14 @@ func (ChildRowPatch) Assignments() []qlx.Assignment
 func (ChildT) All() []qlx.Selectable
 func (ChildT) As(alias string) ChildT
 func (ChildT) FKChildParentFkey(to LongLongLongLongLongLongLongLongLongLongLongLongXT) qlx.ForeignKey
+func (ChildT) ReturningAll() []qlx.ReturningItem
 func (LongLongLongLongLongLongLongLongLongLongLongLongXRowInsert) Assignments() []qlx.Assignment
 func (LongLongLongLongLongLongLongLongLongLongLongLongXRowInsert) LongLongLongLongLongLongLongLongLongLongLongLongX2(v int32) LongLongLongLongLongLongLongLongLongLongLongLongXRowInsert
 func (LongLongLongLongLongLongLongLongLongLongLongLongXRowInsert) Other(v qt.Null[string]) LongLongLongLongLongLongLongLongLongLongLongLongXRowInsert
 func (LongLongLongLongLongLongLongLongLongLongLongLongXRowPatch) Assignments() []qlx.Assignment
 func (LongLongLongLongLongLongLongLongLongLongLongLongXT) All() []qlx.Selectable
 func (LongLongLongLongLongLongLongLongLongLongLongLongXT) As(alias string) LongLongLongLongLongLongLongLongLongLongLongLongXT
+func (LongLongLongLongLongLongLongLongLongLongLongLongXT) ReturningAll() []qlx.ReturningItem
 func NewChildRowInsert(id int32) ChildRowInsert
 func NewLongLongLongLongLongLongLongLongLongLongLongLongXRowInsert(longLongLongLongLongLongLongLongLongLongLongLongX int64) LongLongLongLongLongLongLongLongLongLongLongLongXRowInsert
 type ChildRow struct
@@ -4318,8 +4504,10 @@ func (TRowInsert) Userid2(v qt.Null[int32]) TRowInsert
 func (TRowPatch) Assignments() []qlx.Assignment
 func (TT) All() []qlx.Selectable
 func (TT) As(alias string) TT
+func (TT) ReturningAll() []qlx.ReturningItem
 func (UserIDGold94T) All() []qlx.Selectable
 func (UserIDGold94T) As(alias string) UserIDGold94T
+func (UserIDGold94T) ReturningAll() []qlx.ReturningItem
 func (UserIDRow2Insert) A(v qt.Null[int32]) UserIDRow2Insert
 func (UserIDRow2Insert) Assignments() []qlx.Assignment
 func (UserIDRow2Patch) Assignments() []qlx.Assignment
@@ -4328,8 +4516,10 @@ func (UserIDRowInsert) Assignments() []qlx.Assignment
 func (UserIDRowPatch) Assignments() []qlx.Assignment
 func (UserIDT) All() []qlx.Selectable
 func (UserIDT) As(alias string) UserIDT
+func (UserIDT) ReturningAll() []qlx.ReturningItem
 func (UseridGold94T) All() []qlx.Selectable
 func (UseridGold94T) As(alias string) UseridGold94T
+func (UseridGold94T) ReturningAll() []qlx.ReturningItem
 func (UseridRow2Insert) A(v qt.Null[int32]) UseridRow2Insert
 func (UseridRow2Insert) Assignments() []qlx.Assignment
 func (UseridRow2Patch) Assignments() []qlx.Assignment
@@ -4338,6 +4528,7 @@ func (UseridRowInsert) Assignments() []qlx.Assignment
 func (UseridRowPatch) Assignments() []qlx.Assignment
 func (UseridT) All() []qlx.Selectable
 func (UseridT) As(alias string) UseridT
+func (UseridT) ReturningAll() []qlx.ReturningItem
 func NewTRowInsert() TRowInsert
 func NewUserIDRow2Insert() UserIDRow2Insert
 func NewUserIDRowInsert() UserIDRowInsert
@@ -4407,34 +4598,42 @@ func (DataRowInsert) Assignments() []qlx.Assignment
 func (DataRowPatch) Assignments() []qlx.Assignment
 func (DataT) All() []qlx.Selectable
 func (DataT) As(alias string) DataT
+func (DataT) ReturningAll() []qlx.ReturningItem
 func (DatumRowInsert) Assignments() []qlx.Assignment
 func (DatumRowPatch) Assignments() []qlx.Assignment
 func (DatumT) All() []qlx.Selectable
 func (DatumT) As(alias string) DatumT
+func (DatumT) ReturningAll() []qlx.ReturningItem
 func (SRowInsert) Assignments() []qlx.Assignment
 func (SRowPatch) Assignments() []qlx.Assignment
 func (ST) All() []qlx.Selectable
 func (ST) As(alias string) ST
+func (ST) ReturningAll() []qlx.ReturningItem
 func (SsRowInsert) Assignments() []qlx.Assignment
 func (SsRowPatch) Assignments() []qlx.Assignment
 func (SsT) All() []qlx.Selectable
 func (SsT) As(alias string) SsT
+func (SsT) ReturningAll() []qlx.ReturningItem
 func (StatusRow2Insert) Assignments() []qlx.Assignment
 func (StatusRow2Patch) Assignments() []qlx.Assignment
 func (StatusRowInsert) Assignments() []qlx.Assignment
 func (StatusRowPatch) Assignments() []qlx.Assignment
 func (StatusT) All() []qlx.Selectable
 func (StatusT) As(alias string) StatusT
+func (StatusT) ReturningAll() []qlx.ReturningItem
 func (StatusesT) All() []qlx.Selectable
 func (StatusesT) As(alias string) StatusesT
+func (StatusesT) ReturningAll() []qlx.ReturningItem
 func (UserRow2Insert) Assignments() []qlx.Assignment
 func (UserRow2Patch) Assignments() []qlx.Assignment
 func (UserRowInsert) Assignments() []qlx.Assignment
 func (UserRowPatch) Assignments() []qlx.Assignment
 func (UserT) All() []qlx.Selectable
 func (UserT) As(alias string) UserT
+func (UserT) ReturningAll() []qlx.ReturningItem
 func (UsersT) All() []qlx.Selectable
 func (UsersT) As(alias string) UsersT
+func (UsersT) ReturningAll() []qlx.ReturningItem
 func NewDataRowInsert(id int32) DataRowInsert
 func NewDatumRowInsert(id int32) DatumRowInsert
 func NewSRowInsert(id int32) SRowInsert
@@ -4534,6 +4733,7 @@ func (*UserRow) ScanTargets() []any
 func (Status) Valid() bool
 func (StatusGold96T) All() []qlx.Selectable
 func (StatusGold96T) As(alias string) StatusGold96T
+func (StatusGold96T) ReturningAll() []qlx.ReturningItem
 func (StatusRow2Insert) Assignments() []qlx.Assignment
 func (StatusRow2Insert) S(v qt.Null[Status]) StatusRow2Insert
 func (StatusRow2Patch) Assignments() []qlx.Assignment
@@ -4542,6 +4742,7 @@ func (StatusRowInsert) S(v qt.Null[Status]) StatusRowInsert
 func (StatusRowPatch) Assignments() []qlx.Assignment
 func (StatusesT) All() []qlx.Selectable
 func (StatusesT) As(alias string) StatusesT
+func (StatusesT) ReturningAll() []qlx.ReturningItem
 func (User) Valid() bool
 func (UserRowInsert) Assignments() []qlx.Assignment
 func (UserRowInsert) U(v qt.Null[User]) UserRowInsert
@@ -4549,6 +4750,7 @@ func (UserRowInsert) Us(v []Status) UserRowInsert
 func (UserRowPatch) Assignments() []qlx.Assignment
 func (UsersT) All() []qlx.Selectable
 func (UsersT) As(alias string) UsersT
+func (UsersT) ReturningAll() []qlx.ReturningItem
 func NewStatusRow2Insert(id int32) StatusRow2Insert
 func NewStatusRowInsert(id int32) StatusRowInsert
 func NewUserRowInsert(id int32) UserRowInsert
@@ -4612,12 +4814,14 @@ func (MoodValueInsert) T(v qt.Null[MoodTypeGold97]) MoodValueInsert
 func (MoodValuePatch) Assignments() []qlx.Assignment
 func (MoodValuesGold97T) All() []qlx.Selectable
 func (MoodValuesGold97T) As(alias string) MoodValuesGold97T
+func (MoodValuesGold97T) ReturningAll() []qlx.ReturningItem
 func (ScanTargetInsert) Assignments() []qlx.Assignment
 func (ScanTargetInsert) ScanTargetsCol(v qt.Null[int32]) ScanTargetInsert
 func (ScanTargetInsert) TableSampleCol(v qt.Null[int32]) ScanTargetInsert
 func (ScanTargetPatch) Assignments() []qlx.Assignment
 func (ScanTargetsT) All() []qlx.Selectable
 func (ScanTargetsT) As(alias string) ScanTargetsT
+func (ScanTargetsT) ReturningAll() []qlx.ReturningItem
 func NewMoodValueInsert(id int32) MoodValueInsert
 func NewScanTargetInsert(id int32) ScanTargetInsert
 type Mood string
@@ -4657,6 +4861,7 @@ func (HasNothingRowInsert) Ea(v []Nothing) HasNothingRowInsert
 func (HasNothingRowPatch) Assignments() []qlx.Assignment
 func (HasNothingT) All() []qlx.Selectable
 func (HasNothingT) As(alias string) HasNothingT
+func (HasNothingT) ReturningAll() []qlx.ReturningItem
 func (Nothing) Valid() bool
 func NewHasNothingRowInsert(id int32) HasNothingRowInsert
 type HasNothingRow struct
@@ -4912,6 +5117,7 @@ func (EverythingRowInsert) ID(v int64) EverythingRowInsert
 func (EverythingRowPatch) Assignments() []qlx.Assignment
 func (EverythingT) All() []qlx.Selectable
 func (EverythingT) As(alias string) EverythingT
+func (EverythingT) ReturningAll() []qlx.ReturningItem
 func (Mood) Valid() bool
 func NewEverythingRowInsert() EverythingRowInsert
 type EverythingRow struct
@@ -5168,6 +5374,7 @@ func (EverythingRowInsert) ID(v qt.ID[EverythingIDSpace]) EverythingRowInsert
 func (EverythingRowPatch) Assignments() []qlx.Assignment
 func (EverythingT) All() []qlx.Selectable
 func (EverythingT) As(alias string) EverythingT
+func (EverythingT) ReturningAll() []qlx.ReturningItem
 func (Mood) Valid() bool
 func NewEverythingRowInsert() EverythingRowInsert
 type EverythingID qt.ID[EverythingIDSpace]
@@ -5272,31 +5479,37 @@ func (CpkRowInsert) C(v qt.Null[int32]) CpkRowInsert
 func (CpkRowPatch) Assignments() []qlx.Assignment
 func (CpkT) All() []qlx.Selectable
 func (CpkT) As(alias string) CpkT
+func (CpkT) ReturningAll() []qlx.ReturningItem
 func (InhARowInsert) A(v qt.Null[int32]) InhARowInsert
 func (InhARowInsert) Assignments() []qlx.Assignment
 func (InhARowPatch) Assignments() []qlx.Assignment
 func (InhAT) All() []qlx.Selectable
 func (InhAT) As(alias string) InhAT
+func (InhAT) ReturningAll() []qlx.ReturningItem
 func (InhBRowInsert) A(v qt.Null[int32]) InhBRowInsert
 func (InhBRowInsert) Assignments() []qlx.Assignment
 func (InhBRowInsert) B(v qt.Null[int32]) InhBRowInsert
 func (InhBRowPatch) Assignments() []qlx.Assignment
 func (InhBT) All() []qlx.Selectable
 func (InhBT) As(alias string) InhBT
+func (InhBT) ReturningAll() []qlx.ReturningItem
 func (MvT) All() []qlx.Selectable
 func (MvT) As(alias string) MvT
+func (MvT) ReturningAll() []qlx.ReturningItem
 func (NopkRowInsert) A(v qt.Null[int32]) NopkRowInsert
 func (NopkRowInsert) Assignments() []qlx.Assignment
 func (NopkRowInsert) B(v qt.Null[string]) NopkRowInsert
 func (NopkRowPatch) Assignments() []qlx.Assignment
 func (NopkT) All() []qlx.Selectable
 func (NopkT) As(alias string) NopkT
+func (NopkT) ReturningAll() []qlx.ReturningItem
 func (PartRowInsert) Assignments() []qlx.Assignment
 func (PartRowInsert) ID(v qt.Null[int32]) PartRowInsert
 func (PartRowInsert) K(v qt.Null[int32]) PartRowInsert
 func (PartRowPatch) Assignments() []qlx.Assignment
 func (PartT) All() []qlx.Selectable
 func (PartT) As(alias string) PartT
+func (PartT) ReturningAll() []qlx.ReturningItem
 func (Ref2RowInsert) A(v qt.Null[int32]) Ref2RowInsert
 func (Ref2RowInsert) Assignments() []qlx.Assignment
 func (Ref2RowInsert) B(v qt.Null[string]) Ref2RowInsert
@@ -5304,6 +5517,7 @@ func (Ref2RowPatch) Assignments() []qlx.Assignment
 func (Ref2T) All() []qlx.Selectable
 func (Ref2T) As(alias string) Ref2T
 func (Ref2T) FKRef2ABFkey(to CpkT) qlx.ForeignKey
+func (Ref2T) ReturningAll() []qlx.ReturningItem
 func (Ref3RowInsert) A(v qt.Null[int32]) Ref3RowInsert
 func (Ref3RowInsert) Assignments() []qlx.Assignment
 func (Ref3RowInsert) B(v qt.Null[string]) Ref3RowInsert
@@ -5315,27 +5529,32 @@ func (Ref3T) As(alias string) Ref3T
 func (Ref3T) FKRef3ABFkey(to CpkT) qlx.ForeignKey
 func (Ref3T) FKRef3XFkey(to TreeT) qlx.ForeignKey
 func (Ref3T) FKRef3YFkey(to TreeT) qlx.ForeignKey
+func (Ref3T) ReturningAll() []qlx.ReturningItem
 func (TreeRowInsert) Assignments() []qlx.Assignment
 func (TreeRowInsert) Parent(v qt.Null[int32]) TreeRowInsert
 func (TreeRowPatch) Assignments() []qlx.Assignment
 func (TreeT) All() []qlx.Selectable
 func (TreeT) As(alias string) TreeT
 func (TreeT) FKTreeParentFkey(to TreeT) qlx.ForeignKey
+func (TreeT) ReturningAll() []qlx.ReturningItem
 func (UnlRowInsert) A(v qt.Null[int32]) UnlRowInsert
 func (UnlRowInsert) Assignments() []qlx.Assignment
 func (UnlRowPatch) Assignments() []qlx.Assignment
 func (UnlT) All() []qlx.Selectable
 func (UnlT) As(alias string) UnlT
+func (UnlT) ReturningAll() []qlx.ReturningItem
 func (UqRowInsert) A(v qt.Null[int32]) UqRowInsert
 func (UqRowInsert) Assignments() []qlx.Assignment
 func (UqRowInsert) B(v qt.Null[int32]) UqRowInsert
 func (UqRowPatch) Assignments() []qlx.Assignment
 func (UqT) All() []qlx.Selectable
 func (UqT) As(alias string) UqT
+func (UqT) ReturningAll() []qlx.ReturningItem
 func (VRowInsert) Assignments() []qlx.Assignment
 func (VRowPatch) Assignments() []qlx.Assignment
 func (VT) All() []qlx.Selectable
 func (VT) As(alias string) VT
+func (VT) ReturningAll() []qlx.ReturningItem
 func NewCpkRowInsert(a int32, b string) CpkRowInsert
 func NewInhARowInsert() InhARowInsert
 func NewInhBRowInsert() InhBRowInsert
@@ -5500,31 +5719,37 @@ func (CpkRowInsert) C(v qt.Null[int32]) CpkRowInsert
 func (CpkRowPatch) Assignments() []qlx.Assignment
 func (CpkT) All() []qlx.Selectable
 func (CpkT) As(alias string) CpkT
+func (CpkT) ReturningAll() []qlx.ReturningItem
 func (InhARowInsert) A(v qt.Null[int32]) InhARowInsert
 func (InhARowInsert) Assignments() []qlx.Assignment
 func (InhARowPatch) Assignments() []qlx.Assignment
 func (InhAT) All() []qlx.Selectable
 func (InhAT) As(alias string) InhAT
+func (InhAT) ReturningAll() []qlx.ReturningItem
 func (InhBRowInsert) A(v qt.Null[int32]) InhBRowInsert
 func (InhBRowInsert) Assignments() []qlx.Assignment
 func (InhBRowInsert) B(v qt.Null[int32]) InhBRowInsert
 func (InhBRowPatch) Assignments() []qlx.Assignment
 func (InhBT) All() []qlx.Selectable
 func (InhBT) As(alias string) InhBT
+func (InhBT) ReturningAll() []qlx.ReturningItem
 func (MvT) All() []qlx.Selectable
 func (MvT) As(alias string) MvT
+func (MvT) ReturningAll() []qlx.ReturningItem
 func (NopkRowInsert) A(v qt.Null[int32]) NopkRowInsert
 func (NopkRowInsert) Assignments() []qlx.Assignment
 func (NopkRowInsert) B(v qt.Null[string]) NopkRowInsert
 func (NopkRowPatch) Assignments() []qlx.Assignment
 func (NopkT) All() []qlx.Selectable
 func (NopkT) As(alias string) NopkT
+func (NopkT) ReturningAll() []qlx.ReturningItem
 func (PartRowInsert) Assignments() []qlx.Assignment
 func (PartRowInsert) ID(v qt.Null[int32]) PartRowInsert
 func (PartRowInsert) K(v qt.Null[int32]) PartRowInsert
 func (PartRowPatch) Assignments() []qlx.Assignment
 func (PartT) All() []qlx.Selectable
 func (PartT) As(alias string) PartT
+func (PartT) ReturningAll() []qlx.ReturningItem
 func (Ref2RowInsert) A(v qt.Null[int32]) Ref2RowInsert
 func (Ref2RowInsert) Assignments() []qlx.Assignment
 func (Ref2RowInsert) B(v qt.Null[string]) Ref2RowInsert
@@ -5532,6 +5757,7 @@ func (Ref2RowPatch) Assignments() []qlx.Assignment
 func (Ref2T) All() []qlx.Selectable
 func (Ref2T) As(alias string) Ref2T
 func (Ref2T) FKRef2ABFkey(to CpkT) qlx.ForeignKey
+func (Ref2T) ReturningAll() []qlx.ReturningItem
 func (Ref3RowInsert) A(v qt.Null[int32]) Ref3RowInsert
 func (Ref3RowInsert) Assignments() []qlx.Assignment
 func (Ref3RowInsert) B(v qt.Null[string]) Ref3RowInsert
@@ -5543,6 +5769,7 @@ func (Ref3T) As(alias string) Ref3T
 func (Ref3T) FKRef3ABFkey(to CpkT) qlx.ForeignKey
 func (Ref3T) FKRef3XFkey(to TreeT) qlx.ForeignKey
 func (Ref3T) FKRef3YFkey(to TreeT) qlx.ForeignKey
+func (Ref3T) ReturningAll() []qlx.ReturningItem
 func (TreeIDSpace) IDSpace() string
 func (TreeRowInsert) Assignments() []qlx.Assignment
 func (TreeRowInsert) Parent(v qt.Null[qt.ID[TreeIDSpace]]) TreeRowInsert
@@ -5550,21 +5777,25 @@ func (TreeRowPatch) Assignments() []qlx.Assignment
 func (TreeT) All() []qlx.Selectable
 func (TreeT) As(alias string) TreeT
 func (TreeT) FKTreeParentFkey(to TreeT) qlx.ForeignKey
+func (TreeT) ReturningAll() []qlx.ReturningItem
 func (UnlRowInsert) A(v qt.Null[int32]) UnlRowInsert
 func (UnlRowInsert) Assignments() []qlx.Assignment
 func (UnlRowPatch) Assignments() []qlx.Assignment
 func (UnlT) All() []qlx.Selectable
 func (UnlT) As(alias string) UnlT
+func (UnlT) ReturningAll() []qlx.ReturningItem
 func (UqRowInsert) A(v qt.Null[int32]) UqRowInsert
 func (UqRowInsert) Assignments() []qlx.Assignment
 func (UqRowInsert) B(v qt.Null[int32]) UqRowInsert
 func (UqRowPatch) Assignments() []qlx.Assignment
 func (UqT) All() []qlx.Selectable
 func (UqT) As(alias string) UqT
+func (UqT) ReturningAll() []qlx.ReturningItem
 func (VRowInsert) Assignments() []qlx.Assignment
 func (VRowPatch) Assignments() []qlx.Assignment
 func (VT) All() []qlx.Selectable
 func (VT) As(alias string) VT
+func (VT) ReturningAll() []qlx.ReturningItem
 func NewCpkRowInsert(a int32, b string) CpkRowInsert
 func NewInhARowInsert() InhARowInsert
 func NewInhBRowInsert() InhBRowInsert
@@ -6549,6 +6780,7 @@ func (EmptyRowInsert) Assignments() []qlx.Assignment
 func (EmptyRowPatch) Assignments() []qlx.Assignment
 func (EmptyT) All() []qlx.Selectable
 func (EmptyT) As(alias string) EmptyT
+func (EmptyT) ReturningAll() []qlx.ReturningItem
 func (WideRowInsert) Assignments() []qlx.Assignment
 func (WideRowInsert) C0(v qt.Null[int32]) WideRowInsert
 func (WideRowInsert) C1(v qt.Null[int32]) WideRowInsert
@@ -6853,6 +7085,7 @@ func (WideRowInsert) C99(v qt.Null[int32]) WideRowInsert
 func (WideRowPatch) Assignments() []qlx.Assignment
 func (WideT) All() []qlx.Selectable
 func (WideT) As(alias string) WideT
+func (WideT) ReturningAll() []qlx.ReturningItem
 func NewEmptyRowInsert() EmptyRowInsert
 func NewWideRowInsert() WideRowInsert
 type EmptyRow struct

@@ -282,3 +282,16 @@ func hardeningCases() {
 	pgxexec.One[time.Time](nil, nil, q.Select(q.Nullable(tstzCol)))          // want `V018 column q\.Nullable\(tstzCol\): the column can be NULL`
 	pgxexec.One[qt.Null[int64]](nil, nil, q.Select(Users.Email).From(Users)) // want `V018 column Users\.Email: string column`
 }
+
+var userCols = q.Cols(Users.ID, Users.Email)
+
+func colsAndSelectExists() {
+	pgxexec.One[UserRow](nil, nil, q.Select(userCols.Select()...).From(Users))                      // fine
+	pgxexec.One[TwoInts](nil, nil, q.Select(userCols.Select()...).From(Users))                      // want `V018 column 2 \(Users.Email\) into TwoInts.ID: string column` `V018 column id \(position 1\)`
+	pgxexec.One[UserRow](nil, nil, q.Select(q.Cols(Users.Email, Users.ID).Select()...).From(Users)) // want `V018 column 1 \(Users.Email\) into UserRow.ID` `V018 column 2 \(Users.ID\) into UserRow.Email: an integer column is read into a string field` `V018 column email \(position 1\) matches field UserRow.Email`
+	localCols := q.Cols(Users.ID, Users.Email)
+	pgxexec.One[UserRow](nil, nil, q.Select(localCols.Select()...).From(Users)) // fine
+	pgxexec.One[TwoInts](nil, nil, q.Select(localCols.Select()...).From(Users)) // want `V018 column 2 \(Users.Email\) into TwoInts.ID: string column` `V018 column id \(position 1\)`
+	pgxexec.One[bool](nil, nil, q.SelectExists(Users, Users.ID.Eq(1)))          // fine
+	pgxexec.One[int64](nil, nil, q.SelectExists(Users, Users.ID.Eq(1)))         // want `V018 column exists: bool column`
+}

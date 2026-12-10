@@ -30,10 +30,53 @@ func spread(call *ast.CallExpr) bool { return call.Ellipsis.IsValid() }
 // noArgs reports a call that certainly passes nothing to its variadic tail.
 func noArgs(call *ast.CallExpr) bool { return len(call.Args) == 0 && !spread(call) }
 
+// builderParamTypes are concrete QLX builder types whose mandatory clauses
+// (rows, Where, Set, When) may still be added by a helper or executor such as
+// pgxexec.InsertMany, pgxexec.InsertManyReturning or a custom wrapper.
+var builderParamTypes = map[string]bool{
+	"InsertQuery": true, "UpdateQuery": true, "DeleteQuery": true, "MergeQuery": true,
+}
+
+// paramIsBuilder reports whether call is passed into a parameter typed as one
+// of the concrete QLX builder types (not Statement, Query or any).
+func (c *checker) paramIsBuilder(parent *ast.CallExpr, arg ast.Expr) bool {
+	idx := -1
+	for i, a := range parent.Args {
+		if ast.Unparen(a) == arg {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	sig, ok := c.pass.TypesInfo.TypeOf(parent.Fun).(*types.Signature)
+	if !ok || sig.Params().Len() == 0 {
+		return false
+	}
+	pIdx := idx
+	if sig.Variadic() && pIdx >= sig.Params().Len()-1 {
+		pIdx = sig.Params().Len() - 1
+	}
+	if pIdx >= sig.Params().Len() {
+		return false
+	}
+	pt := sig.Params().At(pIdx).Type()
+	if sig.Variadic() && idx >= sig.Params().Len()-1 {
+		if sl, ok := pt.(*types.Slice); ok {
+			pt = sl.Elem()
+		}
+	}
+	n, ok := types.Unalias(pt).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == qlxPath && builderParamTypes[n.Obj().Name()]
+}
+
 // handedOn reports whether call, the outermost call of a chain, is passed on
 // as an argument, returned, or stored in a composite literal: the situations
-// where nothing can be added to it afterwards.
-func handedOn(call *ast.CallExpr, stack []ast.Node) bool {
+// where nothing can be added to it afterwards. Passing a builder to a function
+// whose parameter is that concrete builder type (e.g. InsertMany(base InsertQuery))
+// is not considered complete because the callee may add the missing clause.
+func (c *checker) handedOn(call *ast.CallExpr, stack []ast.Node) bool {
 	if len(stack) < 2 {
 		return false
 	}
@@ -41,7 +84,7 @@ func handedOn(call *ast.CallExpr, stack []ast.Node) bool {
 	case *ast.CallExpr:
 		for _, a := range parent.Args {
 			if ast.Unparen(a) == ast.Expr(call) {
-				return true
+				return !c.paramIsBuilder(parent, ast.Expr(call))
 			}
 		}
 		return false
@@ -106,11 +149,12 @@ func returnsStatement(call *ast.CallExpr, ret *ast.ReturnStmt, stack []ast.Node)
 	return false
 }
 
-// insideQLXCall reports whether an enclosing call belongs to QLX, so the
-// query may be a subquery whose scope includes the outer query's tables.
+// insideQLXCall reports whether an enclosing call belongs to QLX (or
+// pgxexec.Exists), so the query may be a subquery whose scope includes the
+// outer query's tables.
 func (c *checker) insideQLXCall(stack []ast.Node) bool {
 	for i := len(stack) - 2; i >= 0; i-- {
-		if ce, ok := stack[i].(*ast.CallExpr); ok && c.callee(ce) != nil {
+		if ce, ok := stack[i].(*ast.CallExpr); ok && (c.callee(ce) != nil || c.pgxexecExistsFromIdx(ce) >= 0) {
 			return true
 		}
 	}
@@ -194,6 +238,9 @@ func (c *checker) outWidth(e ast.Expr) (int, bool) {
 	switch {
 	case isFunc(fn, "Select"):
 		if spread(root) {
+			if args, ok := c.resolveColsSelect(root); ok {
+				return len(args), true
+			}
 			return 0, false
 		}
 		return len(root.Args), true
@@ -214,7 +261,7 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 	if fn == nil {
 		return
 	}
-	complete := handedOn(call, stack)
+	complete := c.handedOn(call, stack)
 	switch {
 	case isFunc(fn, "Select"):
 		c.shapeSelect(root, links, complete, stack)
@@ -572,8 +619,11 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 	}
 	defaults := hasLink(links, "DefaultValues")
 	fq := findLinks(links, "FromQuery")
+	chunks := findLinks(links, "Chunks")
 	switch {
-	case complete && !rows && !defaults && len(fq) == 0:
+	case len(chunks) > 0 && (rows || defaults || len(fq) > 0):
+		c.report(chunks[0].call, "V013", "Chunks needs an insert without rows, source or DEFAULT VALUES")
+	case complete && !rows && !defaults && len(fq) == 0 && len(chunks) == 0:
 		c.report(root, "V012", "INSERT has no row: call Row, Values, DefaultValues or FromQuery")
 	case len(fq) > 0 && (rows || defaults):
 		c.report(fq[0].call, "V013", "INSERT takes either rows or FromQuery, not both")
@@ -710,6 +760,7 @@ func (c *checker) needsVersion(n ast.Node, what string, since int) {
 
 // shapeCall checks a single call, whatever chain it belongs to.
 func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
+	c.checkBulkInsertCall(call)
 	fn := c.callee(call)
 	if fn == nil {
 		return
@@ -717,6 +768,25 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 	sig, _ := fn.Type().(*types.Signature)
 	isPlain := sig != nil && sig.Recv() == nil
 	switch {
+	case isFunc(fn, "RowValues"):
+		if noArgs(call) {
+			c.report(call, "V012", "RowValues needs at least one assignment")
+		}
+		k, _ := c.assignKeys(call.Args)
+		if d := firstDup(k); d != "" {
+			c.report(call, "V013", "column "+d+" is assigned twice in this row")
+		}
+		inSetPatch := false
+		if len(stack) >= 2 {
+			if parent, ok := stack[len(stack)-2].(*ast.CallExpr); ok {
+				if pfn := c.callee(parent); pfn != nil && pfn.Name() == "SetPatch" {
+					inSetPatch = true
+				}
+			}
+		}
+		if !inSetPatch && c.hasAssign(call.Args, "ToIf") {
+			c.report(call, "V013", "ToIf can leave a column out of one row and not of another, and rows of one INSERT must assign the same columns: use ToOrDefault")
+		}
 	case isFunc(fn, "Union"), isFunc(fn, "Intersect"), isFunc(fn, "Except"):
 		if len(call.Args) == 2 && !spread(call) {
 			l, lok := c.outWidth(call.Args[0])
@@ -766,6 +836,37 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 			args = args[1:] // Explain(stmt, opts...)
 		}
 		c.explainOptions(call, args)
+	}
+}
+
+// checkBulkInsertCall reports V013 when a pgxexec.InsertMany / InsertManyReturning
+// base InsertQuery already carries rows, FromQuery or DefaultValues (Chunks
+// refuses it at render time with ErrShape).
+func (c *checker) checkBulkInsertCall(call *ast.CallExpr) {
+	id, _ := callTypeArg(call)
+	if id == nil {
+		return
+	}
+	fn := c.funcOf(id, call)
+	if fn == nil || fn.Pkg() == nil || !isPgxexec(fn.Pkg().Path()) {
+		return
+	}
+	if fn.Name() != "InsertMany" && fn.Name() != "InsertManyReturning" {
+		return
+	}
+	for _, a := range call.Args {
+		ce, ok := ast.Unparen(a).(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		root, links := chain(ce)
+		if !isFunc(c.callee(root), "InsertInto") {
+			continue
+		}
+		if hasLink(links, "Row", "Values", "DefaultValues", "FromQuery") {
+			c.report(ce, "V013", fn.Name()+" needs an insert without rows, source or DEFAULT VALUES")
+		}
+		return
 	}
 }
 

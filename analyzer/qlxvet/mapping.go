@@ -203,6 +203,8 @@ func (c *checker) selectItems(e ast.Expr, depth int) ([]item, bool) {
 		switch {
 		case isFunc(fn, "Select"):
 			return c.itemsOf(root, links)
+		case isFunc(fn, "SelectExists"):
+			return []item{{d: describe(types.Typ[types.Bool]), name: "exists", text: "exists"}}, true
 		case isFunc(fn, "Tagged") && len(root.Args) == 2, isFunc(fn, "Register") && len(root.Args) == 2:
 			return c.selectItems(root.Args[1], depth+1)
 		case fn == nil:
@@ -235,20 +237,72 @@ func (c *checker) selectItems(e ast.Expr, depth int) ([]item, bool) {
 }
 
 // itemsOf describes the items of a Select root call, or reports false when the
-// list is not known (a spread argument, no argument).
+// list is not known (a spread argument other than ColList.Select(), no argument).
 func (c *checker) itemsOf(root *ast.CallExpr, links []link) ([]item, bool) {
-	if spread(root) || len(root.Args) == 0 {
+	args := root.Args
+	if spread(root) {
+		resolved, ok := c.resolveColsSelect(root)
+		if !ok {
+			return nil, false
+		}
+		args = resolved
+	}
+	if len(args) == 0 {
 		return nil, false
 	}
 	outer := c.outerTables(links)
-	items := make([]item, len(root.Args))
-	for i, a := range root.Args {
+	items := make([]item, len(args))
+	for i, a := range args {
 		items[i] = c.itemOf(a)
 		if t := c.columnTable(a); t != nil && outer[t] {
 			items[i].outer = true
 		}
 	}
 	return items, true
+}
+
+// resolveColsSelect resolves `q.Select(cols.Select()...)` where cols is built
+// with `q.Cols(a, b, ...)` (inline, package var, or single-assignment local var).
+func (c *checker) resolveColsSelect(root *ast.CallExpr) ([]ast.Expr, bool) {
+	if len(root.Args) != 1 {
+		return nil, false
+	}
+	call, ok := ast.Unparen(root.Args[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil, false
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Select" {
+		return nil, false
+	}
+	fn := c.callee(call)
+	if fn == nil || fn.Name() != "Select" {
+		return nil, false
+	}
+	return c.resolveColsExpr(sel.X, 0)
+}
+
+func (c *checker) resolveColsExpr(e ast.Expr, depth int) ([]ast.Expr, bool) {
+	if depth > 4 {
+		return nil, false
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		if isFunc(c.callee(x), "Cols") && !spread(x) && len(x.Args) > 0 {
+			return x.Args, true
+		}
+	case *ast.Ident, *ast.SelectorExpr:
+		if id := identOf(x); id != nil {
+			obj := c.pass.TypesInfo.Uses[id]
+			if init := c.pkgVarInit(obj); init != nil && !c.selReassigned(obj) {
+				return c.resolveColsExpr(init, depth+1)
+			}
+			if init := c.selectVarInit(obj); init != nil {
+				return c.resolveColsExpr(init, depth+1)
+			}
+		}
+	}
+	return nil, false
 }
 
 // anyFunc resolves the function or method a call names, in any package.

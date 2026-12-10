@@ -60,11 +60,13 @@ type vetResult struct {
 	failed   bool // the command failed for a reason other than findings
 }
 
-func vet(t *testing.T, tool, dir string, patterns ...string) vetResult {
+func vet(t *testing.T, tool, dir string, standalone bool, patterns ...string) vetResult {
 	t.Helper()
 	cmd := exec.Command("go", append([]string{"vet", "-vettool=" + tool}, patterns...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
+	if standalone {
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -89,7 +91,7 @@ func TestAnalyzerSilentOnValidCode(t *testing.T) {
 	}
 
 	t.Run("the tool reports known-bad code", func(t *testing.T) {
-		r := vet(t, tool, "testdata", "./src/app")
+		r := vet(t, tool, "testdata", true, "./src/app")
 		if len(r.findings) == 0 {
 			t.Fatalf("no finding on testdata/src/app: the harness is not running the analyzer\n%s", r.raw)
 		}
@@ -109,7 +111,7 @@ func TestAnalyzerSilentOnValidCode(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(mod.dir, "go.mod")); err != nil {
 				t.Skip("module not present")
 			}
-			r := vet(t, tool, mod.dir, "./...")
+			r := vet(t, tool, mod.dir, false, "./...")
 			if r.failed {
 				t.Fatalf("go vet failed before analysing:\n%s", r.raw)
 			}

@@ -60,6 +60,32 @@ func (t *Tx) Exec(ctx context.Context, st qlx.Statement, binds ...qlx.Binding) (
 	return t.tx.Exec(ctx, sql, args...)
 }
 
+// ExecAffected runs st inside the transaction and reports how many rows
+// PostgreSQL affected.
+func (t *Tx) ExecAffected(ctx context.Context, st qlx.Statement, binds ...qlx.Binding) (int64, error) {
+	tag, err := t.Exec(ctx, st, binds...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ExecOne runs st inside the transaction and requires exactly one affected row
+// (pgx.ErrNoRows when zero, pgx.ErrTooManyRows when more than one). Returning
+// the error from InTx rolls back a multi-row match.
+func (t *Tx) ExecOne(ctx context.Context, st qlx.Statement, binds ...qlx.Binding) error {
+	n, err := t.ExecAffected(ctx, st, binds...)
+	if err != nil {
+		return err
+	}
+	return checkAffectedOne(n)
+}
+
+// Exists reports whether any row matches where in from inside the transaction.
+func (t *Tx) Exists(ctx context.Context, from qlx.FromItem, where ...qlx.Pred) (bool, error) {
+	return oneR[bool](ctx, t.tx, t.c.resolver(qlx.SelectExists(from, where...)), nil)
+}
+
 // InsertMany inserts rows in the transaction, in as many statements as the
 // parameter limit needs (see the package-level InsertMany).
 func (t *Tx) InsertMany(ctx context.Context, base qlx.InsertQuery, rows []qlx.RowAssigner, opt BulkOptions) (int64, error) {
@@ -81,6 +107,32 @@ func (t *Tx) RunPipeline(ctx context.Context, p *Pipeline) error {
 // the error returned, and the transaction stays usable (see WithSavepoint).
 func (t *Tx) Savepoint(ctx context.Context, name string, fn func(ctx context.Context) error) error {
 	return WithSavepoint(ctx, t.tx, name, fn)
+}
+
+// ExecAffected runs st and reports how many rows PostgreSQL affected.
+func (c *Client) ExecAffected(ctx context.Context, st qlx.Statement, binds ...qlx.Binding) (int64, error) {
+	tag, err := c.Exec(ctx, st, binds...)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ExecOne runs st and requires exactly one affected row (pgx.ErrNoRows when
+// zero, pgx.ErrTooManyRows when more than one). Outside a transaction,
+// PostgreSQL has already committed before pgx.ErrTooManyRows is returned.
+func (c *Client) ExecOne(ctx context.Context, st qlx.Statement, binds ...qlx.Binding) error {
+	n, err := c.ExecAffected(ctx, st, binds...)
+	if err != nil {
+		return err
+	}
+	return checkAffectedOne(n)
+}
+
+// Exists reports whether any row matches where in from, using
+// SELECT EXISTS (SELECT 1 FROM ... WHERE ...).
+func (c *Client) Exists(ctx context.Context, from qlx.FromItem, where ...qlx.Pred) (bool, error) {
+	return oneR[bool](ctx, c.db, c.resolver(qlx.SelectExists(from, where...)), nil)
 }
 
 // InsertMany inserts rows, splitting them to respect the parameter limit and

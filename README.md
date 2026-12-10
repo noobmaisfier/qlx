@@ -424,7 +424,9 @@ See [llms-full.txt](llms-full.txt#11-extensions-qext) for the full extension hel
 ### INSERT, upsert, RETURNING
 
 ```go
-// One row; the generated constructor requires the columns without a default.
+// One row; .Row(...) accepts To, ToOrDefault (for qt.Opt fields with SQL DEFAULT),
+// ToX, ToNull and ToDefault, and qlxvet V008 checks that every NOT NULL column without
+// a default is set.
 id, err := client.One[int64](ctx,
     q.InsertInto(Users).
         Row(Users.Email.To("ada@example.com"), Users.Tier.To("pro")).
@@ -445,31 +447,48 @@ _, err = client.Exec(ctx,
         Returning(Users.ID))
 ```
 
-For many rows with `ON CONFLICT` or `RETURNING`, `InsertMany` splits them
-under PostgreSQL's 65,535-parameter limit and runs the chunks in one
-transaction on a pool or connection:
+For many rows with `ON CONFLICT` or `RETURNING`, build each row with
+`q.RowValues(...)` (supporting `To`, `ToOrDefault`, and `ToX` while keeping the
+column set symmetric across rows and checked by `qlxvet` `V008`). `InsertMany`
+and `InsertManyReturning` split large slices under PostgreSQL's 65,535-parameter
+limit and run the chunks in one transaction on a pool or connection:
 
 ```go
-n, err := pgxexec.InsertMany(ctx, client.Pool, client.Dialect,
+rows := []q.RowAssigner{
+    q.RowValues(Users.Email.To("ada@example.com"), Users.Tier.ToOrDefault(req.Tier)),
+    q.RowValues(Users.Email.To("grace@example.com"), Users.Tier.ToOrDefault(qt.Unset[string]())),
+}
+
+n, err := client.InsertMany(ctx,
     q.InsertInto(Users).OnConflict(Users.Email).DoNothing(),
-    rows, pgxexec.BulkOptions{}) // rows is a []q.RowAssigner
+    rows, pgxexec.BulkOptions{})
 
-ids, err := pgxexec.InsertManyReturning[int64](ctx, client.Pool, client.Dialect,
-    q.InsertInto(Users).Returning(Users.ID), rows, pgxexec.BulkOptions{})
-```
-
-The same calls exist on the client, which supplies the pool and the dialect
-(and `InsertManyReturning` takes the row type as a type parameter):
-
-```go
-n, err := client.InsertMany(ctx, q.InsertInto(Users), rows, pgxexec.BulkOptions{})
 ids, err := client.InsertManyReturning[int64](ctx,
     q.InsertInto(Users).Returning(Users.ID), rows, pgxexec.BulkOptions{})
 ```
 
-With a `pgx.Tx`, the chunks join your transaction; `MaxParams` lowers the
-budget when `ToX` values carry arguments of their own. The splitting alone is
-`InsertQuery.Chunks(rows, maxParams)`.
+`.Row(...)` and `q.RowValues(...)` are the recommended, complete, and safest
+APIs for inserts (DTOs with `qt.Opt` as well as bulk writes). Generated
+`New<Table>Insert` / `<Table>Insert` builders are deprecated (scheduled for
+removal in v2) and remain only as an optional shortcut for simple hand-written
+inserts with concrete Go values.
+
+To reuse the same column projection across `Select` and `Returning` (without
+losing `qlxvet` `V018` checking), declare a `q.Cols(...)` list (aggregates and
+`OLD`/`NEW` are rejected at compile time), or use the generated
+`Users.ReturningAll()` alongside `Users.All()`:
+
+```go
+var userCols = q.Cols(Users.ID, Users.Email, Users.Tier)
+
+u, err := client.One[UserRow](ctx, q.Select(userCols.Select()...).From(Users).Where(Users.ID.Eq(id)))
+u, err = client.One[UserRow](ctx, q.InsertInto(Users).Row(Users.Email.To("ada@example.com")).Returning(userCols.Returning()...))
+```
+
+The package-level `pgxexec.InsertMany` and `pgxexec.InsertManyReturning[R]`
+take any `Querier` and `Dialect` directly. With a `pgx.Tx`, the chunks join
+your transaction; `MaxParams` lowers the budget when `ToX` values carry
+arguments of their own. The splitting alone is `InsertQuery.Chunks(rows, maxParams)`.
 
 ### COPY without parameters
 
@@ -514,14 +533,20 @@ _, err := client.Exec(ctx,
         Where(Users.ID.Eq(7)).
         Returning(Users.Balance))
 
-_, err = client.Exec(ctx,
-    q.DeleteFrom(Orders).
-        Where(Orders.Status.Eq("cancelled")).
-        Returning(Orders.ID))
+// Count affected rows or require exactly one (pgx.ErrNoRows on 0, pgx.ErrTooManyRows on >1):
+n, err := client.ExecAffected(ctx,
+    q.DeleteFrom(Orders).Where(Orders.Status.Eq("cancelled")))
+
+err = client.ExecOne(ctx,
+    q.DeleteFrom(Orders).Where(Orders.ID.Eq(id))) // pgxexec.IsNoRows(err) -> 404
+
+// Existence check (SELECT EXISTS (SELECT 1 FROM ... WHERE ...)):
+exists, err := client.Exists(ctx, Users, Users.Email.Eq("ada@example.com"))
 ```
 
 `Update`/`Delete` without `Where` or `All` is rejected by the analyzer (V002),
-and `All` is the explicit opt-in for a whole-table write.
+and `All` is the explicit opt-in for a whole-table write. Use `q.SelectExists` to
+build the existence query standalone (for example with `NewStatic1` or `Batch`).
 
 ### Partial updates
 
@@ -620,8 +645,9 @@ err := client.InTx(ctx, pgx.TxOptions{}, pgxexec.Retry{Attempts: 3},
     })
 ```
 
-`tx` has the methods of the client: `Exec`, `All[R]`, `One[R]`, `Maybe[R]`,
-`Each[R]`, `InsertMany`, `InsertManyReturning[R]`, `CopyIn`, plus
+`tx` has the methods of the client: `Exec`, `ExecAffected`, `ExecOne`, `Exists`,
+`All[R]`, `One[R]`, `Maybe[R]`, `Each[R]`, `Page[R]`, `InsertMany`,
+`InsertManyReturning[R]`, `CopyIn`, `RunPipeline`, plus
 `Savepoint` for a partial rollback. It uses the client's dialect, shape cache
 and tracer. `tx.Pgx()` returns the raw `pgx.Tx` for anything else; do not
 commit or roll it back, `InTx` does.

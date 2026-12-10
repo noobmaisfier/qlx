@@ -43,10 +43,22 @@ type SelectQuery struct {
 	windows    []NamedWindow
 }
 
-// Select starts a SELECT with the given items.
 // Select starts a SELECT. The items are copied: a slice passed as xs... can be
 // reused or changed afterwards without changing the query.
 func Select(items ...Selectable) SelectQuery { return SelectQuery{items: slices.Clone(items)} }
+
+// SelectExists builds SELECT EXISTS (SELECT 1 FROM from WHERE ...). It returns
+// a single bool column and binds no parameter for the literal 1.
+func SelectExists(from FromItem, where ...Pred) SelectQuery {
+	if from == nil {
+		return Select(Expr[bool]{failNode{fmt.Errorf("%w: SelectExists requires a FROM item", ErrShape)}})
+	}
+	sub := Select(Expr[int64]{kwNode("1")}).From(from)
+	if len(where) > 0 {
+		sub = sub.Where(where...)
+	}
+	return Select(Test(Exists(sub)))
+}
 
 func (SelectQuery) queryNode() {}
 func (SelectQuery) cteBody()   {}

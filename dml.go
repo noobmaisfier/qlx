@@ -21,6 +21,19 @@ func checkAssignTable(b *builder, t TableRef, a Assignment) bool {
 // yields the assignments for one row.
 type RowAssigner interface{ Assignments() []Assignment }
 
+type rowValues []Assignment
+
+func (r rowValues) Assignments() []Assignment { return r }
+
+// RowValues bundles column assignments (To, ToX, ToDefault, ToNull, ToIf,
+// ToOrDefault) into a RowAssigner for InsertQuery.Values, pgxexec.InsertMany
+// and InsertManyReturning. It is the preferred way to build bulk insert rows
+// from DTOs carrying qt.Opt fields (using ToOrDefault so every row keeps the
+// same columns).
+func RowValues(as ...RowValue) RowAssigner {
+	return rowValues(rowAssignments(as))
+}
+
 // Constraint names a constraint; generated code declares one per constraint.
 type Constraint struct{ Name string }
 
