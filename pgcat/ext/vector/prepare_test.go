@@ -313,6 +313,10 @@ var wrapperCases = []wrapperCase{
 		return qlx.Select(VectorCombine(qlx.NewParam[[]float64](), qlx.NewParam[[]float64]()))
 	}},
 	{"VectorDimsHalfvec", 0, 0, func() qlx.Statement { return qlx.Select(VectorDimsHalfvec(qlx.NewParam[qt.HalfVector]())) }},
+	{"VectorDimsSparsevec", 0, 0, func() qlx.Statement { return qlx.Select(VectorDimsSparsevec(qlx.NewParam[qt.SparseVector]())) }},
+	{"VectorDimsSparsevecN", 0, 0, func() qlx.Statement {
+		return qlx.Select(VectorDimsSparsevecN(qlx.NewParam[qt.Null[qt.SparseVector]]()))
+	}},
 	{"VectorDimsVector", 0, 0, func() qlx.Statement { return qlx.Select(VectorDimsVector(qlx.NewParam[qt.Vector]())) }},
 	{"VectorL2SquaredDistance", 0, 0, func() qlx.Statement {
 		return qlx.Select(VectorL2SquaredDistance(qlx.NewParam[qt.Vector](), qlx.NewParam[qt.Vector]()))

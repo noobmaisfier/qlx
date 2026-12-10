@@ -12,6 +12,7 @@ code that compiled, or produced a value, before behave differently.
 - **`qlx.SelectExists` & `pgxexec.Exists`**: added `qlx.SelectExists(from FromItem, where ...Pred) SelectQuery` (`SELECT EXISTS (SELECT 1 FROM ... WHERE ...)`) and `pgxexec.Exists` / `(*Client).Exists` / `(*Tx).Exists`.
 - **`pgxexec.ExecAffected` & `ExecOne`**: added `ExecAffected` (returning `tag.RowsAffected()`) and `ExecOne` (returning `pgx.ErrNoRows` on 0 affected rows and `pgx.ErrTooManyRows` on >1) at package level and on `*Client` and `*Tx`.
 - **`qt.Parse`**: added generic `qt.Parse[T](s string) (T, error)` for any `*T` implementing `encoding.TextUnmarshaler`, so callers holding generated ID aliases can write `qt.Parse[db.UserID](s)` without naming the underlying `IDSpace` marker while keeping cross-table `ErrBadID` validation.
+- **`pgcat/ext/vector`**: synced `ledgers/pgvector.json` with upstream `pgvector` and generated `VectorDimsSparsevec` / `VectorDimsSparsevecN` (`vector_dims(sparsevec)`).
 
 ### Changed
 

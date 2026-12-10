@@ -1164,6 +1164,17 @@
    "name": "vector_dims",
    "kind": "f",
    "args": [
+    "sparsevec"
+   ],
+   "ret": "int4",
+   "strict": true,
+   "volatility": "i",
+   "schema": "public"
+  },
+  {
+   "name": "vector_dims",
+   "kind": "f",
+   "args": [
     "vector"
    ],
    "ret": "int4",

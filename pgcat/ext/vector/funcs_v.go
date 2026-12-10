@@ -33,6 +33,16 @@ func VectorDimsHalfvec(a1 qlx.Operand[qt.HalfVector]) qlx.Expr[int32] {
 	return qlx.FuncCall[int32]("public", "vector_dims", qlx.ArgT(a1, pgHalfvec))
 }
 
+// VectorDimsSparsevec calls public.vector_dims(sparsevec).
+func VectorDimsSparsevec(a1 qlx.Operand[qt.SparseVector]) qlx.Expr[int32] {
+	return qlx.FuncCall[int32]("public", "vector_dims", qlx.ArgT(a1, pgSparsevec))
+}
+
+// VectorDimsSparsevecN calls public.vector_dims(sparsevec). Arguments may be NULL; the result is NULL if any is.
+func VectorDimsSparsevecN(a1 qlx.Operand[qt.Null[qt.SparseVector]]) qlx.Expr[qt.Null[int32]] {
+	return qlx.FuncCall[qt.Null[int32]]("public", "vector_dims", qlx.ArgT(a1, pgSparsevec))
+}
+
 // VectorDimsVector calls public.vector_dims(vector).
 func VectorDimsVector(a1 qlx.Operand[qt.Vector]) qlx.Expr[int32] {
 	return qlx.FuncCall[int32]("public", "vector_dims", qlx.ArgT(a1, pgVector))
