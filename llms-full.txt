@@ -1,7 +1,7 @@
 # QLX — Complete Reference & AI Agent Specification
 
 > **QLX** is a type-safe, schema-first PostgreSQL query builder and executor for Go.
-> Native to `pgx/v5`, zero reflection, static analysis linting, and support for PostgreSQL 16 through 19.
+> Native to `pgx/v5` (no reflection in generated code or per-row scanning), static analysis linting, and support for PostgreSQL 16 through 19.
 > This file is a complete, 100% self-contained reference. It requires no external documentation.
 
 ---

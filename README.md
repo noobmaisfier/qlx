@@ -6,7 +6,7 @@
 
 **Type-safe, schema-first PostgreSQL query builder for Go.**
 SQL-like DSL, compile-time checks, an analyzer for what types cannot see, and
-pgx v5 at the edge. Zero reflection, minimal allocations, PostgreSQL 16–19.
+pgx v5 at the edge. No reflection in generated code or per-row scanning, minimal allocations, PostgreSQL 16–19.
 
 QLX turns your schema into typed Go. Columns know their operations, nullable
 columns cannot receive a plain value, and a required `INSERT` column cannot be

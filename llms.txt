@@ -1,6 +1,6 @@
 # QLX
 
-> Type-safe, schema-first PostgreSQL query builder for Go with zero reflection, static analysis, and native pgx v5.
+> Type-safe, schema-first PostgreSQL query builder for Go with static analysis and native pgx v5 (no reflection in generated code or per-row scanning).
 
 ## Self-Contained AI Specification
 
