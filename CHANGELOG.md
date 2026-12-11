@@ -3,7 +3,7 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
-## Unreleased
+## v1.8.0 - 2026-12-11
 
 ### Breaking
 
