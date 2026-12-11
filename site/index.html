@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QLX — Type-safe, schema-first PostgreSQL query builder for Go</title>
+  <meta name="description" content="Type-safe, schema-first PostgreSQL query builder for Go. SQL-like DSL, compile-time checks, static analyzer (qlxvet), zero reflection, and native pgx v5 for PostgreSQL 16–19.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function(){
+      var saved = localStorage.getItem('qlx-theme');
+      if (saved === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    })();
+  </script>
+</head>
+<body>
+
+  <!-- Navigation -->
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand" aria-label="QLX Home">
+        <svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#0b1019"/>
+          <rect x="2" y="2" width="60" height="60" rx="12" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="2.5"/>
+          <path d="M21 20h14c6.627 0 12 5.373 12 12s-5.373 12-12 12H21V20z" stroke="#38bdf8" stroke-width="4.5" stroke-linejoin="round"/>
+          <path d="M34 34l11 11" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
+          <circle cx="29" cy="32" r="3.2" fill="#60a5fa"/>
+        </svg>
+        <span>QLX</span>
+        <span class="brand-badge">v1.7.1</span>
+      </a>
+
+      <nav class="nav-links" id="navLinks" aria-label="Primary">
+        <a href="#safety">Safety</a>
+        <a href="#workflow">Workflow</a>
+        <a href="#features">Features</a>
+        <a href="#performance">Performance</a>
+        <a href="#validation">Validation</a>
+        <a href="sql-to-go.html">SQL → Go</a>
+        <a href="docs.html">Docs</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="Toggle color theme" title="Toggle light/dark theme">
+          <svg id="themeIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
+        </button>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/noobmaisfier/qlx" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.69-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.06.79 2.14v3.17c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          GitHub
+        </a>
+        <button class="icon-btn nav-toggle" id="navToggle" type="button" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="pill">
+            <span class="pill-dot"></span>
+            <span>General Availability · Go 1.27.5+ · PostgreSQL 16–19 · Zero Core Deps</span>
+          </div>
+          <h1>Type-safe, schema-first <span class="accent">PostgreSQL</span> for Go.</h1>
+          <p class="hero-lead">
+            A SQL-like Go DSL with no raw SQL strings, compile-time column and nullability checks,
+            a static analyzer (<code>qlxvet</code>) for what types cannot see, and reflection-free <code>pgx v5</code> execution.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="docs.html#quickstart">Get Started in 5 min</a>
+            <a class="btn btn-secondary" href="sql-to-go.html">SQL → Go Explorer</a>
+            <a class="btn btn-ghost" href="https://github.com/noobmaisfier/qlx/blob/main/llms-full.txt" target="_blank" rel="noopener">llms-full.txt</a>
+          </div>
+          <div class="install-bar">
+            <span class="prompt">$</span>
+            <span id="installCmd">go get github.com/noobmaisfier/qlx && go install github.com/noobmaisfier/qlx/cmd/qlx@latest</span>
+            <button class="copy-btn" type="button" data-copy-target="installCmd">Copy</button>
+          </div>
+        </div>
+
+        <!-- Interactive Go <-> SQL Workbench -->
+        <div class="workbench" id="workbench">
+          <div class="workbench-header">
+            <div class="tabs" id="workbenchTabs" role="tablist" aria-label="Query examples">
+              <!-- Populated by app.js -->
+            </div>
+            <div class="workbench-meta" id="workbenchMeta">Zero raw SQL · Bound parameters</div>
+          </div>
+          <div class="workbench-grid">
+            <div class="code-pane">
+              <div class="pane-bar">
+                <span class="pane-label"><span class="lang-dot go"></span>Go (QLX)</span>
+                <button class="copy-btn" type="button" id="copyGoBtn">Copy Go</button>
+              </div>
+              <pre class="code-block" id="workbenchGo"></pre>
+            </div>
+            <div class="code-pane">
+              <div class="pane-bar">
+                <span class="pane-label"><span class="lang-dot sql"></span>Rendered PostgreSQL</span>
+                <button class="copy-btn" type="button" id="copySqlBtn">Copy SQL</button>
+              </div>
+              <pre class="code-block" id="workbenchSql"></pre>
+            </div>
+          </div>
+          <div class="workbench-footer">
+            <span id="workbenchCaption"></span>
+            <a href="docs.html" style="font-size:0.82rem; white-space:nowrap;">Read full guide →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Verification Proof Strip -->
+    <div class="proof-strip">
+      <div class="container">
+        <div class="proof-grid">
+          <div class="proof-card">
+            <div class="proof-num">PG 16<span class="unit">–19</span></div>
+            <div class="proof-label">Full test suite &amp; executor verified on PostgreSQL 16, 17, 18 (<code>-race</code>), and 19 in CI.</div>
+          </div>
+          <div class="proof-card">
+            <div class="proof-num">3,892<span class="unit"> / 0</span></div>
+            <div class="proof-label">Every generated <code>pgcat</code> wrapper <code>PREPARE</code>d against PG 19 with zero errors.</div>
+          </div>
+          <div class="proof-card">
+            <div class="proof-num">100k<span class="unit"> fuzz</span></div>
+            <div class="proof-label">Well-typed random queries per PG major differential-fuzzed against <code>PREPARE</code> — 0 rejected.</div>
+          </div>
+          <div class="proof-card">
+            <div class="proof-num">0<span class="unit"> deps</span></div>
+            <div class="proof-label">Zero third-party dependencies in the root module and zero per-row reflection at scan time.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Interactive Error Simulator -->
+    <section class="section" id="safety">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Caught before production</div>
+          <h2>Bugs stop at your editor — not at 2 AM in Postgres.</h2>
+          <p>
+            Click a classic database mistake below to see exactly which tier catches it and how QLX reports it before a query ever hits your server.
+          </p>
+        </div>
+
+        <div class="sim-grid">
+          <div class="sim-list" id="simList" role="tablist" aria-label="Failure scenarios">
+            <!-- Populated by app.js -->
+          </div>
+          <div class="sim-stage">
+            <div class="sim-stage-top">
+              <div class="sim-stage-meta">
+                <span class="lang-dot err" id="simDot"></span>
+                <span id="simFile">orders.go</span>
+                <span>·</span>
+                <span id="simTierLabel">Go Compiler</span>
+              </div>
+              <div class="sim-toggle" role="group" aria-label="Toggle broken or fixed code">
+                <button type="button" id="simModeBug" class="active">Broken</button>
+                <button type="button" id="simModeFix">Fixed</button>
+              </div>
+            </div>
+            <pre class="code-block" id="simCode"></pre>
+            <div class="diag-box" id="simDiagBox">
+              <div class="diag-head" id="simDiagHead"></div>
+              <pre class="diag-msg" id="simDiagMsg"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4-Tier Safety Funnel -->
+    <section class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Defense in depth</div>
+          <h2>Four verification tiers, one honest contract.</h2>
+          <p>
+            QLX pushes as many invariants as possible into the Go compiler, hands structural SQL checks to <code>qlxvet</code> and the renderer, and verifies the rest against a real PostgreSQL instance.
+          </p>
+        </div>
+
+        <div class="tiers-grid">
+          <div class="tier-card">
+            <div class="tier-step" style="color:var(--red);">01 · Go Compiler</div>
+            <h3>Invalid queries don't build</h3>
+            <ul>
+              <li>Wrong column or table name</li>
+              <li>Comparing numbers with text, <code>SUM</code> on text, <code>LIKE</code> on ints</li>
+              <li><code>NULL</code> into a <code>NOT NULL</code> column (<code>qt.Null[T]</code> vs <code>T</code>)</li>
+              <li>Aggregate in <code>WHERE</code>; <code>OLD</code> outside <code>RETURNING</code></li>
+              <li>Raw SQL text where an AST node is expected</li>
+            </ul>
+          </div>
+
+          <div class="tier-card">
+            <div class="tier-step" style="color:var(--amber);">02 · Static Analyzer</div>
+            <h3><code>qlxvet</code> (V001–V033)</h3>
+            <ul>
+              <li><code>UPDATE</code> / <code>DELETE</code> without <code>Where</code> or <code>All</code> (V002)</li>
+              <li>Result struct vs <code>Select</code> count, order, types &amp; nullability (V018)</li>
+              <li>Column outside <code>FROM</code> / <code>JOIN</code> scope (V006)</li>
+              <li>Feature newer than <code>-targets</code> PG version (V009)</li>
+              <li><code>ToNull()</code> on <code>NOT NULL</code> (V030); <code>Opt[Null]</code> without <code>omitzero</code> (V031)</li>
+            </ul>
+          </div>
+
+          <div class="tier-card">
+            <div class="tier-step" style="color:var(--pg);">03 · Render Time</div>
+            <h3>Dynamic queries stay safe</h3>
+            <ul>
+              <li>Scope &amp; <code>LATERAL</code> visibility checks (<code>ErrScope</code>)</li>
+              <li>Missing/contradictory clauses &amp; closed enum checks (<code>ErrShape</code>)</li>
+              <li>Dialect major-version gates (<code>ErrUnsupportedByServer</code>)</li>
+              <li>Zero-escape-hatch sealed AST + bounded <code>ShapeCache</code></li>
+            </ul>
+          </div>
+
+          <div class="tier-card">
+            <div class="tier-step" style="color:var(--green);">04 · Real PostgreSQL</div>
+            <h3>Truth from the server</h3>
+            <ul>
+              <li><code>qlx check</code> ensures generated code matches <code>schema.lock</code></li>
+              <li><code>VerifySchema</code> fingerprints tables at startup</li>
+              <li><code>pgxexec.VerifyRow[R]</code> checks scan plans via server describe</li>
+              <li><code>qlx prepare</code> / <code>qtest.VerifyPrepare</code> prepares queries in tests</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="callout">
+          <div>
+            <strong>What nothing can check statically:</strong> runtime constraints (unique/FK violations, serialization conflicts — classified via <code>pgxexec.IsUnique</code> / <code>IsSerialization</code>), query intent, and query execution plans (use <code>q.Explain</code> and <code>pg_plan_advice</code>). Every boundary is documented openly.
+          </div>
+          <a class="btn btn-secondary btn-sm" href="docs.html#limits">Read full limits →</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Schema-first Workflow -->
+    <section class="section" id="workflow">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Schema-first workflow</div>
+          <h2>SQL stays the source of truth. Go becomes typed.</h2>
+          <p>
+            No ORM models, no struct-tag migrations, no DDL builders. Write PostgreSQL migrations as plain SQL and generate deterministic Go packages.
+          </p>
+        </div>
+
+        <div class="workflow-grid">
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <h3>Initialize &amp; write migrations</h3>
+            <p>Create <code>qlx.yaml</code> and standard SQL migrations. Supports multiple schemas (<code>[public, billing]</code> or <code>['*']</code>) and extensions.</p>
+            <div class="mini-code" data-lang="sh">$ qlx init
+# writes qlx.yaml &amp; migrations/001_init.sql
+# edit your SQL schema normally</div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <h3>Generate typed tables &amp; rows</h3>
+            <p>Introspects real PostgreSQL catalogs (local binary or <code>database_url</code>) to emit deterministic tables, columns, enums, patches, and <code>schema.lock</code>.</p>
+            <div class="mini-code" data-lang="sh">$ qlx gen
+# emits db/ package + schema.lock
+
+$ qlx rows ./...
+# generates ScanTargets for //qlx:row structs</div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">3</div>
+            <h3>Gate CI with check &amp; qlxvet</h3>
+            <p>Fail CI if generated code drifts from migrations, or if any query violates rules V001–V033 across your target PostgreSQL versions.</p>
+            <div class="mini-code" data-lang="sh">$ qlx check
+$ go vet -vettool=qlxvet -targets=18 ./...</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Grid -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Built for production Go</div>
+          <h2>Everything around the query, engineered cleanly.</h2>
+          <p>
+            From obfuscated typed IDs to signed cursor pagination, PostgreSQL extensions, strict HTTP JSON decoding, and OpenTelemetry spans.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+            </div>
+            <h3>Rich PostgreSQL Types (<code>qt</code>)</h3>
+            <p>Lossless Go representations: <code>qt.Null[T]</code>, <code>qt.Opt[T]</code>, <code>qt.JSONB[T]</code>, <code>qt.Timestamptz</code> &amp; <code>qt.Date</code> with <code>±infinity</code>, <code>qt.Numeric</code>, <code>qt.Interval</code>, ranges, and multiranges.</p>
+            <div class="feature-tags">
+              <span class="tag">qt.Null[T]</span>
+              <span class="tag">qt.JSONB[T]</span>
+              <span class="tag">qt.Range[T]</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h3>Obfuscated Typed IDs (<code>qt.ID</code>)</h3>
+            <p>Enable <code>ids: string</code> to keep integer primary/foreign keys in Postgres while exposing opaque 11-char Base58 strings in JSON and URLs — ~90 ns, 0 allocations, impossible to mix <code>UserID</code> and <code>OrderID</code>.</p>
+            <div class="feature-tags">
+              <span class="tag">0 allocs</span>
+              <span class="tag">Feistel + 16-bit tag</span>
+              <span class="tag">type-safe FKs</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            </div>
+            <h3>First-Class Extension Packs</h3>
+            <p>Typed wrappers and ergonomic helpers in <code>qext/*</code> and <code>pgcat/ext/*</code> that compose directly with queries while respecting GIN/GiST/HNSW indexes.</p>
+            <div class="feature-tags">
+              <span class="tag">pgvector</span>
+              <span class="tag">PostGIS</span>
+              <span class="tag">textsearch</span>
+              <span class="tag">pg_trgm</span>
+              <span class="tag">ltree</span>
+              <span class="tag">hstore</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            </div>
+            <h3>Keyset Paging &amp; Safe Sorts</h3>
+            <p><code>qpage</code> issues signed, versioned cursor strings with page-size bounds and allowlisted client sorts. <code>NewSorts</code> parses <code>-created,email</code> without letting URL input touch SQL.</p>
+            <div class="feature-tags">
+              <span class="tag">qpage</span>
+              <span class="tag">q.KeyDesc</span>
+              <span class="tag">NewSorts</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            </div>
+            <h3>Native <code>pgx v5</code> &amp; Telemetry</h3>
+            <p><code>InTx</code> retries serialization/deadlock errors, <code>InsertMany</code> auto-chunks under 65,535 params, <code>CopyIn</code> streams binary data, and <code>otelqlx</code> traces by <code>Tagged</code> name — never leaking SQL or args.</p>
+            <div class="feature-tags">
+              <span class="tag">pgxexec</span>
+              <span class="tag">otelqlx</span>
+              <span class="tag">ShapeCache</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+            </div>
+            <h3>Strict HTTP JSON &amp; Validation</h3>
+            <p><code>qjson</code> strictly decodes bodies &amp; query params (rejecting unknown keys at any depth) and <code>qjson/validator</code> automatically unwraps <code>qt.Opt</code>/<code>qt.Null</code> with <code>provided</code>, <code>notnull</code>, and <code>nonzero</code> rules.</p>
+            <div class="feature-tags">
+              <span class="tag">qjson</span>
+              <span class="tag">qvalidator</span>
+              <span class="tag">SetPatch</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Performance & Minimal Codegen -->
+    <section class="section" id="performance">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Fast builds · Fast runtime</div>
+          <h2>Tiny generated code. Benchmarked performance.</h2>
+          <p>
+            Generic column families keep generated code compact and compile times fast. For almost every workload, <strong>normal mode is more than fast enough</strong>; reach for <strong>static mode</strong> on hot endpoints handling heavy traffic (10k–100k+ req/s).
+          </p>
+        </div>
+
+        <div class="perf-grid">
+          <div class="perf-card">
+            <div class="perf-card-head">
+              <h3>Query build &amp; render cost (filtered SELECT + JOIN)</h3>
+              <span class="tag">Go 1.27 · benchstat ×10</span>
+            </div>
+            <div class="bench-list">
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>Hand-written SQL + args</span>
+                  <span class="bench-val">118 ns · 64 B · 2 allocs</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-ref" style="width:2%;"></div></div>
+              </div>
+
+              <div class="bench-row is-highlight">
+                <div class="bench-meta">
+                  <span><strong>QLX static mode</strong> (<code>Render</code> / <code>NewStaticN</code>)</span>
+                  <span class="bench-val"><strong>268 ns · 79 B · 2 allocs</strong></span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-qlx" style="width:4%;"></div></div>
+              </div>
+
+              <div class="bench-row is-highlight">
+                <div class="bench-meta">
+                  <span><strong>QLX normal mode</strong></span>
+                  <span class="bench-val"><strong>5.80 µs · 2.81 KiB · 22 allocs</strong></span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-qlx" style="width:20%;"></div></div>
+              </div>
+
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>jet</span>
+                  <span class="bench-val">11.8 µs · 3.85 KiB · 84 allocs</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-other" style="width:41%;"></div></div>
+              </div>
+
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>goqu</span>
+                  <span class="bench-val">17.8 µs · 6.41 KiB · 189 allocs</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-other" style="width:62%;"></div></div>
+              </div>
+
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>squirrel</span>
+                  <span class="bench-val">28.7 µs · 5.73 KiB · 104 allocs</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-other" style="width:100%;"></div></div>
+              </div>
+            </div>
+            <p class="perf-footnote">
+              <strong>Normal mode</strong> is plenty for standard services; use <strong>static mode</strong> on hot endpoints at ~10k–100k req/s.
+              INSERT: <strong>5.83 µs / 30 allocs</strong> vs 12.9 µs / 68 (squirrel) · UPDATE: <strong>3.83 µs / 26 allocs</strong> vs 10.4 µs / 53 (squirrel).
+              <a href="https://github.com/noobmaisfier/qlx/blob/main/bench/README.md" target="_blank" rel="noopener">Full benchmarks →</a>
+            </p>
+          </div>
+
+          <div class="perf-card">
+            <div class="perf-card-head">
+              <h3>Generated Go code on Pagila (PostgreSQL 18.7)</h3>
+              <span class="tag">Non-test .go LOC</span>
+            </div>
+            <div class="bench-list">
+              <div class="bench-row is-highlight">
+                <div class="bench-meta">
+                  <span><strong>QLX</strong> (<code>qlx gen</code>)</span>
+                  <span class="bench-val"><strong>2,662 lines · 26 files</strong></span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-qlx" style="width:2%;"></div></div>
+              </div>
+
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>go-jet <code>v2.16.1</code></span>
+                  <span class="bench-val">9,393 lines · 160 files</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-other" style="width:7%;"></div></div>
+              </div>
+
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>GORM Gen <code>v0.3.29</code></span>
+                  <span class="bench-val">30,827 lines · 141 files</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-other" style="width:23%;"></div></div>
+              </div>
+
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>SQLBoiler <code>v4.19.7</code></span>
+                  <span class="bench-val">84,435 lines · 83 files</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-other" style="width:62%;"></div></div>
+              </div>
+
+              <div class="bench-row">
+                <div class="bench-meta">
+                  <span>Bob <code>v0.51.0</code></span>
+                  <span class="bench-val">136,862 lines · 314 files</span>
+                </div>
+                <div class="bench-track"><div class="bench-bar bench-bar-other" style="width:100%;"></div></div>
+              </div>
+            </div>
+            <ul class="perf-bullets" style="margin-top:18px;">
+              <li><strong>Compact descriptors</strong>: every operator lives once in <code>qlx.*Col[T]</code>, keeping builds and <code>gopls</code> fast.</li>
+              <li><strong>Partition-aware</strong>: child partitions are skipped cleanly instead of multiplying generated files.</li>
+            </ul>
+            <p class="perf-footnote">
+              Measured on Pagila (PostgreSQL 18.7, non-test <code>.go</code>). Including generated tests: SQLBoiler 147,733 lines, Bob 144,879 lines (86,320 prod without factories).
+              On <code>shop.sql</code>: QLX <strong>1,730</strong> vs go-jet 2,053, GORM Gen 6,213, SQLBoiler 17,318, Bob 32,728.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Built-in Strict Decoding & Validation -->
+    <section class="section" id="validation">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">Out-of-the-box HTTP validation</div>
+          <h2>Strict JSON decoding and DTO validation, built to fit <code>qt</code>.</h2>
+          <p>
+            <code>qjson</code> (standard library only) strictly decodes request bodies and query strings, while <code>qjson/validator</code> adapts <code>go-playground/validator</code> so <code>qt.Opt</code>, <code>qt.Null</code>, and <code>qt.ID</code> validate cleanly with JSON field names out of the box.
+          </p>
+        </div>
+
+        <div class="workbench">
+          <div class="workbench-grid">
+            <div class="code-pane">
+              <div class="pane-bar">
+                <span class="pane-label"><span class="lang-dot go"></span>HTTP PATCH DTO &amp; Handler (qjson + qvalidator)</span>
+              </div>
+              <pre class="code-block" data-lang="go">type PatchUser struct {
+    Email    qt.Opt[string]          `json:"email,omitzero"     validate:"provided,email"`
+    NickName qt.Opt[qt.Null[string]] `json:"nick_name,omitzero" validate:"omitnil,min=3,max=40"`
+    Age      qt.Opt[int32]           `json:"age,omitzero"       validate:"omitnil,gte=18"`
+}
+
+var validate = qvalidator.New()
+
+func handlePatchUser(w http.ResponseWriter, r *http.Request) {
+    // Strict: 1 MiB cap, single JSON value, rejects unknown keys at any depth
+    body, err := qjson.DecodeRequest[PatchUser](r)
+    if err != nil {
+        // *qjson.Error{Code: "unknown_field", Field: "emial"} -&gt; HTTP 400
+    }
+    // Auto-unwraps qt.Opt &amp; qt.Null; errors use JSON tag names ("nick_name")
+    if err := validate.Validate(body); err != nil {
+        var fields qjson.Errors
+        errors.As(err, &amp;fields) // ready to serialize as HTTP 400 JSON
+    }
+}</pre>
+            </div>
+            <div class="code-pane">
+              <div class="pane-bar">
+                <span class="pane-label"><span class="lang-dot sql"></span>What it catches automatically</span>
+              </div>
+              <div class="val-checklist">
+                <div class="val-item">
+                  <div class="val-title"><code>qjson.DecodeRequest</code> &amp; <code>DecodeQuery</code></div>
+                  <p>Rejects unknown fields at top-level <em>and</em> nested inside <code>qt.JSONB</code>, <code>qt.Opt</code>, <code>qt.Null</code>, and <code>qt.Range</code>. Caps body at 1 MiB, checks <code>Content-Type</code>, rejects trailing JSON.</p>
+                </div>
+                <div class="val-item">
+                  <div class="val-title">Three-state <code>PATCH</code> semantics</div>
+                  <p><code>qt.Opt[qt.Null[T]]</code> cleanly separates an omitted key (untouched), explicit <code>null</code> (set SQL <code>NULL</code>), and a value — paired with <code>omitnil</code> so <code>""</code> is still validated when sent.</p>
+                </div>
+                <div class="val-item">
+                  <div class="val-title"><code>provided</code> · <code>notnull</code> · <code>nonzero</code></div>
+                  <p>Built-in rules for <code>qt.Opt</code>, <code>qt.Null</code>, <code>qt.ID</code>, <code>qt.Date</code>, and <code>qt.Range</code>, with automatic unwrapping, JSON field names in <code>qjson.Errors</code>, and zero panics on bad tags.</p>
+                </div>
+                <div class="val-item">
+                  <div class="val-title">Ready-to-send client error shape</div>
+                  <pre class="mini-code" data-lang="json" style="margin:6px 0 0;">[
+  {"field": "email",     "code": "email", "msg": "must be a valid email address"},
+  {"field": "nick_name", "code": "min",   "msg": "must be at least 3"}
+]</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="workbench-footer">
+            <span>Works with <code>qjson</code> alone (zero third-party deps) or with <code>github.com/noobmaisfier/qlx/qjson/validator</code>.</span>
+            <a href="docs.html#validation" style="font-size:0.82rem; white-space:nowrap;">Validation guide →</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SQL to Go Quick Explorer -->
+    <section class="section" id="sql-to-go">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">SQL → Go reference</div>
+          <h2>Think in PostgreSQL, write idiomatic Go.</h2>
+          <p>
+            Every supported statement and clause maps deterministically from PostgreSQL's grammar ledger. Search any SQL keyword below or open the full explorer.
+          </p>
+        </div>
+
+        <div class="explorer-controls">
+          <div class="search-input-wrap">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input class="search-input" id="miniSearch" type="search" placeholder="Search SQL: DISTINCT ON, ON CONFLICT, LATERAL, pgvector, MERGE..." aria-label="Search SQL to Go mapping">
+          </div>
+          <div class="filter-pills" id="miniPills"></div>
+        </div>
+
+        <div class="explorer-count" id="miniCount"></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>PostgreSQL Syntax</th>
+                <th>QLX API</th>
+                <th>Category</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody id="miniTbody"></tbody>
+          </table>
+        </div>
+        <div style="margin-top:16px; display:flex; justify-content:flex-end;">
+          <a class="btn btn-secondary btn-sm" href="sql-to-go.html">Open full SQL → Go Explorer →</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modules & AI Ready -->
+    <section class="section">
+      <div class="container">
+        <div class="split-grid">
+          <div>
+            <div class="section-head" style="margin-bottom:20px;">
+              <div class="section-eyebrow">Modular workspace</div>
+              <h2>Only import what you use.</h2>
+              <p>The root module has zero third-party dependencies. Anything requiring external packages lives in its own versioned Go module.</p>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Module</th>
+                    <th>Purpose</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>github.com/noobmaisfier/qlx</code></td>
+                    <td>Core builders, renderer, shape cache, <code>qt</code>, <code>qjson</code>, <code>qpage</code>, <code>qext/*</code>, <code>pgcat/*</code> — <strong>0 deps</strong>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>.../qlx/pgxexec</code></td>
+                    <td><code>pgx v5</code> client, scanning, <code>InTx</code> retries, <code>InsertMany</code>, <code>CopyIn</code>, <code>VerifyRow</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>.../qlx/analyzer</code></td>
+                    <td><code>qlxvet</code> static checker (<code>go/analysis</code>, rules V001–V033).</td>
+                  </tr>
+                  <tr>
+                    <td><code>.../qlx/otelqlx</code></td>
+                    <td>OpenTelemetry spans and duration histograms labelled by <code>Tagged</code> name.</td>
+                  </tr>
+                  <tr>
+                    <td><code>.../qlx/qjson/validator</code></td>
+                    <td><code>go-playground/validator</code> adapter with <code>qt.Opt</code> unwrapping &amp; JSON field names.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside class="ai-card">
+            <div class="section-eyebrow" style="margin-bottom:0;">AI &amp; LLM Ready</div>
+            <h3>Built for coding agents from day one.</h3>
+            <p>
+              QLX ships <code>llms.txt</code> and a complete, self-contained <code>llms-full.txt</code> specification covering CLI config, <code>qt</code> types, query patterns, <code>qlxvet</code> rules, and anti-hallucination checklists.
+            </p>
+            <p>
+              Because invalid queries fail to compile and <code>qlxvet</code> checks row mappings statically, agents get immediate, exact feedback without hitting a database.
+            </p>
+            <div class="ai-links">
+              <a class="btn btn-primary btn-sm" href="https://github.com/noobmaisfier/qlx/blob/main/llms-full.txt" target="_blank" rel="noopener">Open llms-full.txt</a>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/noobmaisfier/qlx/blob/main/llms.txt" target="_blank" rel="noopener">Open llms.txt index</a>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong style="color:var(--text);">QLX</strong> · MIT License · Verified on PostgreSQL 16–19 &amp; Go 1.27+
+      </div>
+      <div class="footer-links">
+        <a href="docs.html">Documentation</a>
+        <a href="sql-to-go.html">SQL → Go</a>
+        <a href="https://github.com/noobmaisfier/qlx/blob/main/docs/limits.md" target="_blank" rel="noopener">Limits</a>
+        <a href="https://github.com/noobmaisfier/qlx/blob/main/STABILITY.md" target="_blank" rel="noopener">Stability</a>
+        <a href="https://github.com/noobmaisfier/qlx/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
+        <a href="https://github.com/noobmaisfier/qlx" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

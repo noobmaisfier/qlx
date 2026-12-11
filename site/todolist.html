@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Complete Todo List API Example — QLX</title>
+  <meta name="description" content="End-to-end PostgreSQL Todo List REST API in Go with QLX: SQL schema, qlx.yaml, DTOs, qjson strict decoding, qvalidator validation, keyset pagination, and CRUD handlers.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function(){
+      var saved = localStorage.getItem('qlx-theme');
+      if (saved === 'light') document.documentElement.setAttribute('data-theme', 'light');
+    })();
+  </script>
+</head>
+<body>
+
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand" aria-label="QLX Home">
+        <svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#0b1019"/>
+          <rect x="2" y="2" width="60" height="60" rx="12" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="2.5"/>
+          <path d="M21 20h14c6.627 0 12 5.373 12 12s-5.373 12-12 12H21V20z" stroke="#38bdf8" stroke-width="4.5" stroke-linejoin="round"/>
+          <path d="M34 34l11 11" stroke="#34d399" stroke-width="4.5" stroke-linecap="round"/>
+          <circle cx="29" cy="32" r="3.2" fill="#60a5fa"/>
+        </svg>
+        <span>QLX</span>
+        <span class="brand-badge">v1.7.1</span>
+      </a>
+
+      <nav class="nav-links" id="navLinks" aria-label="Primary">
+        <a href="index.html#safety">Safety</a>
+        <a href="index.html#workflow">Workflow</a>
+        <a href="index.html#features">Features</a>
+        <a href="index.html#performance">Performance</a>
+        <a href="index.html#validation">Validation</a>
+        <a href="sql-to-go.html">SQL → Go</a>
+        <a href="docs.html" class="active">Docs</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="Toggle color theme">
+          <svg id="themeIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
+        </button>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/noobmaisfier/qlx" target="_blank" rel="noopener">GitHub</a>
+        <button class="icon-btn nav-toggle" id="navToggle" type="button" aria-label="Open menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="container docs-layout">
+    <aside class="docs-sidebar" id="docsSidebar" aria-label="Todo List Example sections">
+      <div class="docs-sidebar-title">Documentation</div>
+      <a href="docs.html">← Back to Docs</a>
+
+      <div class="docs-sidebar-title">Todo List App</div>
+      <a href="#overview" class="active">1. Schema &amp; Config</a>
+      <a href="#dtos">2. DTOs &amp; Validation</a>
+      <a href="#setup">3. Server &amp; Sorts Setup</a>
+      <a href="#endpoints">4. HTTP Endpoints</a>
+      <a href="#errors">5. Error Helpers</a>
+      <a href="#checks">6. Codegen &amp; Static Checks</a>
+      <a href="#requests">7. Example HTTP Requests</a>
+    </aside>
+
+    <article class="docs-content">
+      <div class="section-eyebrow">End-to-end example</div>
+      <h1>Complete Todo List REST API</h1>
+      <p style="font-size:1.05rem;">
+        A production-ready PostgreSQL HTTP API in one page: SQL schema, opaque typed IDs (<code>qt.ID</code>), strict JSON &amp; query decoding (<code>qjson</code>), DTO validation (<code>qvalidator</code>), keyset cursor pagination (<code>qpage</code>), three-state <code>PATCH</code> updates, and zero-reflection row scanning (<code>//qlx:row</code>).
+      </p>
+
+      <div class="callout" style="margin:22px 0;">
+        <div>
+          <strong>What this single example exercises:</strong> PostgreSQL <code>ENUM</code>, nullable columns (<code>qt.Null[T]</code>), three-state PATCH (<code>qt.Opt[qt.Null[T]]</code> with <code>omitzero</code> &amp; <code>omitnil</code>), dynamic filters (<code>EqIf</code>, <code>ContainsFoldIf</code>), cursor pagination, and <code>qlxvet</code> static checks.
+        </div>
+      </div>
+
+      <!-- 1. Schema & Config -->
+      <h2 id="overview">1. SQL Schema &amp; <code>qlx.yaml</code></h2>
+      <p>Start with plain PostgreSQL DDL in <code>migrations/001_todos.sql</code>:</p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="sql">CREATE TYPE priority AS ENUM ('low', 'medium', 'high');
+
+CREATE TABLE todos (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    title      text NOT NULL,
+    notes      text,
+    done       boolean NOT NULL DEFAULT false,
+    priority   priority NOT NULL DEFAULT 'medium',
+    due_date   date,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX todos_created_id_idx ON todos (created_at DESC, id DESC);</pre>
+      </div>
+
+      <p>Configure <code>qlx.yaml</code> with <code>ids: string</code> so integer IDs stay fast in PostgreSQL while JSON &amp; URLs only ever see opaque 11-character Base58 strings (<code>db.TodoID</code>):</p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="yaml">package: db
+out: ./internal/db
+schemas: [public]
+migrations: migrations
+targets: [18]
+ids: string
+date: qt
+timestamptz: qt</pre>
+      </div>
+
+      <p>Generate the typed database package:</p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="sh">qlx gen   # emits internal/db/ (Todos, TodoID, TodoPatch, Priority, Spec) + schema.lock</pre>
+      </div>
+
+      <!-- 2. DTOs & Validation -->
+      <h2 id="dtos">2. Request DTOs, Row Types &amp; Validation (<code>dtos.go</code>)</h2>
+      <p>
+        Notice how <code>//qlx:row</code> sits directly on <code>TodoRow</code> inside <code>dtos.go</code>: PostgreSQL scans straight into the JSON response struct with zero intermediate mapping, while <code>CreateTodoReq</code>, <code>PatchTodoReq</code>, and <code>ListTodosQuery</code> handle strict decoding and validation:
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="go">package main
+
+import (
+    "example.com/todoapp/internal/db"
+    "github.com/noobmaisfier/qlx/qt"
+)
+
+// CreateTodoReq validates POST /todos payloads.
+type CreateTodoReq struct {
+    Title    string                   `json:"title"              validate:"required,min=1,max=140"`
+    Notes    qt.Opt[qt.Null[string]]  `json:"notes,omitzero"     validate:"omitnil,max=1000"`
+    Priority qt.Opt[db.Priority]      `json:"priority,omitzero"  validate:"omitnil,oneof=low medium high"`
+    DueDate  qt.Opt[qt.Null[qt.Date]] `json:"due_date,omitzero"`
+}
+
+// PatchTodoReq models three-state PATCH /todos/{id}:
+// omitted = keep existing value, null = set SQL NULL, value = update.
+type PatchTodoReq struct {
+    Title    qt.Opt[string]           `json:"title,omitzero"     validate:"omitnil,min=1,max=140"`
+    Notes    qt.Opt[qt.Null[string]]  `json:"notes,omitzero"     validate:"omitnil,max=1000"`
+    Done     qt.Opt[bool]             `json:"done,omitzero"`
+    Priority qt.Opt[db.Priority]      `json:"priority,omitzero"  validate:"omitnil,oneof=low medium high"`
+    DueDate  qt.Opt[qt.Null[qt.Date]] `json:"due_date,omitzero"`
+}
+
+// ListTodosQuery strictly decodes URL query parameters (?done=false&amp;priority=high&amp;q=milk&amp;size=20).
+type ListTodosQuery struct {
+    Done     qt.Opt[bool]        `query:"done"`
+    Priority qt.Opt[db.Priority] `query:"priority" validate:"omitnil,oneof=low medium high"`
+    Search   qt.Opt[string]      `query:"q"        validate:"omitnil,max=80"`
+    Sort     string              `query:"sort"`
+    Cursor   string              `query:"cursor"`
+    Size     int                 `query:"size"     validate:"omitempty,gte=1,lte=100"`
+}
+
+// TodoRow scans directly from PostgreSQL into the HTTP response JSON (zero reflection).
+//qlx:row
+type TodoRow struct {
+    ID        db.TodoID          `json:"id"`
+    Title     string             `json:"title"`
+    Notes     qt.Null[string]    `json:"notes"`
+    Done      bool               `json:"done"`
+    Priority  db.Priority        `json:"priority"`
+    DueDate   qt.Null[qt.Date]   `json:"due_date"`
+    CreatedAt qt.Timestamptz     `json:"created_at"`
+}
+
+type ListTodosResp struct {
+    Items []TodoRow `json:"items"`
+    Next  string    `json:"next,omitempty"`
+}</pre>
+      </div>
+
+      <!-- 3. Server & Sorts Setup -->
+      <h2 id="setup">3. Startup, Keys, Cursor Sorts &amp; Router (<code>main.go</code>)</h2>
+      <p>
+        Configure the ID permutation key, cursor HMAC secret, <code>qvalidator</code>, allowlisted <code>qpage.Sorts</code>, and connect with <code>Spec: &amp;db.Spec</code> so schema drift is caught at boot:
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="go">package main
+
+import (
+    "context"
+    "encoding/hex"
+    "log"
+    "net/http"
+    "os"
+
+    "example.com/todoapp/internal/db"
+    "github.com/noobmaisfier/qlx/pgxexec"
+    qvalidator "github.com/noobmaisfier/qlx/qjson/validator"
+    "github.com/noobmaisfier/qlx/qpage"
+    "github.com/noobmaisfier/qlx/qt"
+)
+
+// Allowlisted sorts for cursor pagination (V033 requires Tiebreak on a unique NOT NULL key).
+var todoSorts = qpage.Sorts[TodoRow](
+    qpage.Sort("created", qpage.Desc(db.Todos.CreatedAt)), // default sort
+    qpage.Sort("title", qpage.Asc(db.Todos.Title)),
+    qpage.Tiebreak(qpage.Desc(db.Todos.ID)),
+    qpage.Sizes(20, 100),
+)
+
+type Server struct {
+    db *pgxexec.Client
+    v  *qvalidator.Validator
+}
+
+func main() {
+    ctx := context.Background()
+
+    idKey, err := hex.DecodeString(os.Getenv("TODO_ID_KEY"))       // 16+ random bytes
+    if err != nil { log.Fatal(err) }
+    cursorKey, err := hex.DecodeString(os.Getenv("TODO_CURSOR_KEY")) // 16+ random bytes
+    if err != nil { log.Fatal(err) }
+
+    qt.MustSetIDKey(idKey)
+    if err := qpage.SetSecret(cursorKey); err != nil {
+        log.Fatal(err)
+    }
+
+    client, err := pgxexec.Connect(ctx, os.Getenv("DATABASE_URL"), pgxexec.ConnectOptions{
+        Spec:      &amp;db.Spec,
+        MinServer: 18,
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer client.Close()
+
+    srv := &amp;Server{db: client, v: qvalidator.New()}
+
+    mux := http.NewServeMux()
+    mux.HandleFunc("GET /todos", srv.listTodos)
+    mux.HandleFunc("POST /todos", srv.createTodo)
+    mux.HandleFunc("GET /todos/{id}", srv.getTodo)
+    mux.HandleFunc("PATCH /todos/{id}", srv.patchTodo)
+    mux.HandleFunc("DELETE /todos/{id}", srv.deleteTodo)
+
+    log.Println("listening on :8080")
+    log.Fatal(http.ListenAndServe(":8080", mux))
+}</pre>
+      </div>
+
+      <!-- 4. Endpoints -->
+      <h2 id="endpoints">4. HTTP Endpoints (<code>handlers.go</code>)</h2>
+      <p>
+        Every endpoint decodes strictly, validates DTOs, runs type-safe queries, and maps errors cleanly. One <code>q.Cols(...)</code> list feeds both <code>Select</code> and <code>Returning</code>, keeping field order synchronized with <code>TodoRow</code> (enforced statically by <code>qlxvet</code> V018):
+      </p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="go">package main
+
+import (
+    "errors"
+    "net/http"
+
+    "example.com/todoapp/internal/db"
+    q "github.com/noobmaisfier/qlx"
+    "github.com/noobmaisfier/qlx/pgxexec"
+    "github.com/noobmaisfier/qlx/qjson"
+    "github.com/noobmaisfier/qlx/qpage"
+    "github.com/noobmaisfier/qlx/qt"
+)
+
+var todoCols = q.Cols(
+    db.Todos.ID,
+    db.Todos.Title,
+    db.Todos.Notes,
+    db.Todos.Done,
+    db.Todos.Priority,
+    db.Todos.DueDate,
+    db.Todos.CreatedAt,
+)
+
+// GET /todos?done=false&amp;priority=high&amp;q=milk&amp;sort=created&amp;size=20&amp;cursor=...
+func (s *Server) listTodos(w http.ResponseWriter, r *http.Request) {
+    qf, err := qjson.DecodeQuery[ListTodosQuery](r)
+    if err != nil {
+        writeDecodeErr(w, err)
+        return
+    }
+    if err := s.v.Validate(qf); err != nil {
+        writeValidationErr(w, err)
+        return
+    }
+
+    // No OrderBy or Limit on base query (enforced by qlxvet V032): qpage adds them.
+    base := q.Select(todoCols.Select()...).From(db.Todos).Where(
+        db.Todos.Done.EqIf(qf.Done),
+        db.Todos.Priority.EqIf(qf.Priority),
+        db.Todos.Title.ContainsFoldIf(qf.Search),
+    )
+
+    page, err := s.db.Page[TodoRow](r.Context(), base, todoSorts, qpage.Request{
+        Sort:   qf.Sort,
+        Cursor: qf.Cursor,
+        Size:   qf.Size,
+    })
+    if err != nil {
+        if errors.Is(err, qpage.ErrSort) || errors.Is(err, qpage.ErrCursor) {
+            writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+            return
+        }
+        http.Error(w, "internal error", http.StatusInternalServerError)
+        return
+    }
+
+    writeJSON(w, http.StatusOK, ListTodosResp{Items: page.Items, Next: page.Next})
+}
+
+// POST /todos
+func (s *Server) createTodo(w http.ResponseWriter, r *http.Request) {
+    req, err := qjson.DecodeRequest[CreateTodoReq](r)
+    if err != nil {
+        writeDecodeErr(w, err)
+        return
+    }
+    if err := s.v.Validate(req); err != nil {
+        writeValidationErr(w, err)
+        return
+    }
+
+    todo, err := s.db.One[TodoRow](r.Context(),
+        q.InsertInto(db.Todos).
+            Row(
+                db.Todos.Title.To(req.Title),
+                db.Todos.Notes.ToOrDefault(req.Notes),
+                db.Todos.Priority.ToOrDefault(req.Priority),
+                db.Todos.DueDate.ToOrDefault(req.DueDate),
+            ).
+            Returning(todoCols.Returning()...))
+    if err != nil {
+        http.Error(w, "internal error", http.StatusInternalServerError)
+        return
+    }
+
+    writeJSON(w, http.StatusCreated, todo)
+}
+
+// GET /todos/{id}
+func (s *Server) getTodo(w http.ResponseWriter, r *http.Request) {
+    id, err := qt.Parse[db.TodoID](r.PathValue("id"))
+    if err != nil {
+        http.NotFound(w, r) // malformed or forged ID -> 404
+        return
+    }
+
+    todo, err := s.db.One[TodoRow](r.Context(),
+        q.Select(todoCols.Select()...).From(db.Todos).Where(db.Todos.ID.Eq(id)))
+    if pgxexec.IsNoRows(err) {
+        http.NotFound(w, r)
+        return
+    }
+    if err != nil {
+        http.Error(w, "internal error", http.StatusInternalServerError)
+        return
+    }
+
+    writeJSON(w, http.StatusOK, todo)
+}
+
+// PATCH /todos/{id}
+func (s *Server) patchTodo(w http.ResponseWriter, r *http.Request) {
+    id, err := qt.Parse[db.TodoID](r.PathValue("id"))
+    if err != nil {
+        http.NotFound(w, r)
+        return
+    }
+
+    req, err := qjson.DecodeRequest[PatchTodoReq](r)
+    if err != nil {
+        writeDecodeErr(w, err)
+        return
+    }
+    if err := s.v.Validate(req); err != nil {
+        writeValidationErr(w, err)
+        return
+    }
+
+    patch := db.TodoPatch{
+        Title:    req.Title,
+        Notes:    req.Notes,
+        Done:     req.Done,
+        Priority: req.Priority,
+        DueDate:  req.DueDate,
+    }
+    if len(patch.Assignments()) == 0 {
+        writeJSON(w, http.StatusBadRequest, map[string]string{"error": "empty patch"})
+        return
+    }
+
+    todo, err := s.db.One[TodoRow](r.Context(),
+        q.Update(db.Todos).
+            SetPatch(patch).
+            Where(db.Todos.ID.Eq(id)).
+            Returning(todoCols.Returning()...))
+    if pgxexec.IsNoRows(err) {
+        http.NotFound(w, r)
+        return
+    }
+    if err != nil {
+        http.Error(w, "internal error", http.StatusInternalServerError)
+        return
+    }
+
+    writeJSON(w, http.StatusOK, todo)
+}
+
+// DELETE /todos/{id}
+func (s *Server) deleteTodo(w http.ResponseWriter, r *http.Request) {
+    id, err := qt.Parse[db.TodoID](r.PathValue("id"))
+    if err != nil {
+        http.NotFound(w, r)
+        return
+    }
+
+    n, err := s.db.ExecAffected(r.Context(),
+        q.DeleteFrom(db.Todos).Where(db.Todos.ID.Eq(id)))
+    if err != nil {
+        http.Error(w, "internal error", http.StatusInternalServerError)
+        return
+    }
+    if n == 0 {
+        http.NotFound(w, r)
+        return
+    }
+
+    w.WriteHeader(http.StatusNoContent)
+}</pre>
+      </div>
+
+      <!-- 5. Error Helpers -->
+      <h2 id="errors">5. JSON Response &amp; Error Helpers (<code>respond.go</code>)</h2>
+      <p>Both <code>*qjson.Error</code> and <code>qjson.Errors</code> carry JSON tag field names and stable machine-readable error codes:</p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="go">package main
+
+import (
+    "encoding/json"
+    "errors"
+    "net/http"
+
+    "github.com/noobmaisfier/qlx/qjson"
+)
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+    w.Header().Set("Content-Type", "application/json; charset=utf-8")
+    w.WriteHeader(status)
+    _ = json.NewEncoder(w).Encode(v)
+}
+
+func writeDecodeErr(w http.ResponseWriter, err error) {
+    var je *qjson.Error
+    if errors.As(err, &amp;je) {
+        writeJSON(w, http.StatusBadRequest, je)
+        return
+    }
+    http.Error(w, "bad request", http.StatusBadRequest)
+}
+
+func writeValidationErr(w http.ResponseWriter, err error) {
+    var fields qjson.Errors
+    if errors.As(err, &amp;fields) {
+        writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+            "error":  "validation_failed",
+            "fields": fields,
+        })
+        return
+    }
+    http.Error(w, "bad request", http.StatusBadRequest)
+}</pre>
+      </div>
+
+      <!-- 6. Checks -->
+      <h2 id="checks">6. Generate Row Scanners &amp; Run Static Checks</h2>
+      <p>After writing <code>TodoRow</code>, generate its zero-reflection <code>ScanTargets</code> method and verify every query statically:</p>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="sh">qlx rows ./...                                       # emits ScanTargets() for TodoRow
+qlx check                                            # verifies internal/db matches schema.lock
+go vet -vettool="$(which qlxvet)" -targets=18 ./...  # checks V001–V033 (V018, V031, V032, V033...)</pre>
+      </div>
+
+      <!-- 7. HTTP Requests -->
+      <h2 id="requests">7. Example Requests &amp; Responses</h2>
+      <div class="code-wrap">
+        <button class="copy-btn" type="button" data-copy-pre>Copy</button>
+        <pre data-lang="sh"># Create a todo
+curl -s -X POST http://localhost:8080/todos \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Ship QLX docs","priority":"high","due_date":"2026-12-15"}'
+# -&gt; {"id":"7mQp3VxK9cE","title":"Ship QLX docs","notes":null,"done":false,"priority":"high","due_date":"2026-12-15","created_at":"2026-12-10T12:30:00Z"}
+
+# Partial PATCH: mark done and explicitly clear due_date to SQL NULL (notes untouched)
+curl -s -X PATCH http://localhost:8080/todos/7mQp3VxK9cE \
+  -H 'Content-Type: application/json' \
+  -d '{"done":true,"due_date":null}'
+
+# Typo in JSON key -&gt; rejected immediately by qjson before hitting DB
+curl -s -X PATCH http://localhost:8080/todos/7mQp3VxK9cE \
+  -H 'Content-Type: application/json' \
+  -d '{"titel":"oops"}'
+# -&gt; 400 {"code":"unknown_field","field":"titel","msg":"unknown field \"titel\""}
+
+# Invalid validation rule -&gt; 422 with JSON field names from qvalidator
+curl -s -X POST http://localhost:8080/todos \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"","priority":"urgent"}'
+# -&gt; 422 {"error":"validation_failed","fields":[{"field":"title","code":"required","msg":"is required"},{"field":"priority","code":"oneof","msg":"must be one of: low, medium, high"}]}</pre>
+      </div>
+    </article>
+  </div>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div><strong style="color:var(--text);">QLX</strong> · MIT License · v1.7.1</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="docs.html">Documentation</a>
+        <a href="sql-to-go.html">SQL → Go</a>
+        <a href="https://github.com/noobmaisfier/qlx" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
