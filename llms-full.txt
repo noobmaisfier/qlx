@@ -141,8 +141,8 @@ defer client.Close()
 * `client.Page[R](ctx, base, sorts, req, binds...)`: Runs cursor pagination via `*qpage.SortSet[R]` and returns `(qpage.Page[R], error)`.
 * `client.Exists(ctx, from, where...)`: Runs `SELECT EXISTS (SELECT 1 FROM ... WHERE ...)` and returns `(bool, error)` (traced and shape-cached).
 * `client.Exec(ctx, stmt, binds...)`: Executes non-query statements. Returns `(pgconn.CommandTag, error)`.
-* `client.ExecAffected(ctx, stmt, binds...)`: Executes a non-query statement and returns `(tag.RowsAffected(), error)`.
-* `client.ExecOne(ctx, stmt, binds...)`: Executes a non-query statement and requires exactly one affected row (`pgx.ErrNoRows` on 0, `pgx.ErrTooManyRows` on >1; outside a tx, >1 has already committed).
+* `client.ExecAffected(ctx, stmt, binds...)`: Executes a non-query statement and returns `(tag.RowsAffected(), error)`. **PREFER this for deletes/updates where the affected-row count drives the response** (`n == 0` -> 404, or `n != 1` -> conflict when exactly one row was expected): it reports the real count and never hides a multi-row match.
+* `client.ExecOne(ctx, stmt, binds...)`: Executes a non-query statement and requires exactly one affected row (`pgx.ErrNoRows` on 0, `pgx.ErrTooManyRows` on >1). Outside a transaction, >1 has **already committed** before `pgx.ErrTooManyRows` is returned, so use it only when the `WHERE` is guaranteed unique (e.g. a primary key) or inside `InTx`, which rolls back a >1 match.
 * `client.InsertMany(ctx, base, rows, opt)`: Bulk inserts multiple rows chunked under 65,535 parameters in one transaction.
 * `client.InsertManyReturning[R](ctx, base, rows, opt)`: Bulk insert collecting RETURNING columns into `[]R`.
 * `client.InTx(ctx, opts, retry, func(ctx, tx *pgxexec.Tx) error)`: Runs closure in a managed transaction with automatic retry on deadlocks/serialization failures (`40001`, `40P01`).
@@ -156,7 +156,7 @@ defer client.Close()
 Transactions started with `client.InTx` receive a `*pgxexec.Tx` wrapper carrying the client's dialect, shape cache, and tracer:
 * `tx.Exec(ctx, stmt, binds...)`
 * `tx.ExecAffected(ctx, stmt, binds...)`
-* `tx.ExecOne(ctx, stmt, binds...)` (returning `pgx.ErrTooManyRows` from `InTx` rolls back a >1 match)
+* `tx.ExecOne(ctx, stmt, binds...)` (safe inside a transaction: returning `pgx.ErrTooManyRows` from `InTx` rolls back a >1 match)
 * `tx.Exists(ctx, from, where...)`
 * `tx.All[R](ctx, stmt, binds...)`
 * `tx.One[R](ctx, stmt, binds...)`
@@ -828,8 +828,12 @@ _, err = client.Exec(ctx, q.Update(Users).SetPatch(patch).Where(Users.ID.Eq(7)))
 
 ```go
 n, err := client.ExecAffected(ctx,
-    q.DeleteFrom(Orders).Where(Orders.Status.Eq("cancelled")))
+    q.DeleteFrom(Orders).Where(Orders.Status.Eq("cancelled"))) // n == 0 -> nothing deleted
 
+// ExecOne requires exactly one row: safe on a primary key (0 -> ErrNoRows -> 404)
+// or inside InTx (a >1 match is rolled back). Outside a transaction with a
+// non-unique WHERE, prefer ExecAffected: the rows are already deleted before
+// pgx.ErrTooManyRows is returned.
 err = client.ExecOne(ctx,
     q.DeleteFrom(Orders).Where(Orders.ID.Eq(id))) // pgxexec.IsNoRows(err) -> 404
 
@@ -1016,4 +1020,4 @@ When generating Go code with QLX, you **MUST** follow these rules:
 10. **ALWAYS place `//qlx:row` above custom result structs and run `qlx rows ./...`**.
 11. **ALWAYS use `nonzero` instead of `required` for `qt.Date`, `qt.ID`, `qt.Timestamptz`, `qt.Range` in DTO validation**, import `github.com/noobmaisfier/qlx/qjson/validator` as `qvalidator`, use `validate:"omitnil,..."` (not `omitempty`) on `qt.Opt` PATCH fields, and `json:",omitzero"` (not `omitempty`) on `qt` struct fields.
 12. **ALWAYS call `qpage.SetSecret` at startup** (and `qt.SetIDKey` if using `ids: string`), select all `qpage` sort/tiebreak key columns under their own names, and NEVER add `.OrderBy(...)` or `.Limit(...)` to the base `SELECT` passed to `client.Page` / `tx.Page` (enforced by `qlxvet` V032/V033).
-13. **PREFER `.Row(...)` and `q.RowValues(...)` over `New<Table>Insert` / `<Table>Insert`** for DTOs (`qt.Opt` + `ToOrDefault`), SQL expressions (`ToX`), and bulk `InsertMany*` (`New<Table>Insert` is an optional shortcut for simple hand-written concrete inserts); share `Select`/`Returning` column projections via `q.Cols(...)` (or `Table.ReturningAll()`), use `client.Exists` / `q.SelectExists(table, where...)` (putting conditions in the `where` args, not chaining `.Where(...)` outside), and use `ExecOne` / `ExecAffected` for deletes or updates checked by affected row count.
+13. **PREFER `.Row(...)` and `q.RowValues(...)` over `New<Table>Insert` / `<Table>Insert`** for DTOs (`qt.Opt` + `ToOrDefault`), SQL expressions (`ToX`), and bulk `InsertMany*` (`New<Table>Insert` is an optional shortcut for simple hand-written concrete inserts); share `Select`/`Returning` column projections via `q.Cols(...)` (or `Table.ReturningAll()`), use `client.Exists` / `q.SelectExists(table, where...)` (putting conditions in the `where` args, not chaining `.Where(...)` outside), and use **`ExecAffected`** for deletes or updates whose affected-row count drives the response (`n == 0` -> 404). Reserve `ExecOne` for guaranteed-unique predicates (e.g. primary keys) or calls inside `InTx`: outside a transaction, a multi-row match has already committed when `pgx.ErrTooManyRows` is returned.

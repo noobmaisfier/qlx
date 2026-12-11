@@ -534,10 +534,14 @@ _, err := client.Exec(ctx,
         Where(Users.ID.Eq(7)).
         Returning(Users.Balance))
 
-// Count affected rows or require exactly one (pgx.ErrNoRows on 0, pgx.ErrTooManyRows on >1):
+// Count affected rows explicitly (n == 0 -> nothing deleted/updated):
 n, err := client.ExecAffected(ctx,
     q.DeleteFrom(Orders).Where(Orders.Status.Eq("cancelled")))
 
+// ExecOne requires exactly one row. It is safe on a primary key (0 ->
+// pgx.ErrNoRows -> 404) or inside InTx (a >1 match is rolled back), but
+// outside a transaction with a non-unique WHERE, prefer ExecAffected: the
+// rows are already updated/deleted before pgx.ErrTooManyRows is returned.
 err = client.ExecOne(ctx,
     q.DeleteFrom(Orders).Where(Orders.ID.Eq(id))) // pgxexec.IsNoRows(err) -> 404
 
