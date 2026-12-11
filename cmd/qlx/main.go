@@ -463,10 +463,18 @@ func schemasFor(f File, c pgtool.Conn) ([]string, error) {
 
 // withLockSchemas gives the generator the schemas the lock was built from,
 // when the config says "*": the generated package must list names, and the
-// lock is what says which ones there were.
-func withLockSchemas(f File, s *catalog.Schema) File {
+// lock is what says which ones there were. It also attaches the package
+// resolver rooted at base (the config file's directory) when the File
+// does not already carry one, so every Generate/Names call in the
+// commands below resolves override and json_types type references
+// against the real toolchain; this is the single funnel those calls go
+// through, including watch's config reloads.
+func withLockSchemas(f File, s *catalog.Schema, base string) File {
 	if wantsAll(f.Schemas) {
 		f.Schemas = catalog.PublicFirst(s.Schemas)
+	}
+	if f.ResolvePackage == nil {
+		f.ResolvePackage = makeResolver(base)
 	}
 	return f
 }
@@ -537,7 +545,7 @@ func cmdGen(f File, base string, fromLock bool, out io.Writer) error {
 		lock = sealedLock
 		s = sealed
 	}
-	res, err := codegen.Generate(s, withLockSchemas(f, s).Config)
+	res, err := codegen.Generate(s, withLockSchemas(f, s, base).Config)
 	if err != nil {
 		return err
 	}
@@ -741,7 +749,7 @@ func cmdCheck(f File, base string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res, err := codegen.Generate(s, withLockSchemas(f, s).Config)
+	res, err := codegen.Generate(s, withLockSchemas(f, s, base).Config)
 	if err != nil {
 		return err
 	}
@@ -869,7 +877,7 @@ func cmdDoctor(f File, base string, out io.Writer) error {
 		say(false, "%v", err)
 	} else {
 		say(true, "%s valid: PostgreSQL %d, %d tables, %d enums, %d functions", f.Lock, s.Major(), len(s.Tables), len(s.Enums), len(s.Funcs))
-		if res, err := codegen.Generate(s, withLockSchemas(f, s).Config); err != nil {
+		if res, err := codegen.Generate(s, withLockSchemas(f, s, base).Config); err != nil {
 			say(false, "generation: %v", err)
 		} else {
 			report(out, res)

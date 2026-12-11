@@ -48,7 +48,7 @@ func cmdRegress(f File, base, dir, ledgerPath, casesPath, baseline, pkg string, 
 	if err != nil {
 		return err
 	}
-	names, err := codegen.Names(s, withLockSchemas(f, s).Config)
+	names, err := codegen.Names(s, withLockSchemas(f, s, base).Config)
 	if err != nil {
 		return fmt.Errorf("regress: %w", err)
 	}

@@ -25,67 +25,161 @@ const FingerprintVersionCurrent = 2
 // nullability, default, identity, generation and (for views) updatability,
 // plus the relation kind, the view's updatability and every primary-key,
 // unique, foreign-key and exclusion constraint (name, validated/deferrable
-// state, ON DELETE / ON MATCH actions (confdeltype/confmatchtype), columns
-// and, for foreign keys, the referenced schema, table and columns), so any
-// change that could break a generated query changes it. The same text is
-// embedded in generated code, which is how VerifySchema compares only the
-// tables an application uses. $1 must be bound as a text[] parameter. The
-// (tbl, fp) two-column shape is the contract pgxexec.VerifySchema scans, so
-// it is kept unchanged.
+// state, ON DELETE / ON UPDATE / ON MATCH actions
+// (confdeltype/confupdtype/confmatchtype), columns, exclusion operators
+// and opclasses, NULLS NOT DISTINCT, and, for foreign keys, the referenced
+// schema, table and columns), so any change that could break a generated
+// query changes it. The same text is embedded in generated code, which is
+// how VerifySchema compares only the tables an application uses. $1 must
+// be bound as a text[] parameter. The (tbl, fp) two-column shape is the
+// contract pgxexec.VerifySchema scans, so it is kept unchanged.
 //
-// Version 2 of the hash input separates fields with chr(31) (unit
-// separator) and records (columns, constraints, top-level segments) with
-// chr(30) (record separator) instead of punctuation that identifiers can
-// commonly contain. That makes accidental collisions practically
-// impossible, but it is not a proof: quoted identifiers can contain
-// control bytes, so a crafted identifier containing chr(30) or chr(31)
-// could shift a field boundary and collide with a different schema.
-// Function calls are pg_catalog-qualified so a search_path cannot shadow
-// them.
+// Version 2 length-prefixes the hash input: every leaf field v appears as
+// pg_catalog.octet_length(v)::text || ':' || v, every record (column,
+// constraint, exclusion operator, opclass) is itself such a
+// length-prefixed whole string, and the top-level columns and constraints
+// segments are length-prefixed whole strings too. Records have a fixed
+// field count in a fixed order and are aggregated in deterministic order
+// (attnum; the ordinality of conkey/confkey/conexclop/indclass; conname,
+// oid for constraints), so the concatenation is uniquely decodable — read
+// the decimal byte count up to ':', then exactly that many bytes — no
+// matter what bytes any identifier contains. The encoding is therefore
+// injective: distinct tuples of hashed facts never share a hash input, so
+// any fingerprint collision is an md5 collision only. No separator bytes
+// (chr(30)/chr(31) in the earlier draft) are used, so a crafted identifier
+// cannot shift a field boundary. Function calls are pg_catalog-qualified
+// so a search_path cannot shadow them.
 //
-// Deliberately NOT hashed: the ON UPDATE action (confupdtype), exclusion
-// operators and opclasses, and NULLS NOT DISTINCT
-// (pg_index.indnullsnotdistinct). The generated code does not rely on any
-// of them, so a change to one of them alone does not — and need not —
-// change the fingerprint.
+// Deliberately NOT hashed: check-constraint definitions (contype 'c' is
+// outside the 'p'/'u'/'f'/'x' scope) and deparsed expressions/predicates
+// generally. Generated code does not rely on them, and deparsed text is
+// search_path-sensitive, so hashing it would make the fingerprint differ
+// between connections that see the same schema identically.
 //
 // Types are named by their schema and typname, not by format_type: format_type
 // leaves out the schema of a type visible on the search_path, so the same
 // column hashed differently under the generator's connection and under an
 // application whose search_path does not include (say) the schema that holds
 // citext or an enum.
-const FingerprintSQL = `SELECT n.nspname || '.' || c.relname AS tbl,
-       pg_catalog.md5(c.relkind::text || pg_catalog.chr(30) ||
-           (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_relation_is_updatable(c.oid, true)::text ELSE '0' END) || pg_catalog.chr(30) ||
-           COALESCE(pg_catalog.string_agg(a.attname || pg_catalog.chr(31) || tn.nspname || pg_catalog.chr(31) || t.typname || pg_catalog.chr(31) || a.atttypmod::text || pg_catalog.chr(31) ||
-            (a.attnotnull AND COALESCE(nn.convalidated, true))::text || pg_catalog.chr(31) || a.atthasdef::text || pg_catalog.chr(31) || a.attidentity::text || pg_catalog.chr(31) ||
-            a.attgenerated::text || pg_catalog.chr(31) ||
-            (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, true) ELSE false END)::text, pg_catalog.chr(30) ORDER BY a.attnum) FILTER (WHERE a.attnum IS NOT NULL), '') || pg_catalog.chr(30) ||
-           COALESCE((SELECT pg_catalog.string_agg(co.conname || pg_catalog.chr(31) || co.contype::text || pg_catalog.chr(31) || co.convalidated::text || pg_catalog.chr(31) ||
-                    co.condeferrable::text || pg_catalog.chr(31) || co.condeferred::text || pg_catalog.chr(31) || co.confdeltype::text || pg_catalog.chr(31) || co.confmatchtype::text || pg_catalog.chr(31) ||
-                    COALESCE((SELECT pg_catalog.string_agg(a2.attname, pg_catalog.chr(31) ORDER BY u.ord)
-                              FROM pg_catalog.unnest(co.conkey) WITH ORDINALITY u(attnum, ord)
-                              JOIN pg_attribute a2 ON a2.attrelid = co.conrelid AND a2.attnum = u.attnum), '') || pg_catalog.chr(31) ||
-                    COALESCE((SELECT n2.nspname || pg_catalog.chr(31) || c2.relname
-                              FROM pg_class c2 JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
-                              WHERE c2.oid = co.confrelid), '') || pg_catalog.chr(31) ||
-                    COALESCE((SELECT pg_catalog.string_agg(a3.attname, pg_catalog.chr(31) ORDER BY u2.ord)
-                              FROM pg_catalog.unnest(co.confkey) WITH ORDINALITY u2(attnum, ord)
-                              JOIN pg_attribute a3 ON a3.attrelid = co.confrelid AND a3.attnum = u2.attnum), ''), pg_catalog.chr(30) ORDER BY co.conname, co.oid)
-             FROM pg_constraint co WHERE co.conrelid = c.oid AND co.contype IN ('p', 'u', 'f', 'x')), '')) AS fp
-FROM pg_class c
-JOIN pg_namespace n ON n.oid = c.relnamespace
-LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-LEFT JOIN pg_type t ON t.oid = a.atttypid
-LEFT JOIN pg_namespace tn ON tn.oid = t.typnamespace
-LEFT JOIN LATERAL (
-    SELECT cnn.convalidated
-    FROM pg_constraint cnn
-    WHERE cnn.conrelid = a.attrelid AND cnn.contype = 'n' AND cnn.conkey = ARRAY[a.attnum]
-    ORDER BY cnn.oid LIMIT 1
-) nn ON true
-WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname = ANY($1::text[]) AND NOT c.relispartition
-GROUP BY 1, c.oid, c.relkind ORDER BY 1`
+const FingerprintSQL = `SELECT q.tbl, pg_catalog.md5(q.hash_input) AS fp
+FROM (
+    SELECT raw.tbl,
+           pg_catalog.octet_length(raw.relkind)::text || ':' || raw.relkind ||
+           pg_catalog.octet_length(raw.updatable)::text || ':' || raw.updatable ||
+           pg_catalog.octet_length(raw.colseg)::text || ':' || raw.colseg ||
+           pg_catalog.octet_length(raw.conseg)::text || ':' || raw.conseg AS hash_input
+    FROM (
+        SELECT n.nspname || '.' || c.relname AS tbl,
+               c.relkind::text AS relkind,
+               (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_relation_is_updatable(c.oid, true)::text ELSE '0' END) AS updatable,
+               colseg.seg AS colseg,
+               conseg.seg AS conseg
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        CROSS JOIN LATERAL (
+            SELECT COALESCE((
+                SELECT pg_catalog.string_agg(pg_catalog.octet_length(cr.rec)::text || ':' || cr.rec, '' ORDER BY cr.attnum)
+                FROM (
+                    SELECT rawc.attnum,
+                           pg_catalog.octet_length(rawc.attname)::text || ':' || rawc.attname ||
+                           pg_catalog.octet_length(rawc.typns)::text || ':' || rawc.typns ||
+                           pg_catalog.octet_length(rawc.typname)::text || ':' || rawc.typname ||
+                           pg_catalog.octet_length(rawc.typmod)::text || ':' || rawc.typmod ||
+                           pg_catalog.octet_length(rawc.notnull)::text || ':' || rawc.notnull ||
+                           pg_catalog.octet_length(rawc.hasdef)::text || ':' || rawc.hasdef ||
+                           pg_catalog.octet_length(rawc.identity)::text || ':' || rawc.identity ||
+                           pg_catalog.octet_length(rawc.generated)::text || ':' || rawc.generated ||
+                           pg_catalog.octet_length(rawc.updatable)::text || ':' || rawc.updatable AS rec
+                    FROM (
+                        SELECT a.attnum, a.attname::text AS attname,
+                               COALESCE(tn.nspname::text, '') AS typns,
+                               COALESCE(t.typname::text, '') AS typname,
+                               COALESCE(a.atttypmod::text, '') AS typmod,
+                               (a.attnotnull AND COALESCE(nn.convalidated, true))::text AS notnull,
+                               a.atthasdef::text AS hasdef,
+                               a.attidentity::text AS identity,
+                               a.attgenerated::text AS generated,
+                               (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, true) ELSE false END)::text AS updatable
+                        FROM pg_attribute a
+                        LEFT JOIN pg_type t ON t.oid = a.atttypid
+                        LEFT JOIN pg_namespace tn ON tn.oid = t.typnamespace
+                        LEFT JOIN LATERAL (
+                            SELECT cnn.convalidated
+                            FROM pg_constraint cnn
+                            WHERE cnn.conrelid = a.attrelid AND cnn.contype = 'n' AND cnn.conkey = ARRAY[a.attnum]
+                            ORDER BY cnn.oid LIMIT 1
+                        ) nn ON true
+                        WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                    ) rawc
+                ) cr
+            ), '') AS seg
+        ) colseg
+        CROSS JOIN LATERAL (
+            SELECT COALESCE((
+                SELECT pg_catalog.string_agg(pg_catalog.octet_length(cr.rec)::text || ':' || cr.rec, '' ORDER BY cr.conname, cr.oid)
+                FROM (
+                    SELECT rawk.conname, rawk.oid,
+                           pg_catalog.octet_length(rawk.conname)::text || ':' || rawk.conname ||
+                           pg_catalog.octet_length(rawk.contype)::text || ':' || rawk.contype ||
+                           pg_catalog.octet_length(rawk.convalidated)::text || ':' || rawk.convalidated ||
+                           pg_catalog.octet_length(rawk.condeferrable)::text || ':' || rawk.condeferrable ||
+                           pg_catalog.octet_length(rawk.condeferred)::text || ':' || rawk.condeferred ||
+                           pg_catalog.octet_length(rawk.confdeltype)::text || ':' || rawk.confdeltype ||
+                           pg_catalog.octet_length(rawk.confupdtype)::text || ':' || rawk.confupdtype ||
+                           pg_catalog.octet_length(rawk.confmatchtype)::text || ':' || rawk.confmatchtype ||
+                           pg_catalog.octet_length(rawk.cols)::text || ':' || rawk.cols ||
+                           pg_catalog.octet_length(rawk.ref)::text || ':' || rawk.ref ||
+                           pg_catalog.octet_length(rawk.refcols)::text || ':' || rawk.refcols ||
+                           pg_catalog.octet_length(rawk.exclops)::text || ':' || rawk.exclops ||
+                           pg_catalog.octet_length(rawk.opclasses)::text || ':' || rawk.opclasses ||
+                           pg_catalog.octet_length(rawk.nullsnotdistinct)::text || ':' || rawk.nullsnotdistinct AS rec
+                    FROM (
+                        SELECT co.conname::text AS conname, co.oid,
+                               co.contype::text AS contype,
+                               co.convalidated::text AS convalidated,
+                               co.condeferrable::text AS condeferrable,
+                               co.condeferred::text AS condeferred,
+                               co.confdeltype::text AS confdeltype,
+                               co.confupdtype::text AS confupdtype,
+                               co.confmatchtype::text AS confmatchtype,
+                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(a2.attname::text)::text || ':' || a2.attname::text, '' ORDER BY u.ord)
+                                         FROM pg_catalog.unnest(co.conkey) WITH ORDINALITY u(attnum, ord)
+                                         JOIN pg_attribute a2 ON a2.attrelid = co.conrelid AND a2.attnum = u.attnum), '') AS cols,
+                               COALESCE((SELECT pg_catalog.octet_length(n2.nspname::text)::text || ':' || n2.nspname::text ||
+                                                pg_catalog.octet_length(c2.relname::text)::text || ':' || c2.relname::text
+                                         FROM pg_class c2 JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
+                                         WHERE c2.oid = co.confrelid), '') AS ref,
+                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(a3.attname::text)::text || ':' || a3.attname::text, '' ORDER BY u2.ord)
+                                         FROM pg_catalog.unnest(co.confkey) WITH ORDINALITY u2(attnum, ord)
+                                         JOIN pg_attribute a3 ON a3.attrelid = co.confrelid AND a3.attnum = u2.attnum), '') AS refcols,
+                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(oprec.rec)::text || ':' || oprec.rec, '' ORDER BY oprec.ord)
+                                         FROM (SELECT u.ord,
+                                                      pg_catalog.octet_length(opn.nspname::text)::text || ':' || opn.nspname::text ||
+                                                      pg_catalog.octet_length(op.oprname::text)::text || ':' || op.oprname::text AS rec
+                                               FROM pg_catalog.unnest(co.conexclop::oid[]) WITH ORDINALITY u(opoid, ord)
+                                               JOIN pg_operator op ON op.oid = u.opoid
+                                               JOIN pg_namespace opn ON opn.oid = op.oprnamespace) oprec), '') AS exclops,
+                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(ops.rec)::text || ':' || ops.rec, '' ORDER BY ops.ord)
+                                         FROM (SELECT u.ord,
+                                                      pg_catalog.octet_length(opcn.nspname::text)::text || ':' || opcn.nspname::text ||
+                                                      pg_catalog.octet_length(oc.opcname::text)::text || ':' || oc.opcname::text ||
+                                                      pg_catalog.octet_length(am.amname::text)::text || ':' || am.amname::text AS rec
+                                               FROM pg_catalog.unnest(ix.indclass::oid[]) WITH ORDINALITY u(opclassoid, ord)
+                                               JOIN pg_opclass oc ON oc.oid = u.opclassoid
+                                               JOIN pg_namespace opcn ON opcn.oid = oc.opcnamespace
+                                               JOIN pg_am am ON am.oid = oc.opcmethod) ops), '') AS opclasses,
+                               COALESCE(ix.indnullsnotdistinct::text, '') AS nullsnotdistinct
+                        FROM pg_constraint co
+                        LEFT JOIN pg_index ix ON ix.indexrelid = co.conindid
+                        WHERE co.conrelid = c.oid AND co.contype IN ('p', 'u', 'f', 'x')
+                    ) rawk
+                ) cr
+            ), '') AS seg
+        ) conseg
+        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname = ANY($1::text[]) AND NOT c.relispartition
+    ) raw
+) q
+ORDER BY 1`
 
 // textArray renders the schema list as an SQL text[] expression and the psql
 // variables that carry the names. The expression only names variables; psql

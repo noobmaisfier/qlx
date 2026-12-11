@@ -46,7 +46,7 @@ func cmdSQL2Go(f File, base string, inline, q, pkg string, files []string, in io
 	if strings.TrimSpace(input) == "" {
 		return fmt.Errorf("sql2go: no SQL given (use -e, a file, or stdin)")
 	}
-	names, err := codegen.Names(s, withLockSchemas(f, s).Config)
+	names, err := codegen.Names(s, withLockSchemas(f, s, base).Config)
 	if err != nil {
 		return fmt.Errorf("sql2go: %w", err)
 	}

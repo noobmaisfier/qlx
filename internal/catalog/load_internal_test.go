@@ -158,6 +158,40 @@ func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
 	}
 }
 
+// The fingerprint encoding is length-prefixed (octet_length(v) || ':' ||
+// v at every level), never chr(30)/chr(31)-separated, and it hashes the
+// ON UPDATE action, exclusion operators/opclasses and NULLS NOT DISTINCT.
+// It keeps exactly one $1::text[] parameter (Load substitutes the schema
+// array textually; pgxexec binds it) and the md5 32-hex output that
+// parseFingerprints depends on.
+func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
+	for _, want := range []string{
+		"pg_catalog.octet_length",
+		"pg_catalog.md5",
+		"confupdtype",
+		"confdeltype",
+		"conexclop::oid[]",
+		"pg_operator",
+		"indclass::oid[]",
+		"pg_opclass",
+		"pg_am",
+		"indnullsnotdistinct",
+		"contype IN ('p', 'u', 'f', 'x')",
+	} {
+		if !strings.Contains(FingerprintSQL, want) {
+			t.Errorf("FingerprintSQL missing %q", want)
+		}
+	}
+	for _, banned := range []string{"chr(30)", "chr(31)", "pg_catalog.chr"} {
+		if strings.Contains(FingerprintSQL, banned) {
+			t.Errorf("FingerprintSQL still uses separator %q", banned)
+		}
+	}
+	if n := strings.Count(FingerprintSQL, "$1::text[]"); n != 1 {
+		t.Errorf("FingerprintSQL has %d $1::text[] placeholders, want exactly 1", n)
+	}
+}
+
 func TestTextArrayHandlesNoSchemas(t *testing.T) {
 	expr, vars, err := textArray(nil)
 	if err != nil {

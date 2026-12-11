@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -350,5 +351,259 @@ func TestNamesReturnsNilOnCrossSchemaConflict(t *testing.T) {
 	cfg.Schemas = []string{"a"}
 	if got, err := Names(s, cfg); err != nil || len(got) != 1 {
 		t.Errorf("Names without conflict = %v, %v; want 1 table", got, err)
+	}
+}
+
+// fakePkg is one entry of a fake ResolvePackage.
+type fakePkg struct {
+	name  string
+	types map[string]bool
+}
+
+func fakeResolver(entries map[string]fakePkg) func(string) (string, map[string]bool, bool) {
+	return func(importPath string) (string, map[string]bool, bool) {
+		e, ok := entries[importPath]
+		if !ok {
+			return "", nil, false
+		}
+		return e.name, e.types, true
+	}
+}
+
+func setOf(names ...string) map[string]bool {
+	out := map[string]bool{}
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
+// resolveTypeRef with a resolver: versioned paths use the resolver's
+// actual package name, a type literally named v2 resolves in its real
+// package (the longer "example.com/pkg.v2" import does not exist), a
+// package literally named v2 keeps its name, and every leaf of a map or
+// generic type gets its qualifier and import.
+func TestResolveTypeRefWithResolver(t *testing.T) {
+	cases := []struct {
+		name        string
+		in          string
+		entries     map[string]fakePkg
+		wantExpr    string
+		wantImports []string
+	}{
+		{
+			name: "uuid version segment",
+			in:   "github.com/google/uuid/v2.UUID",
+			entries: map[string]fakePkg{
+				"github.com/google/uuid/v2": {name: "uuid", types: setOf("UUID")},
+			},
+			wantExpr:    "uuid.UUID",
+			wantImports: []string{"github.com/google/uuid/v2"},
+		},
+		{
+			name: "yaml version suffix",
+			in:   "gopkg.in/yaml.v3.Node",
+			entries: map[string]fakePkg{
+				"gopkg.in/yaml.v3": {name: "yaml", types: setOf("Node")},
+			},
+			wantExpr:    "yaml.Node",
+			wantImports: []string{"gopkg.in/yaml.v3"},
+		},
+		{
+			// The type is literally named v2, in package pkg:
+			// "example.com/pkg.v2" (absent here, so not ok) is not
+			// the import; the expression is pkg.v2.
+			name: "type named v2",
+			in:   "example.com/pkg.v2",
+			entries: map[string]fakePkg{
+				"example.com/pkg": {name: "pkg", types: setOf("v2")},
+			},
+			wantExpr:    "pkg.v2",
+			wantImports: []string{"example.com/pkg"},
+		},
+		{
+			// The package is literally named v2: the heuristic
+			// would strip ".v2" and emit pkg.Widget; the
+			// resolver's actual name wins.
+			name: "package named v2",
+			in:   "example.com/pkg.v2.Widget",
+			entries: map[string]fakePkg{
+				"example.com/pkg":    {name: "pkg", types: setOf("Widget")},
+				"example.com/pkg.v2": {name: "v2", types: setOf("Widget")},
+			},
+			wantExpr:    "v2.Widget",
+			wantImports: []string{"example.com/pkg.v2"},
+		},
+		{
+			name: "qualified map key",
+			in:   "map[example.com/app/model.Key]example.com/other.T",
+			entries: map[string]fakePkg{
+				"example.com/app/model": {name: "model", types: setOf("Key")},
+				"example.com/other":     {name: "other", types: setOf("T")},
+			},
+			wantExpr:    "map[model.Key]other.T",
+			wantImports: []string{"example.com/app/model", "example.com/other"},
+		},
+		{
+			name: "generic qualified argument",
+			in:   "example.com/bar.Pair[example.com/app/model.Item]",
+			entries: map[string]fakePkg{
+				"example.com/bar":       {name: "bar", types: setOf("Pair")},
+				"example.com/app/model": {name: "model", types: setOf("Item")},
+			},
+			wantExpr:    "bar.Pair[model.Item]",
+			wantImports: []string{"example.com/bar", "example.com/app/model"},
+		},
+		{
+			name: "pointer and slice prefixes",
+			in:   "[]*example.com/app/model.Settings",
+			entries: map[string]fakePkg{
+				"example.com/app/model": {name: "model", types: setOf("Settings")},
+			},
+			wantExpr:    "[]*model.Settings",
+			wantImports: []string{"example.com/app/model"},
+		},
+		{
+			name: "map with pointer value",
+			in:   "map[string]*example.com/app/model.Settings",
+			entries: map[string]fakePkg{
+				"example.com/app/model": {name: "model", types: setOf("Settings")},
+			},
+			wantExpr:    "map[string]*model.Settings",
+			wantImports: []string{"example.com/app/model"},
+		},
+		{
+			name: "nested generic map argument",
+			in:   "example.com/bar.Pair[map[example.com/app/model.Key]example.com/other.T]",
+			entries: map[string]fakePkg{
+				"example.com/bar":       {name: "bar", types: setOf("Pair")},
+				"example.com/app/model": {name: "model", types: setOf("Key")},
+				"example.com/other":     {name: "other", types: setOf("T")},
+			},
+			wantExpr:    "bar.Pair[map[model.Key]other.T]",
+			wantImports: []string{"example.com/bar", "example.com/app/model", "example.com/other"},
+		},
+		{
+			// The resolver knows the package but not the type:
+			// the candidate is invalid and the leaf falls back
+			// to the heuristic (chosen behaviour).
+			name: "resolver ok but type missing falls back",
+			in:   "example.com/app/model.Settings",
+			entries: map[string]fakePkg{
+				"example.com/app/model": {name: "model", types: setOf("Other")},
+			},
+			wantExpr:    "model.Settings",
+			wantImports: []string{"example.com/app/model"},
+		},
+		{
+			// The resolver does not know the package at all:
+			// heuristic fallback, same as with no resolver.
+			name:        "unresolved leaf falls back to heuristic",
+			in:          "example.com/app/model.Settings",
+			entries:     map[string]fakePkg{},
+			wantExpr:    "model.Settings",
+			wantImports: []string{"example.com/app/model"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &mapper{resolvePkg: fakeResolver(tc.entries)}
+			expr, imports, ok := m.resolveTypeRef(tc.in)
+			if !ok || expr != tc.wantExpr || !slices.Equal(imports, tc.wantImports) {
+				t.Errorf("resolveTypeRef(%q) = (%q, %v, %v), want (%q, %v, true)", tc.in, expr, imports, ok, tc.wantExpr, tc.wantImports)
+			}
+		})
+	}
+}
+
+// Without a resolver, multi-leaf refs still resolve every leaf
+// heuristically: qualified map keys and generic arguments get their
+// heuristic imports instead of none.
+func TestResolveTypeRefHeuristicMultiLeaf(t *testing.T) {
+	m := &mapper{}
+	for in, want := range map[string]struct {
+		expr    string
+		imports []string
+	}{
+		"map[example.com/app/model.Key]example.com/other.T": {
+			expr:    "map[model.Key]other.T",
+			imports: []string{"example.com/app/model", "example.com/other"},
+		},
+		"example.com/bar.Pair[example.com/app/model.Item]": {
+			expr:    "bar.Pair[model.Item]",
+			imports: []string{"example.com/bar", "example.com/app/model"},
+		},
+		"[]*example.com/app/model.Settings": {"[]*model.Settings", []string{"example.com/app/model"}},
+		"[16]byte":                          {"[16]byte", nil},
+		"string":                            {"string", nil},
+	} {
+		expr, imports, ok := m.resolveTypeRef(in)
+		if !ok || expr != want.expr || !slices.Equal(imports, want.imports) {
+			t.Errorf("resolveTypeRef(%q) = (%q, %v, %v), want (%q, %v, true)", in, expr, imports, ok, want.expr, want.imports)
+		}
+	}
+	// A malformed ref does not parse: callers fall back to the raw string.
+	for _, in := range []string{"map[", "[]", "example.com/bar.Pair[", ""} {
+		if _, _, ok := m.resolveTypeRef(in); ok {
+			t.Errorf("resolveTypeRef(%q) ok = true, want false", in)
+		}
+	}
+}
+
+// The json_types branch uses the same resolution end to end: a
+// multi-leaf json_types ref renders with every qualifier and imports
+// every leaf's package in the generated file.
+func TestGenerateJSONTypesWithResolverMultiLeaf(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types: []catalog.Type{
+			{OID: 3807, Schema: "pg_catalog", Name: "jsonb", Kind: "b"},
+		},
+		Tables: []catalog.Table{
+			{
+				Schema: "public", Name: "items", Kind: "r",
+				Columns: []catalog.Column{{Name: "meta", TypeOID: 3807, NotNull: true}},
+			},
+		},
+	}
+	cfg := Config{
+		Package:   "db",
+		Schemas:   []string{"public"},
+		JSONTypes: map[string]string{"items.meta": "map[example.com/app/model.Key]example.com/other.T"},
+		ResolvePackage: fakeResolver(map[string]fakePkg{
+			"example.com/app/model": {name: "model", types: setOf("Key")},
+			"example.com/other":     {name: "other", types: setOf("T")},
+		}),
+	}
+	res, err := Generate(s, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(res.Files["items.go"])
+	for _, want := range []string{`"example.com/app/model"`, `"example.com/other"`, "qt.JSONB[map[model.Key]other.T]"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("items.go does not contain %s:\n%s", want, src)
+		}
+	}
+}
+
+// The override branch uses the same resolution: a qualified map key in
+// an override keeps its qualifier and contributes its import.
+func TestOverrideWithResolverQualifiedMapKey(t *testing.T) {
+	m := &mapper{
+		over: Overrides{
+			"cfg": {Type: "map[example.com/app/model.Key]example.com/other.T"},
+		},
+		resolvePkg: fakeResolver(map[string]fakePkg{
+			"example.com/app/model": {name: "model", types: setOf("Key")},
+			"example.com/other":     {name: "other", types: setOf("T")},
+		}),
+	}
+	g, ok := m.override(catalog.Type{Schema: "public", Name: "cfg"})
+	if !ok || g.expr != "map[model.Key]other.T" {
+		t.Errorf("override = %q (ok=%v), want map[model.Key]other.T", g.expr, ok)
+	}
+	if !slices.Equal(g.imports, []string{"example.com/app/model", "example.com/other"}) {
+		t.Errorf("override imports = %v, want [example.com/app/model example.com/other]", g.imports)
 	}
 }

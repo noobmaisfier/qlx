@@ -2,7 +2,9 @@ package codegen
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/noobmaisfier/qlx/internal/packs"
 
@@ -56,6 +58,10 @@ type mapper struct {
 	uuidBytes bool                  // UUID mode "bytes": [16]byte instead of the standard library type
 	packTypes map[string]packs.Type // extension types of the enabled packs, by typname
 	notNull   map[string]bool       // "schema.view.column" of view columns declared never NULL
+	// resolvePkg is Config.ResolvePackage, carried here so type-ref
+	// resolution (overrides, json_types) can ask the real toolchain.
+	// Nil means the heuristic fallback.
+	resolvePkg func(importPath string) (pkgName string, typeNames map[string]bool, ok bool)
 }
 
 // newPackTypes collects the types of the named packs.
@@ -201,14 +207,14 @@ func (m *mapper) override(t catalog.Type) (goType, bool) {
 		if !ok {
 			continue
 		}
-		path, name := splitImport(o.Type)
+		name, imports, ok := m.resolveTypeRef(o.Type)
+		if !ok {
+			name, imports = o.Type, nil
+		}
 		// A slice or map is already nil-able: like the built-in arrays it
 		// stays unwrapped, and a nullable column holds nil for NULL.
 		sliceLike := strings.HasPrefix(o.Type, "[]") || strings.HasPrefix(o.Type, "map[")
-		g := goType{expr: name, fam: familyOf(o.Family), nullOK: !sliceLike}
-		if path != "" {
-			g.imports = []string{path}
-		}
+		g := goType{expr: name, fam: familyOf(o.Family), nullOK: !sliceLike, imports: imports}
 		return g, true
 	}
 	return goType{}, false
@@ -229,8 +235,9 @@ func familyOf(name string) family {
 	}
 }
 
-// splitImport turns "github.com/google/uuid.UUID" into the import path and
-// the qualified Go expression "uuid.UUID".
+// heuristicSplitLeaf is the historical splitImport heuristic: it turns
+// "github.com/google/uuid.UUID" into the import path and the qualified Go
+// expression "uuid.UUID", guessing the package/type separator.
 //
 // Leading [], * and map[K] prefixes (which overrides accept) are stripped
 // first and reapplied to the expression, so they never leak into the
@@ -248,6 +255,10 @@ func familyOf(name string) family {
 // except for a trailing version segment, where the previous segment is the
 // qualifier.
 //
+// It is the fallback for resolveTypeRef: used for a whole string by
+// splitImport (kept for existing tests and single-leaf refs) and per leaf
+// by the parser when no resolver is configured or none resolves a leaf.
+//
 // Known limits of this heuristic, by design (it never inspects the imported
 // package, so it cannot do better):
 //
@@ -263,7 +274,7 @@ func familyOf(name string) family {
 //     suffix) is indistinguishable from a version segment/suffix: the
 //     qualifier is derived from the preceding segment, which is wrong if
 //     the package really is named v2.
-func splitImport(s string) (path, expr string) {
+func heuristicSplitLeaf(s string) (path, expr string) {
 	prefix, rest := splitTypePrefix(s)
 	if rest == "" {
 		return "", s
@@ -327,6 +338,247 @@ func splitImport(s string) (path, expr string) {
 		return "", s
 	}
 	return path, prefix + pkg + "." + typ
+}
+
+// splitImport is the historical single-import heuristic, kept for existing
+// tests: it returns at most one import path. New call sites use
+// resolveTypeRef, which understands every leaf of a compound type.
+func splitImport(s string) (path, expr string) {
+	return heuristicSplitLeaf(s)
+}
+
+// resolveTypeRef parses a type reference from an override or json_types
+// entry and renders it as a Go type expression plus every import path it
+// needs.
+//
+// Grammar (whitespace tolerated around tokens):
+//
+//	Type := ("*" | "[]" | "[" size "]")* (MapType | GenericOrLeaf)
+//	MapType := "map[" Type "]" Type
+//	Leaf := importpath "." Ident ("[" TypeList "]")?
+//
+// Each leaf is resolved independently (see resolveLeaf): with a resolver
+// the actual package name is used; without one (or when no candidate
+// resolves) the heuristicSplitLeaf guess is used for that leaf, so a
+// qualified map key or generic argument at least gets its heuristic
+// import instead of none. ok is false only when the string does not parse
+// as a type at all; callers then fall back to the raw string.
+func (m *mapper) resolveTypeRef(s string) (expr string, imports []string, ok bool) {
+	var resolve func(string) (string, map[string]bool, bool)
+	if m != nil {
+		resolve = m.resolvePkg
+	}
+	p := &typeRefParser{s: s, resolve: resolve, seen: map[string]bool{}}
+	expr, ok = p.parseType(0)
+	if !ok {
+		return "", nil, false
+	}
+	p.skipSpace()
+	if p.pos != len(p.s) {
+		return "", nil, false
+	}
+	return expr, p.imports, true
+}
+
+type typeRefParser struct {
+	s       string
+	pos     int
+	resolve func(importPath string) (pkgName string, typeNames map[string]bool, ok bool)
+	imports []string
+	seen    map[string]bool
+}
+
+const maxTypeRefDepth = 100
+
+func (p *typeRefParser) skipSpace() {
+	for p.pos < len(p.s) && (p.s[p.pos] == ' ' || p.s[p.pos] == '\t') {
+		p.pos++
+	}
+}
+
+func (p *typeRefParser) addImport(path string) {
+	if path == "" || p.seen[path] {
+		return
+	}
+	p.seen[path] = true
+	p.imports = append(p.imports, path)
+}
+
+func (p *typeRefParser) parseType(depth int) (string, bool) {
+	if depth > maxTypeRefDepth {
+		return "", false
+	}
+	p.skipSpace()
+	var prefix strings.Builder
+	for {
+		switch {
+		case p.pos < len(p.s) && p.s[p.pos] == '*':
+			prefix.WriteByte('*')
+			p.pos++
+		case strings.HasPrefix(p.s[p.pos:], "[]"):
+			prefix.WriteString("[]")
+			p.pos += 2
+		case p.pos < len(p.s) && p.s[p.pos] == '[':
+			// A sized array, "[16]byte": the size is kept verbatim.
+			end := strings.IndexByte(p.s[p.pos:], ']')
+			if end < 0 {
+				return "", false
+			}
+			prefix.WriteString(p.s[p.pos : p.pos+end+1])
+			p.pos += end + 1
+		default:
+			goto prefixesDone
+		}
+		p.skipSpace()
+	}
+prefixesDone:
+	p.skipSpace()
+	if strings.HasPrefix(p.s[p.pos:], "map[") {
+		p.pos += len("map[")
+		key, ok := p.parseType(depth + 1)
+		if !ok {
+			return "", false
+		}
+		p.skipSpace()
+		if p.pos >= len(p.s) || p.s[p.pos] != ']' {
+			return "", false
+		}
+		p.pos++
+		val, ok := p.parseType(depth + 1)
+		if !ok {
+			return "", false
+		}
+		return prefix.String() + "map[" + key + "]" + val, true
+	}
+	// A leaf: a (possibly qualified) identifier, stopping at the bracket
+	// that opens generic arguments, a closing bracket or comma, or a
+	// prefix separator.
+	start := p.pos
+	for p.pos < len(p.s) {
+		switch p.s[p.pos] {
+		case '[', ']', ',', '*', ' ', '\t':
+			goto leafDone
+		}
+		p.pos++
+	}
+leafDone:
+	token := p.s[start:p.pos]
+	if token == "" {
+		return "", false
+	}
+	if p.pos < len(p.s) && p.s[p.pos] == '[' {
+		// Resolve the outer leaf before its arguments so imports are
+		// collected in the order the leaves appear in the string.
+		leafExpr := p.resolveLeaf(token)
+		p.pos++ // consume '[' opening the type arguments
+		var args []string
+		for {
+			arg, ok := p.parseType(depth + 1)
+			if !ok {
+				return "", false
+			}
+			args = append(args, arg)
+			p.skipSpace()
+			if p.pos < len(p.s) && p.s[p.pos] == ',' {
+				p.pos++
+				continue
+			}
+			break
+		}
+		if p.pos >= len(p.s) || p.s[p.pos] != ']' {
+			return "", false
+		}
+		p.pos++
+		return prefix.String() + leafExpr + "[" + strings.Join(args, ", ") + "]", true
+	}
+	return prefix.String() + p.resolveLeaf(token), true
+}
+
+// leafCandidate is one (importPath, typeName) split of a leaf token.
+type leafCandidate struct {
+	importPath string
+	typeName   string
+}
+
+// leafCandidates returns every plausible split of token, longest import
+// path first: each '.' whose suffix is a single valid identifier (no
+// slash, dot or bracket — a valid identifier contains none), plus the
+// heuristic split (version-segment aware) when it cuts differently.
+func leafCandidates(token string) []leafCandidate {
+	var out []leafCandidate
+	seen := map[leafCandidate]bool{}
+	add := func(importPath, typeName string) {
+		c := leafCandidate{importPath: importPath, typeName: typeName}
+		if importPath == "" || !isValidIdent(typeName) || seen[c] {
+			return
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	for i := 0; i < len(token); i++ {
+		if token[i] == '.' {
+			add(token[:i], token[i+1:])
+		}
+	}
+	if path, expr := heuristicSplitLeaf(token); path != "" {
+		if i := strings.LastIndexByte(expr, '.'); i >= 0 {
+			add(path, expr[i+1:])
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if len(out[i].importPath) != len(out[j].importPath) {
+			return len(out[i].importPath) > len(out[j].importPath)
+		}
+		if out[i].importPath != out[j].importPath {
+			return out[i].importPath < out[j].importPath
+		}
+		return out[i].typeName < out[j].typeName
+	})
+	return out
+}
+
+func isValidIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if r == '_' || unicode.IsLetter(r) || (i > 0 && unicode.IsDigit(r)) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// resolveLeaf renders one leaf token ("example.com/app/model.Settings",
+// "string", "v2" in "example.com/pkg.v2") as a Go expression, recording
+// its import.
+//
+// With a resolver, candidates are tried longest import path first; a
+// candidate counts only when the resolver knows the package AND its type
+// set contains the type name, and the emitted qualifier is the resolver's
+// actual package name. Without a resolver — or when no candidate
+// resolves — the heuristic guess for this leaf is used (which may mean
+// no split at all, leaving the token verbatim).
+func (p *typeRefParser) resolveLeaf(token string) string {
+	if !strings.Contains(token, ".") {
+		return token
+	}
+	if p.resolve != nil {
+		for _, c := range leafCandidates(token) {
+			pkgName, typeNames, ok := p.resolve(c.importPath)
+			if !ok || pkgName == "" || !typeNames[c.typeName] {
+				continue
+			}
+			p.addImport(c.importPath)
+			return pkgName + "." + c.typeName
+		}
+	}
+	if path, expr := heuristicSplitLeaf(token); path != "" {
+		p.addImport(path)
+		return expr
+	}
+	return token
 }
 
 // splitTypePrefix peels leading "[]", "*" and "map[K]" prefixes (possibly

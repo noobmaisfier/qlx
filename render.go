@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unicode/utf8"
 
@@ -151,35 +152,89 @@ func isTypedNil(v any) bool {
 
 const qtPkgPath = "github.com/noobmaisfier/qlx/qt"
 
-// maxArgGraphDepth bounds argument-graph traversal in cloneValue and
-// domainErrValue. Every hop (pointer, interface, slice/array element, map
-// key or value, struct field) charges one level, so pointer/interface/
-// container cycles reach the bound quickly instead of recursing forever.
-// cloneValue shares values beyond the bound; domainErrValue reports an
-// error beyond it (a cyclic graph is never a legitimate argument).
+// maxArgGraphDepth bounds argument-graph traversal in domainErrValue
+// only. Every hop (pointer, interface, slice/array element, map key or
+// value, struct field) charges one level, so pointer/interface/container
+// cycles reach the bound quickly instead of recursing forever, and
+// domainErrValue reports an error beyond it (a cyclic graph is never a
+// legitimate argument). cloneValue uses maxCloneDepth instead: it is
+// memoised, so cycles terminate regardless of depth.
 const maxArgGraphDepth = 64
+
+// maxCloneDepth is cloneValue's stack-safety guard only. Memoisation (see
+// cloneArg) terminates cycles at any depth, so this bounds only
+// pathological acyclic nesting: at or beyond it values are shared
+// shallowly rather than cloned. One level is charged per hop (pointer,
+// interface, slice/array element, map key/value, struct field).
+const maxCloneDepth = 512
+
+// cloneVisit identifies one pointee, map, or slice header already cloned
+// (or being cloned) within a single cloneArg call. For slices, ptr is the
+// data pointer and n the length, so two views of one backing array with
+// different lengths clone independently, while two headers with the same
+// type, data pointer, and length stay shared in the clone. n is unused
+// (0) for pointers and maps.
+type cloneVisit struct {
+	typ reflect.Type
+	ptr uintptr
+	n   int
+}
 
 // cloneArg snapshots an argument value so a built statement cannot change
 // when the caller later mutates the value it passed (In(vals...), array
 // operators, Stmt.Args results), which would break the documented
 // immutability of a built statement.
 //
-// Exactly what is deep-cloned: scalars (nil, bool, string, ints, uints,
-// floats, complex) are returned as-is with no reflection. Slices and arrays
-// are copied element by element (a []byte, and any slice whose element is a
-// scalar, is copied with one reflect.Copy). Maps are copied with cloned
-// keys and values. Pointers are replaced by a pointer to a cloned pointee.
-// Structs are only recursed into when their type belongs to package qt
-// (Range[T] pointer bounds, JSONB[T].V, Null[T].V, ...): the whole struct
-// is shallow-copied first and its exported fields are then replaced with
-// clones; every other struct (time.Time, user structs, ...) is returned
-// as-is, so unexported-only structs keep working. Recursion stops at
-// depth 64 (maxArgGraphDepth, charged one per hop: pointer, interface,
-// slice/array element, map key/value, struct field), beyond which values
-// are shared shallowly rather than cloned. Pointer/interface cycles
-// therefore terminate at the bound instead of recursing forever. Nil and
-// empty slices/maps are preserved as nil/empty, and named slice/map types
-// keep their type.
+// Exactly what is cloned — the reachable EXPORTED mutable graph:
+//
+//   - Scalars (nil, bool, string, ints, uints, floats, complex) are
+//     returned as-is with no reflection. Funcs, chans, and unsafe pointers
+//     are likewise shared as-is at every level.
+//   - Slices and arrays are copied under their own type; a []byte, and
+//     any slice whose element type has no cloneable mutable references
+//     reachable through exported fields (scalar elements, time.Time
+//     elements, ...), is copied with one reflect.Copy, the rest element
+//     by element. Maps are copied with cloned keys and values (cloning
+//     preserves each key's type, so key hashability is preserved;
+//     pointer keys become new pointers, consistently within the cloned
+//     map). Pointers are replaced by a pointer to a cloned pointee, and
+//     interfaces by the clone of their dynamic value.
+//   - Structs of ANY type (qt containers, user types, foreign types):
+//     the whole struct is shallow-copied first
+//     (reflect.New(t).Elem().Set(rv), which copies even unexported
+//     fields' bits legally), then each EXPORTED field of the fresh copy
+//     is replaced with its clone. Unexported fields stay shallow-shared
+//     from that copy — they are never traversed or Set through, so no
+//     flagRO value is ever written. Consequences, stated precisely:
+//     (1) a mutable value reachable only through an unexported field —
+//     a slice or pointer in a user struct's private field, a foreign
+//     type's private cache, time.Time's location pointer — remains
+//     shared between original and clone, exactly as it would under any
+//     assignment or interface conversion; (2) an embedded unexported
+//     struct or interface field is itself unexported
+//     (StructField.IsExported is false for it), so even its exported
+//     fields are not traversed and stay shallow-shared, while an
+//     embedded exported field is a normal exported field and is cloned.
+//     Types with no cloneable mutable references reachable through
+//     exported fields (time.Time, qt.Date, scalar-only structs, ...) take
+//     a shallow-copy fast path: returning the value is already a snapshot
+//     once it is Set into its destination or boxed in an interface.
+//
+// Cycles and sharing: cloneValue memoises every pointer, map, and slice
+// (len > 0; keyed by type, data pointer, and length) BEFORE recursing
+// into its children, so cycles terminate regardless of depth and the
+// clone preserves the original topology — a self-pointer in the clone
+// points at the clone, and two fields aliasing one slice, map, or pointee
+// alias one cloned counterpart. Nil and empty slices/maps are preserved
+// as nil/empty, and named slice/map/struct/pointer types keep their type.
+//
+// Depth: maxCloneDepth (512, one level per hop) is a stack-safety guard
+// for pathological acyclic nesting only; beyond it values are shared
+// shallowly. It is separate from domainErrValue's 64 limit (see
+// maxArgGraphDepth): builder.arg runs domainErr first, so a cyclic or
+// over-deep argument is rejected with ErrParams at render before cloning
+// is reached there, while cloneArg itself (called by constructors such as
+// Val and In) terminates correctly on cyclic graphs.
 func cloneArg(v any) any {
 	switch v.(type) {
 	case nil, bool, string,
@@ -192,7 +247,7 @@ func cloneArg(v any) any {
 	if !rv.IsValid() {
 		return nil
 	}
-	return cloneValue(rv, 0).Interface()
+	return cloneValue(rv, 0, map[cloneVisit]reflect.Value{}).Interface()
 }
 
 // cloneSlice is cloneArg for a typed slice held by a constructor.
@@ -219,8 +274,55 @@ func isScalarKind(k reflect.Kind) bool {
 	return false
 }
 
-func cloneValue(rv reflect.Value, depth int) reflect.Value {
-	if !rv.IsValid() || depth >= maxArgGraphDepth {
+// mutableRefsByType caches typeHasMutableRefs results by type.
+var mutableRefsByType sync.Map // map[reflect.Type]bool
+
+// typeHasMutableRefs reports whether a value of type t carries references
+// that cloneValue would clone when reached through exported fields:
+// pointers, maps, slices, and interfaces always do (they also stop the
+// type-graph walk, so self-referential types terminate); arrays and
+// structs do when an element / exported field does. Scalars, funcs, chans,
+// unsafe pointers, and structs whose exported fields are all such (or
+// which have no exported fields, like time.Time) do not: a shallow copy
+// of such a value is already a snapshot of its exported graph. Unexported
+// fields are ignored by construction, matching cloneValue.
+func typeHasMutableRefs(t reflect.Type) bool {
+	if v, ok := mutableRefsByType.Load(t); ok {
+		return v.(bool)
+	}
+	has := false
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Interface:
+		has = true
+	case reflect.Array:
+		has = typeHasMutableRefs(t.Elem())
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			if f := t.Field(i); f.IsExported() && typeHasMutableRefs(f.Type) {
+				has = true
+				break
+			}
+		}
+	}
+	mutableRefsByType.Store(t, has)
+	return has
+}
+
+// cloneValue clones rv (see cloneArg for the exact contract). memo
+// identifies pointees, maps, and slices already cloned in this top-level
+// clone; each is registered BEFORE its children are cloned, which is what
+// makes cycles terminate and shared subgraphs stay shared. depth is only
+// the maxCloneDepth stack guard: memo hits are returned even at the
+// guard, so a cycle reachable within the guard keeps its topology.
+//
+// Panic safety by construction: Set is only ever called on a fresh copy
+// obtained from reflect.New/MakeSlice/MakeMap (addressable, never flagRO)
+// or on a MakeMap result (SetMapIndex). Source values are only read;
+// struct sources are whole-copied with Set(rv) into the fresh copy, and
+// fields are read only when exported, so no flagRO value is Set from or
+// written through.
+func cloneValue(rv reflect.Value, depth int, memo map[cloneVisit]reflect.Value) reflect.Value {
+	if !rv.IsValid() {
 		return rv
 	}
 	switch rv.Kind() {
@@ -234,74 +336,98 @@ func cloneValue(rv reflect.Value, depth int) reflect.Value {
 		if rv.IsNil() {
 			return rv
 		}
+		visit := cloneVisit{typ: rv.Type(), ptr: rv.Pointer()}
+		if cp, ok := memo[visit]; ok {
+			return cp
+		}
+		if depth >= maxCloneDepth {
+			return rv
+		}
 		cp := reflect.New(rv.Type().Elem())
-		cp.Elem().Set(cloneValue(rv.Elem(), depth+1))
+		if memo != nil {
+			memo[visit] = cp // before recursing: cycles point at the clone
+		}
+		cp.Elem().Set(cloneValue(rv.Elem(), depth+1, memo))
 		return cp
 	case reflect.Interface:
-		if rv.IsNil() {
+		if rv.IsNil() || depth >= maxCloneDepth {
 			return rv
 		}
 		out := reflect.New(rv.Type()).Elem()
-		out.Set(cloneValue(rv.Elem(), depth+1))
+		out.Set(cloneValue(rv.Elem(), depth+1, memo))
 		return out
 	case reflect.Slice:
 		if rv.IsNil() {
 			return rv
 		}
+		// Only len > 0 slices are memoised: an empty slice's data pointer
+		// is the shared zerobase and carries no identity to preserve —
+		// and cycles need a non-empty slice to loop through anyway.
+		var visit cloneVisit
+		useMemo := rv.Len() > 0
+		if useMemo {
+			visit = cloneVisit{typ: rv.Type(), ptr: rv.Pointer(), n: rv.Len()}
+			if cp, ok := memo[visit]; ok {
+				return cp
+			}
+		}
+		if depth >= maxCloneDepth {
+			return rv
+		}
 		cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
-		if isScalarKind(rv.Type().Elem().Kind()) {
-			reflect.Copy(cp, rv)
+		if useMemo && memo != nil {
+			memo[visit] = cp // before filling: self-references point at the clone
+		}
+		if !typeHasMutableRefs(rv.Type().Elem()) {
+			reflect.Copy(cp, rv) // []byte and other copy-only element types
 			return cp
 		}
 		for i := 0; i < rv.Len(); i++ {
-			cp.Index(i).Set(cloneValue(rv.Index(i), depth+1))
+			cp.Index(i).Set(cloneValue(rv.Index(i), depth+1, memo))
 		}
 		return cp
 	case reflect.Array:
-		if isScalarKind(rv.Type().Elem().Kind()) {
+		if depth >= maxCloneDepth || !typeHasMutableRefs(rv.Type().Elem()) {
 			return rv // the caller's copy of the array already copies the elements
 		}
 		cp := reflect.New(rv.Type()).Elem()
+		cp.Set(rv)
 		for i := 0; i < rv.Len(); i++ {
-			cp.Index(i).Set(cloneValue(rv.Index(i), depth+1))
+			cp.Index(i).Set(cloneValue(rv.Index(i), depth+1, memo))
 		}
 		return cp
 	case reflect.Map:
 		if rv.IsNil() {
 			return rv
 		}
+		visit := cloneVisit{typ: rv.Type(), ptr: rv.Pointer()}
+		if cp, ok := memo[visit]; ok {
+			return cp
+		}
+		if depth >= maxCloneDepth {
+			return rv
+		}
 		cp := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		if memo != nil {
+			memo[visit] = cp // before filling: self-references point at the clone
+		}
 		it := rv.MapRange()
 		for it.Next() {
-			cp.SetMapIndex(cloneValue(it.Key(), depth+1), cloneValue(it.Value(), depth+1))
+			cp.SetMapIndex(cloneValue(it.Key(), depth+1, memo), cloneValue(it.Value(), depth+1, memo))
 		}
 		return cp
 	case reflect.Struct:
 		t := rv.Type()
-		if t.PkgPath() != qtPkgPath {
-			return rv
-		}
-		needs := false
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			switch f.Type.Kind() {
-			case reflect.Slice, reflect.Array, reflect.Map, reflect.Pointer, reflect.Struct, reflect.Interface:
-				needs = true
-			}
-		}
-		if !needs {
-			return rv // scalar fields only (or none): the value copy is already a snapshot
+		if depth >= maxCloneDepth || !typeHasMutableRefs(t) {
+			return rv // no cloneable mutable refs via exported fields: the value copy is already a snapshot
 		}
 		cp := reflect.New(t).Elem()
-		cp.Set(rv)
+		cp.Set(rv) // whole-struct shallow copy, unexported bits included
 		for i := 0; i < t.NumField(); i++ {
 			if !t.Field(i).IsExported() {
-				continue
+				continue // unexported fields stay shallow-shared (see cloneArg)
 			}
-			cp.Field(i).Set(cloneValue(rv.Field(i), depth+1))
+			cp.Field(i).Set(cloneValue(rv.Field(i), depth+1, memo))
 		}
 		return cp
 	}

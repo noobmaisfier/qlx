@@ -106,6 +106,129 @@ CREATE TRIGGER trg INSTEAD OF INSERT ON fpchg.v1 FOR EACH ROW EXECUTE FUNCTION f
 	}
 }
 
+// The fingerprint must also cover the constraint facts version 2 hashes
+// beyond ON DELETE: the ON UPDATE action (confupdtype), NULLS NOT
+// DISTINCT, and exclusion operators/opclasses. Each step below rebuilds
+// a constraint with only that one fact changed (same name, columns and
+// referenced table) and requires the fingerprint to move — and to return
+// to its previous value when the change is reverted.
+func TestFingerprintCoversOnUpdateNullsNotDistinctAndExclusion(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `
+CREATE SCHEMA fp2;
+CREATE TABLE fp2.orgs (id int PRIMARY KEY);
+CREATE TABLE fp2.t (id int, email text NULL, org_id int, r int4range);
+ALTER TABLE fp2.t ADD CONSTRAINT t_org_fk FOREIGN KEY (org_id) REFERENCES fp2.orgs (id) ON UPDATE CASCADE ON DELETE CASCADE;
+`)
+	load := func() *catalog.Schema {
+		s, err := catalog.Load(c, []string{"fp2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	moved := func(what, before string) string {
+		got := fingerprintOf(t, load(), "fp2", "t")
+		if got == before {
+			t.Errorf("fingerprint for fp2.t unchanged after %s (%s)", what, got)
+		}
+		return got
+	}
+	same := func(what, want string) {
+		if got := fingerprintOf(t, load(), "fp2", "t"); got != want {
+			t.Errorf("fingerprint for fp2.t after %s = %s, want reverted value %s", what, got, want)
+		}
+	}
+
+	// ON UPDATE action: CASCADE -> RESTRICT (confupdtype 'c' -> 'r'),
+	// ON DELETE unchanged.
+	fpCascade := fingerprintOf(t, load(), "fp2", "t")
+	execSQL(t, c, `ALTER TABLE fp2.t DROP CONSTRAINT t_org_fk`)
+	execSQL(t, c, `ALTER TABLE fp2.t ADD CONSTRAINT t_org_fk FOREIGN KEY (org_id) REFERENCES fp2.orgs (id) ON UPDATE RESTRICT ON DELETE CASCADE`)
+	moved("ON UPDATE CASCADE -> RESTRICT", fpCascade)
+	execSQL(t, c, `ALTER TABLE fp2.t DROP CONSTRAINT t_org_fk`)
+	execSQL(t, c, `ALTER TABLE fp2.t ADD CONSTRAINT t_org_fk FOREIGN KEY (org_id) REFERENCES fp2.orgs (id) ON UPDATE CASCADE ON DELETE CASCADE`)
+	same("reverting ON UPDATE to CASCADE", fpCascade)
+
+	// NULLS NOT DISTINCT on a unique constraint (PG 15+).
+	if srv.Major >= 15 {
+		execSQL(t, c, `ALTER TABLE fp2.t ADD CONSTRAINT t_email_key UNIQUE (email)`)
+		fpU := fingerprintOf(t, load(), "fp2", "t")
+		execSQL(t, c, `ALTER TABLE fp2.t DROP CONSTRAINT t_email_key`)
+		execSQL(t, c, `ALTER TABLE fp2.t ADD CONSTRAINT t_email_key UNIQUE NULLS NOT DISTINCT (email)`)
+		moved("UNIQUE -> UNIQUE NULLS NOT DISTINCT", fpU)
+	} else {
+		t.Logf("skipping NULLS NOT DISTINCT stage on PostgreSQL %d (< 15)", srv.Major)
+	}
+
+	// Exclusion operator: int4range gist exclusion is core PostgreSQL (no
+	// extension), and both && (overlap) and = (equality) are commutative
+	// gist operators usable in EXCLUDE. Only conexclop changes.
+	execSQL(t, c, `ALTER TABLE fp2.t ADD CONSTRAINT t_r_excl EXCLUDE USING gist (r WITH &&)`)
+	fpX := fingerprintOf(t, load(), "fp2", "t")
+	execSQL(t, c, `ALTER TABLE fp2.t DROP CONSTRAINT t_r_excl`)
+	execSQL(t, c, `ALTER TABLE fp2.t ADD CONSTRAINT t_r_excl EXCLUDE USING gist (r WITH =)`)
+	moved("exclusion operator && -> =", fpX)
+	execSQL(t, c, `ALTER TABLE fp2.t DROP CONSTRAINT t_r_excl`)
+	execSQL(t, c, `ALTER TABLE fp2.t ADD CONSTRAINT t_r_excl EXCLUDE USING gist (r WITH &&)`)
+	same("reverting exclusion operator to &&", fpX)
+}
+
+// Identifiers containing chr(31)/chr(30) bytes must not be able to shift
+// field boundaries in the fingerprint. The hostile/shifted pair below
+// collided under the earlier chr(31)-separated encoding: column
+// "a<US>b" of type int4 (pg_catalog.int4) and column "a" of domain
+// b."pg_catalog<US>int4" produced byte-identical hash inputs. With
+// length-prefixed fields they must differ, and both must load.
+func TestFingerprintHostileSeparatorIdentifiers(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `
+CREATE SCHEMA fphost;
+CREATE SCHEMA b;
+`)
+	// chr(31) is unit separator, chr(30) record separator in the old
+	// encoding. Build the names with chr() via format('%I') so no raw
+	// control byte has to appear in this source file's SQL text.
+	execSQL(t, c, `DO $$ BEGIN EXECUTE format('CREATE DOMAIN %I.%I AS int', 'b', 'pg_catalog' || chr(31) || 'int4'); END $$`)
+	execSQL(t, c, `DO $$ BEGIN EXECUTE format('CREATE TABLE fphost.hostile (%I int)', 'a' || chr(31) || 'b'); END $$`)
+	execSQL(t, c, `CREATE TABLE fphost.shifted (a int)`)
+	execSQL(t, c, `DO $$ BEGIN EXECUTE format('ALTER TABLE fphost.shifted ALTER COLUMN a TYPE %I.%I', 'b', 'pg_catalog' || chr(31) || 'int4'); END $$`)
+	execSQL(t, c, `DO $$ BEGIN EXECUTE format('CREATE TABLE fphost.rs_hostile (%I int)', 'a' || chr(30) || 'b'); END $$`)
+
+	s, err := catalog.Load(c, []string{"fphost"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpHostile := fingerprintOf(t, s, "fphost", "hostile")
+	fpShifted := fingerprintOf(t, s, "fphost", "shifted")
+	fpRS := fingerprintOf(t, s, "fphost", "rs_hostile")
+	if fpHostile == fpShifted {
+		t.Errorf("hostile %q and shifted %q fingerprints collide (%s): length-prefixing failed to separate them", "a\x1fb", "a", fpHostile)
+	}
+	if fpRS == fpHostile || fpRS == fpShifted {
+		t.Errorf("chr(30) hostile table fingerprint collides with another table (%s)", fpRS)
+	}
+	// The hostile column names load back exactly.
+	colName := func(table string) string {
+		t.Helper()
+		for _, tb := range s.Tables {
+			if tb.Schema == "fphost" && tb.Name == table && len(tb.Columns) == 1 {
+				return tb.Columns[0].Name
+			}
+		}
+		t.Fatalf("table fphost.%s not loaded with one column", table)
+		return ""
+	}
+	if got := colName("hostile"); got != "a\x1fb" {
+		t.Errorf("hostile column name = %q, want %q", got, "a\x1fb")
+	}
+	if got := colName("rs_hostile"); got != "a\x1eb" {
+		t.Errorf("rs_hostile column name = %q, want %q", got, "a\x1eb")
+	}
+}
+
 // Tables and schemas with hostile names (newline, leading/trailing
 // spaces, dashes, spaces, unicode) load with fingerprints, both when
 // named explicitly and when discovered through "*".

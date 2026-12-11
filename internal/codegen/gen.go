@@ -73,6 +73,18 @@ type Config struct {
 	// default, qt.Null[T]). Pointer mode is not offered: a *T cannot tell
 	// "NULL" from "not loaded", which is what Null[T] exists to prevent.
 	Nullable string `json:"nullable,omitempty"`
+	// ResolvePackage, when set, resolves an import path quoted in an
+	// override or json_types type reference to its actual package name
+	// and the set of type names it declares. It is the caller's (the
+	// qlx command's) way to let the generator ask the real toolchain
+	// instead of guessing the package/type split from the string; see
+	// cmd/qlx's resolver for a `go list`-based implementation. Nil
+	// keeps the historical heuristic. It is never serialized.
+	//
+	// Config is not used as a map key or compared anywhere (it already
+	// holds slices and maps), so a func field does not change its
+	// comparability.
+	ResolvePackage func(importPath string) (pkgName string, typeNames map[string]bool, ok bool) `json:"-"`
 }
 
 // Result is the generated files plus anything the user should know about.

@@ -60,10 +60,9 @@ func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTy
 		if cg.typ.fam == famJSON {
 			for _, k := range []string{t.Schema + "." + t.Name + "." + c.Name, t.Name + "." + c.Name} {
 				if ty, ok := jsonTypes[k]; ok {
-					path, expr := splitImport(ty)
-					var imps []string
-					if path != "" {
-						imps = []string{path}
+					expr, imps, ok := m.resolveTypeRef(ty)
+					if !ok {
+						expr, imps = ty, nil
 					}
 					cg.typ.expr, cg.typ.imports = "qt.JSONB["+expr+"]", imps
 					break
