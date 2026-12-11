@@ -4,6 +4,11 @@ name: toolchain-tip
 # typically before a release or when a new Go beta is announced.
 on:
   workflow_dispatch:
+
+# Least privilege: the job only reads the checkout.
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest

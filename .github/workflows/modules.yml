@@ -12,6 +12,11 @@ on:
   push:
     tags: ["pgxexec/v*", "otelqlx/v*", "analyzer/v*", "qjson/validator/v*"]
   workflow_dispatch:
+
+# Least privilege: the job only reads the checkout and downloads modules.
+permissions:
+  contents: read
+
 jobs:
   standalone:
     runs-on: ubuntu-latest

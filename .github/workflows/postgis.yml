@@ -19,6 +19,11 @@ on:
       - "ledgers/postgis.json"
       - "pgcat/ext/postgis/**"
 
+# Least privilege: every job only reads the checkout; the candidate ledger is
+# passed between jobs as an artifact, not written to the repository.
+permissions:
+  contents: read
+
 jobs:
   extract:
     runs-on: ubuntu-latest

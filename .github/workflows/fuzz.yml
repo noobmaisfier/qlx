@@ -6,6 +6,11 @@ name: fuzz
 #   scripts/ci-local.sh fuzz --fuzztime 10000000x
 on:
   workflow_dispatch:
+
+# Least privilege: the job only reads the checkout.
+permissions:
+  contents: read
+
 jobs:
   fuzz:
     runs-on: ubuntu-latest
