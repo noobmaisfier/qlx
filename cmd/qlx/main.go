@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -155,9 +156,33 @@ func loadConfig(path string) (File, error) {
 			return f, fmt.Errorf("%s: %w", path, err)
 		}
 	}
+	if string(bytes.TrimSpace(data)) == "null" {
+		return f, fmt.Errorf("%s: config must be a JSON object, not null", path)
+	}
+	// encoding/json matches keys case-insensitively, so a wrong-case key
+	// ("Package", or overrides' "Type") would decode without complaint.
+	// Scan the raw JSON once — detecting duplicate keys, which a plain
+	// unmarshal loses — then walk the value against File's shape,
+	// rejecting unknown or wrong-case keys at any depth.
+	raw, err := scanConfigJSON(data)
+	if err != nil {
+		return f, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := validateConfigJSONKeys(raw, reflect.TypeOf(File{}), "", 0); err != nil {
+		return f, fmt.Errorf("%s: %w", path, err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields() // a typo in a key must not be silently ignored
 	if err := dec.Decode(&f); err != nil {
+		return f, fmt.Errorf("%s: %w", path, err)
+	}
+	// Nothing may follow the one config object: a second JSON value or
+	// trailing garbage is an error, not silently ignored input.
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return f, fmt.Errorf("%s: unexpected data after the config object", path)
+		}
 		return f, fmt.Errorf("%s: %w", path, err)
 	}
 	if f.Lock == "" {
@@ -212,6 +237,219 @@ func loadConfig(path string) (File, error) {
 		f.Out = f.Package
 	}
 	return f, nil
+}
+
+// configJSONKeys returns the exact JSON names of File's fields, including
+// the promoted fields of the embedded codegen.Config.
+func configJSONKeys() map[string]bool {
+	keys := map[string]bool{}
+	for k := range configJSONFieldTypes(reflect.TypeOf(File{})) {
+		keys[k] = true
+	}
+	return keys
+}
+
+// maxConfigJSONDepth bounds scanJSONValue and validateConfigJSONKeys
+// recursion on hostile or cyclic-shaped config input.
+const maxConfigJSONDepth = 100
+
+// configJSONFieldTypes maps a struct's exact JSON field names to their
+// types, flattening embedded structs the way configJSONKeys originally
+// did (and encoding/json does for the untagged embeds in the config tree).
+// An embedded struct with a json tag name is a named field, not flattened;
+// a tag of exactly "-" ignores the field, while "-,..." names it "-".
+func configJSONFieldTypes(t reflect.Type) map[string]reflect.Type {
+	fields := map[string]reflect.Type{}
+	if t == nil {
+		return fields
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return fields
+	}
+	onStack := map[reflect.Type]bool{}
+	var walk func(t reflect.Type)
+	walk = func(t reflect.Type) {
+		if onStack[t] {
+			return
+		}
+		onStack[t] = true
+		defer delete(onStack, t)
+		for i := 0; i < t.NumField(); i++ {
+			sf := t.Field(i)
+			rawTag := sf.Tag.Get("json")
+			tagName := rawTag
+			if j := strings.IndexByte(tagName, ','); j >= 0 {
+				tagName = tagName[:j]
+			}
+			if rawTag == "-" {
+				continue
+			}
+			if sf.Anonymous {
+				ft := sf.Type
+				for ft.Kind() == reflect.Pointer {
+					ft = ft.Elem()
+				}
+				if ft.Kind() == reflect.Struct {
+					if tagName != "" {
+						fields[tagName] = sf.Type
+						continue
+					}
+					walk(ft)
+					continue
+				}
+			}
+			if sf.PkgPath != "" { // unexported
+				continue
+			}
+			name := tagName
+			if name == "" {
+				name = sf.Name
+			}
+			fields[name] = sf.Type
+		}
+	}
+	walk(t)
+	return fields
+}
+
+// scanConfigJSON tokenises data into a generic value, rejecting duplicate
+// keys in any object (standard unmarshal silently keeps the last). The
+// decoder below still performs the authoritative decode, including
+// rejecting trailing data.
+func scanConfigJSON(data []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	return scanJSONValue(dec, "", 0)
+}
+
+func configKeyPath(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+func scanJSONValue(dec *json.Decoder, path string, depth int) (any, error) {
+	if depth > maxConfigJSONDepth {
+		return nil, fmt.Errorf("config nested too deeply at %s", path)
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := map[string]any{}
+		for dec.More() {
+			ktok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, _ := ktok.(string)
+			child := configKeyPath(path, key)
+			if _, dup := obj[key]; dup {
+				return nil, fmt.Errorf("duplicate key %q at %s", key, child)
+			}
+			val, err := scanJSONValue(dec, child, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			obj[key] = val
+		}
+		if _, err := dec.Token(); err != nil { // closing '}'
+			return nil, err
+		}
+		return obj, nil
+	case '[':
+		var arr []any
+		for dec.More() {
+			val, err := scanJSONValue(dec, fmt.Sprintf("%s[%d]", path, len(arr)), depth+1)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		if _, err := dec.Token(); err != nil { // closing ']'
+			return nil, err
+		}
+		return arr, nil
+	}
+	return nil, fmt.Errorf("unexpected delimiter %q at %s", delim, path)
+}
+
+var configUnmarshalerType = reflect.TypeOf((*json.Unmarshaler)(nil)).Elem()
+
+// validateConfigJSONKeys rejects unknown or wrong-case keys at any depth,
+// walking v (from scanConfigJSON) against t: structs by exact JSON field
+// names (embedded fields flattened), maps by element type (keys are user
+// data), slices/arrays by element, interfaces not at all. A type with a
+// custom UnmarshalJSON is not recursed into — its keys are its own affair.
+// A shape mismatch (object where a scalar belongs, say) is left to the
+// decoder to report.
+func validateConfigJSONKeys(v any, t reflect.Type, path string, depth int) error {
+	if depth > maxConfigJSONDepth {
+		return fmt.Errorf("config nested too deeply at %s", path)
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if v == nil || t.Implements(configUnmarshalerType) || reflect.PointerTo(t).Implements(configUnmarshalerType) {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		obj, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		fields := configJSONFieldTypes(t)
+		for _, k := range sortedKeys(obj) {
+			child := configKeyPath(path, k)
+			ft, known := fields[k]
+			if !known {
+				return fmt.Errorf("unknown field %q at %s", k, child)
+			}
+			if err := validateConfigJSONKeys(obj[k], ft, child, depth+1); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		obj, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		for _, k := range sortedKeys(obj) {
+			if err := validateConfigJSONKeys(obj[k], t.Elem(), configKeyPath(path, k), depth+1); err != nil {
+				return err
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		arr, ok := v.([]any)
+		if !ok {
+			return nil
+		}
+		for i, el := range arr {
+			if err := validateConfigJSONKeys(el, t.Elem(), fmt.Sprintf("%s[%d]", path, i), depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func sortedKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // wantsAll reports whether the schemas setting asks for every schema.
@@ -279,6 +517,7 @@ func readLock(f File, base string) (*catalog.Schema, []byte, error) {
 
 func cmdGen(f File, base string, fromLock bool, out io.Writer) error {
 	var s *catalog.Schema
+	var lock []byte
 	if fromLock {
 		var err error
 		if s, _, err = readLock(f, base); err != nil {
@@ -289,37 +528,153 @@ func cmdGen(f File, base string, fromLock bool, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		lock, sealed, err := catalog.Seal(raw)
+		sealedLock, sealed, err := catalog.Seal(raw)
 		if err != nil {
 			return err
 		}
-		if err := writeIfChanged(rel(base, f.Lock), lock); err != nil {
-			return err
-		}
+		// The lock is written last, as the commit marker: a failed
+		// generation must not advance it past the package on disk.
+		lock = sealedLock
 		s = sealed
 	}
 	res, err := codegen.Generate(s, withLockSchemas(f, s).Config)
 	if err != nil {
 		return err
 	}
+	// Concurrent gen runs are unsupported: everything here assumes a
+	// single writer, and two writers would race on the same .tmp files
+	// and the rollback snapshot. Run one gen at a time per config.
 	dir := rel(base, f.Out)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// Snapshot before MkdirAll: a snapshot error returns with nothing
+	// created, and rollback is defined before anything is written.
+	snapshot, err := snapshotGenerated(dir)
+	if err != nil {
 		return err
+	}
+	lockTmp := rel(base, f.Lock) + ".tmp"
+	lockWriteAttempted := false
+	rollback := func(err error) error {
+		if lockWriteAttempted {
+			_ = os.Remove(lockTmp) // best effort: a failed lock rename leaves it
+		}
+		if rerr := restoreGenerated(dir, snapshot); rerr != nil {
+			return fmt.Errorf("%w (rollback failed: %v)", err, rerr)
+		}
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return rollback(err)
 	}
 	for name, src := range res.Files {
 		if err := writeIfChanged(filepath.Join(dir, name), src); err != nil {
-			return err
+			return rollback(err)
 		}
 	}
 	removed, err := removeStale(dir, res.Files)
 	if err != nil {
-		return err
+		return rollback(err)
+	}
+	if lock != nil {
+		lockWriteAttempted = true
+		if err := writeIfChanged(rel(base, f.Lock), lock); err != nil {
+			return rollback(err)
+		}
 	}
 	fmt.Fprintf(out, "qlx: %d files in %s (schema %s)\n", len(res.Files), dir, s.Hash[:12])
 	for _, r := range removed {
 		fmt.Fprintf(out, "  removed %s\n", r)
 	}
 	report(out, res)
+	return nil
+}
+
+type genFileSnap struct {
+	data []byte
+	perm os.FileMode // recorded perm bits, restored after a rollback rewrite
+}
+
+// genSnapshot is the pre-gen state of the output dir: dirExisted plus every
+// *.go and *.go.tmp file in it (content and perm bits, so foreign .tmp
+// files this run did not create survive a rollback untouched).
+type genSnapshot struct {
+	files      map[string]genFileSnap
+	dirExisted bool
+}
+
+// snapshotGenerated records the *.go and *.go.tmp files of dir (taken
+// before MkdirAll; whether dir existed is derived here by stat), so a
+// failed cmdGen can restore the package's previous contents and permissions.
+func snapshotGenerated(dir string) (*genSnapshot, error) {
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return &genSnapshot{files: map[string]genFileSnap{}}, nil
+		}
+		return nil, err
+	}
+	snap := &genSnapshot{files: map[string]genFileSnap{}, dirExisted: true}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range ents {
+		if e.IsDir() || (!strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), ".go.tmp")) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		info, err := e.Info()
+		if err != nil {
+			return nil, err
+		}
+		snap.files[e.Name()] = genFileSnap{data: data, perm: info.Mode().Perm()}
+	}
+	return snap, nil
+}
+
+// restoreGenerated puts dir back to the snapshot taken by
+// snapshotGenerated: files the failed run created (including its *.go.tmp
+// files, which by definition are not in the snapshot) are removed, files
+// it changed or removed are rewritten with their recorded perm bits, and
+// pre-existing *.go.tmp files are kept, restored if overwritten. The dir
+// is recreated first, so a dir deleted mid-run does not abort rollback.
+func restoreGenerated(dir string, snap *genSnapshot) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, ".go.tmp") {
+			continue
+		}
+		if _, ok := snap.files[name]; !ok {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				return err
+			}
+		}
+	}
+	for name, fs := range snap.files {
+		path := filepath.Join(dir, name)
+		if err := writeIfChanged(path, fs.data); err != nil {
+			return err
+		}
+		// writeIfChanged creates 0644; put the recorded perm bits back.
+		if err := os.Chmod(path, fs.perm); err != nil {
+			return err
+		}
+	}
+	if !snap.dirExisted {
+		_ = os.Remove(dir) // best effort: only succeeds when empty again
+	}
 	return nil
 }
 
@@ -432,6 +787,25 @@ func cmdCheck(f File, base string, out io.Writer) error {
 	return nil
 }
 
+// checkFingerprintVersion refuses a lock whose fingerprints were not
+// computed with the current FingerprintSQL: a v1 (pre-versioning) lock, an
+// invalid negative version, or a version newer than this binary. Comparing
+// such a lock against a live current-version schema would report every table as
+// changed, which is noise, not drift — so verify fails fast, before any
+// database work. Versions 0 (never produced by ParseLock, which marks a
+// field-less lock 1) and the current version proceed.
+func checkFingerprintVersion(s *catalog.Schema) error {
+	switch {
+	case s.FingerprintVersion == 1:
+		return fmt.Errorf("schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v%d (verify cannot compare across formats)", catalog.FingerprintVersionCurrent)
+	case s.FingerprintVersion < 0:
+		return fmt.Errorf("schema.lock fingerprint format v%d is invalid; regenerate with `qlx gen` against your database or migrations to upgrade it to v%d (verify cannot compare across formats)", s.FingerprintVersion, catalog.FingerprintVersionCurrent)
+	case s.FingerprintVersion > catalog.FingerprintVersionCurrent:
+		return fmt.Errorf("schema.lock fingerprint format v%d is newer than this verify; upgrade qlx (verify cannot compare across formats)", s.FingerprintVersion)
+	}
+	return nil
+}
+
 // cmdVerify compares a live database to schema.lock using the same
 // fingerprint query the generated package embeds.
 func cmdVerify(f File, base string, out io.Writer) error {
@@ -444,6 +818,9 @@ func cmdVerify(f File, base string, out io.Writer) error {
 	}
 	s, _, err := readLock(f, base)
 	if err != nil {
+		return err
+	}
+	if err := checkFingerprintVersion(s); err != nil {
 		return err
 	}
 	conn := pgtool.FromURL(url)

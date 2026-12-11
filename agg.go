@@ -67,6 +67,10 @@ func (n aggNode) render(b *builder) {
 			if i > 0 {
 				b.write(", ")
 			}
+			if isTypedNil(a) {
+				b.fail(fmt.Errorf("%w: empty argument in %s()", ErrShape, n.name))
+				return
+			}
 			a.render(b)
 		}
 		if len(n.order) > 0 {
@@ -124,7 +128,7 @@ func (a AggExpr[T]) Over(w WindowSpec) WinExpr[T] {
 }
 
 func (a AggExpr[T]) agg(op string, v T) AggPred {
-	return AggPred{cmpNode{l: a.n, op: op, r: argNode{v}}}
+	return AggPred{cmpNode{l: a.n, op: op, r: clonedArgNode(v)}}
 }
 func (a AggExpr[T]) Eq(v T) AggPred  { return a.agg("=", v) }
 func (a AggExpr[T]) Ne(v T) AggPred  { return a.agg("<>", v) }
@@ -135,7 +139,7 @@ func (a AggExpr[T]) Lte(v T) AggPred { return a.agg("<=", v) }
 
 func agg1[R any](name string, o interface{ exprNode() node }) AggExpr[R] {
 	var n node
-	if o == nil {
+	if isTypedNil(o) {
 		n = failNode{fmt.Errorf("%w: nil operand in %s", ErrShape, name)}
 	} else {
 		n = reqNode(o.exprNode(), name)
@@ -204,6 +208,19 @@ func Max[T any](o Operand[T]) AggExpr[qt.Null[T]] { return agg1[qt.Null[T]]("max
 // Min is min(expr); the result is nullable (no rows).
 func Min[T any](o Operand[T]) AggExpr[qt.Null[T]] { return agg1[qt.Null[T]]("min", o) }
 
+// MaxN is max(expr) over an operand that is already nullable, such as a
+// nullable column: the result stays qt.Null[T] instead of becoming
+// qt.Null[qt.Null[T]] as Max over Operand[qt.Null[T]] would infer. SQL
+// max ignores NULL inputs, so the semantics match Max exactly.
+func MaxN[T any](o Operand[qt.Null[T]]) AggExpr[qt.Null[T]] {
+	return agg1[qt.Null[T]]("max", o)
+}
+
+// MinN is Min for an operand that is already nullable: see MaxN.
+func MinN[T any](o Operand[qt.Null[T]]) AggExpr[qt.Null[T]] {
+	return agg1[qt.Null[T]]("min", o)
+}
+
 // BoolAnd is bool_and(expr).
 func BoolAnd(o Operand[bool]) AggExpr[qt.Null[bool]] { return agg1[qt.Null[bool]]("bool_and", o) }
 
@@ -263,21 +280,29 @@ type groupFnNode struct {
 }
 
 func (n groupFnNode) render(b *builder) {
+	if len(n.items) == 0 {
+		b.fail(fmt.Errorf("%w: %s needs at least one item", ErrShape, n.kind))
+		return
+	}
 	b.write(n.kind + " (")
-	joinParts(b, len(n.items), func(i int) { n.items[i].render(b) })
+	joinParts(b, len(n.items), func(i int) { reqNode(n.items[i], n.kind).render(b) })
 	b.write(")")
 }
 
 type groupSetsNode struct{ sets [][]node }
 
 func (n groupSetsNode) render(b *builder) {
+	if len(n.sets) == 0 {
+		b.fail(fmt.Errorf("%w: GROUPING SETS needs at least one set", ErrShape))
+		return
+	}
 	b.write("GROUPING SETS (")
 	for i, s := range n.sets {
 		if i > 0 {
 			b.write(", ")
 		}
 		b.write("(")
-		joinParts(b, len(s), func(j int) { s[j].render(b) })
+		joinParts(b, len(s), func(j int) { reqNode(s[j], "GROUPING SETS").render(b) })
 		b.write(")")
 	}
 	b.write(")")
@@ -341,6 +366,10 @@ func Preceding(n int64) FrameBound { return FrameBound{sql: "PRECEDING", n: &n} 
 func Following(n int64) FrameBound { return FrameBound{sql: "FOLLOWING", n: &n} }
 
 func (f FrameBound) render(b *builder) {
+	if f.sql == "" {
+		b.fail(fmt.Errorf("%w: empty window frame bound", ErrShape))
+		return
+	}
 	if f.n != nil {
 		if *f.n < 0 {
 			b.fail(fmt.Errorf("%w: frame offset must not be negative (%s %d)", ErrShape, f.sql, *f.n))
@@ -362,6 +391,7 @@ type WindowSpec struct {
 	exclude   string
 	ref       string // OVER name: use a window defined in the WINDOW clause
 	base      string // OVER (name ...): extend a named window
+	bad       bool   // set by Spec/Extend on a NamedWindow with an empty name
 }
 
 // NamedWindow is a window defined once in the WINDOW clause and used by name.
@@ -375,11 +405,11 @@ type NamedWindow struct {
 func NewWindow(name string, spec WindowSpec) NamedWindow { return NamedWindow{name, spec} }
 
 // Spec refers to the window as written: OVER "name".
-func (w NamedWindow) Spec() WindowSpec { return WindowSpec{ref: w.name} }
+func (w NamedWindow) Spec() WindowSpec { return WindowSpec{ref: w.name, bad: w.name == ""} }
 
 // Extend starts a window that builds on this one: OVER ("name" ORDER BY ...).
 // PostgreSQL restricts what may be added (no PARTITION BY, no second frame).
-func (w NamedWindow) Extend() WindowSpec { return WindowSpec{base: w.name} }
+func (w NamedWindow) Extend() WindowSpec { return WindowSpec{base: w.name, bad: w.name == ""} }
 
 // Window starts an empty window definition: OVER ().
 func Window() WindowSpec { return WindowSpec{} }
@@ -414,6 +444,10 @@ func (w WindowSpec) ExcludeGroup() WindowSpec { w.exclude = "GROUP"; return w }
 func (w WindowSpec) ExcludeTies() WindowSpec { w.exclude = "TIES"; return w }
 
 func (w WindowSpec) render(b *builder) {
+	if w.bad {
+		b.fail(fmt.Errorf("%w: window with an empty name", ErrShape))
+		return
+	}
 	if w.ref != "" {
 		if !b.hasWindow(w.ref) {
 			b.fail(fmt.Errorf("%w: window %q is not defined by this query's WINDOW clause", ErrScope, w.ref))
@@ -426,6 +460,10 @@ func (w WindowSpec) render(b *builder) {
 }
 
 func (w WindowSpec) renderBody(b *builder) {
+	if w.bad {
+		b.fail(fmt.Errorf("%w: window with an empty name", ErrShape))
+		return
+	}
 	b.write("(")
 	first := true
 	if w.base != "" {
@@ -445,7 +483,7 @@ func (w WindowSpec) renderBody(b *builder) {
 	if len(w.partition) > 0 {
 		sep()
 		b.write("PARTITION BY ")
-		joinParts(b, len(w.partition), func(i int) { w.partition[i].valueNode().render(b) })
+		joinParts(b, len(w.partition), func(i int) { valNode(w.partition[i]).render(b) })
 	}
 	if len(w.order) > 0 {
 		sep()
@@ -532,12 +570,12 @@ func Ntile(buckets int32) WinFn[int32] { return winCall[int32]("ntile", argNode{
 
 // Lag over a non-null operand: NULL when there is no earlier row.
 func Lag[T any](o Operand[T]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lag", o.exprNode())
+	return nullsCall[qt.Null[T]]("lag", operandNode(o))
 }
 
 // LagN is Lag over an operand that is already nullable.
 func LagN[T any](o Operand[qt.Null[T]]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lag", o.exprNode())
+	return nullsCall[qt.Null[T]]("lag", operandNode(o))
 }
 
 type int4ArgNode struct{ n int64 }
@@ -553,62 +591,62 @@ func (a int4ArgNode) render(b *builder) {
 
 // LagBy looks n rows back.
 func LagBy[T any](o Operand[T], n int64) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lag", o.exprNode(), int4ArgNode{n})
+	return nullsCall[qt.Null[T]]("lag", operandNode(o), int4ArgNode{n})
 }
 
 // LagDefault looks n rows back and substitutes def when there is none.
 func LagDefault[T any](o Operand[T], n int64, def T) NullsWinFn[T] {
-	return nullsCall[T]("lag", o.exprNode(), int4ArgNode{n}, argNode{def})
+	return nullsCall[T]("lag", operandNode(o), int4ArgNode{n}, clonedArgNode(def))
 }
 
 // Lead is the forward-looking counterpart of Lag.
 func Lead[T any](o Operand[T]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lead", o.exprNode())
+	return nullsCall[qt.Null[T]]("lead", operandNode(o))
 }
 
 // LeadN is Lead over an operand that is already nullable.
 func LeadN[T any](o Operand[qt.Null[T]]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lead", o.exprNode())
+	return nullsCall[qt.Null[T]]("lead", operandNode(o))
 }
 
 // LeadBy looks n rows ahead.
 func LeadBy[T any](o Operand[T], n int64) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("lead", o.exprNode(), int4ArgNode{n})
+	return nullsCall[qt.Null[T]]("lead", operandNode(o), int4ArgNode{n})
 }
 
 // LeadDefault looks n rows ahead and substitutes def when there is none.
 func LeadDefault[T any](o Operand[T], n int64, def T) NullsWinFn[T] {
-	return nullsCall[T]("lead", o.exprNode(), int4ArgNode{n}, argNode{def})
+	return nullsCall[T]("lead", operandNode(o), int4ArgNode{n}, clonedArgNode(def))
 }
 
 // FirstValue is first_value(expr).
 func FirstValue[T any](o Operand[T]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("first_value", o.exprNode())
+	return nullsCall[qt.Null[T]]("first_value", operandNode(o))
 }
 
 // FirstValueN is FirstValue over a nullable operand.
 func FirstValueN[T any](o Operand[qt.Null[T]]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("first_value", o.exprNode())
+	return nullsCall[qt.Null[T]]("first_value", operandNode(o))
 }
 
 // LastValue is last_value(expr).
 func LastValue[T any](o Operand[T]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("last_value", o.exprNode())
+	return nullsCall[qt.Null[T]]("last_value", operandNode(o))
 }
 
 // LastValueN is LastValue over a nullable operand.
 func LastValueN[T any](o Operand[qt.Null[T]]) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("last_value", o.exprNode())
+	return nullsCall[qt.Null[T]]("last_value", operandNode(o))
 }
 
 // NthValue is nth_value(expr, n).
 func NthValue[T any](o Operand[T], n int32) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("nth_value", o.exprNode(), argNode{n})
+	return nullsCall[qt.Null[T]]("nth_value", operandNode(o), argNode{n})
 }
 
 // NthValueN is NthValue over a nullable operand.
 func NthValueN[T any](o Operand[qt.Null[T]], n int32) NullsWinFn[qt.Null[T]] {
-	return nullsCall[qt.Null[T]]("nth_value", o.exprNode(), argNode{n})
+	return nullsCall[qt.Null[T]]("nth_value", operandNode(o), argNode{n})
 }
 
 // AggCall is a generated catalog aggregate: schema.name(args...), usable with

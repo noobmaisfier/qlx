@@ -149,6 +149,9 @@ func loadTypesInto(ctx context.Context, q queryer, m *pgtype.Map) error {
 	registerCatalogTypes(m)
 	rows, err := q.Query(ctx, userTypesQuery, pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return fmt.Errorf("pgxexec: loading types: %w", err)
 	}
 	defer rows.Close()

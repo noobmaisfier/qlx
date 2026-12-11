@@ -130,7 +130,9 @@ func (x *Timestamptz) parse(s string) error {
 		*x = TimestamptzNegInfinity
 		return nil
 	}
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999Z07"} {
+	// PostgreSQL can emit a zone offset with seconds (e.g. -04:56:02), hence
+	// the Z07:00:00 layout alongside the minute-precision ones.
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00:00", "2006-01-02T15:04:05.999999999Z07:00:00", "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999Z07"} {
 		if t, err := parseWithPGYear(s, func(in string) (time.Time, error) {
 			return time.Parse(layout, in)
 		}); err == nil {

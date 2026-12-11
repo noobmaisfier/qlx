@@ -53,6 +53,9 @@ func TestLoadAndLock(t *testing.T) {
 	if members.Fingerprint == "" || len(s.Enums) != 1 || len(s.Enums[0].Labels) != 3 {
 		t.Errorf("fingerprint %q, enums %+v", members.Fingerprint, s.Enums)
 	}
+	if s.FingerprintVersion != catalog.FingerprintVersionCurrent {
+		t.Errorf("live Load fingerprint version = %d, want %d", s.FingerprintVersion, catalog.FingerprintVersionCurrent)
+	}
 	if len(s.Funcs) != 2 {
 		t.Errorf("funcs: %+v", s.Funcs)
 	}

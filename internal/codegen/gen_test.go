@@ -118,7 +118,10 @@ func TestNamesMatchGeneratedSymbols(t *testing.T) {
 		all.Write(src)
 	}
 	text := all.String()
-	names := codegen.Names(s, codegen.Config{Package: "gen", Schemas: []string{"public"}})
+	names, err := codegen.Names(s, codegen.Config{Package: "gen", Schemas: []string{"public"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(names) == 0 {
 		t.Fatal("no tables named")
 	}

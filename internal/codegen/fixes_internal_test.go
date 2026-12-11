@@ -1,0 +1,354 @@
+package codegen
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/noobmaisfier/qlx/internal/catalog"
+)
+
+// splitImport: versioned paths, version segments, and []/map prefixes.
+func TestSplitImportFixes(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"gopkg.in/yaml.v3.Node":                      {"gopkg.in/yaml.v3", "yaml.Node"},
+		"github.com/google/uuid/v2.UUID":             {"github.com/google/uuid/v2", "uuid.UUID"},
+		"[]example.com/app/model.Settings":           {"example.com/app/model", "[]model.Settings"},
+		"*example.com/app/model.Settings":            {"example.com/app/model", "*model.Settings"},
+		"[]*example.com/app/model.Settings":          {"example.com/app/model", "[]*model.Settings"},
+		"**example.com/app/model.Settings":           {"example.com/app/model", "**model.Settings"},
+		"map[string]*example.com/app/model.Settings": {"example.com/app/model", "map[string]*model.Settings"},
+		"*string":   {"", "*string"},
+		"[]*string": {"", "[]*string"},
+		"map[string]example.com/app/model.Settings":   {"example.com/app/model", "map[string]model.Settings"},
+		"github.com/foo/bar.Baz":                      {"github.com/foo/bar", "bar.Baz"},
+		"github.com/google/uuid.UUID":                 {"github.com/google/uuid", "uuid.UUID"},
+		"time.Time":                                   {"time", "time.Time"},
+		"example.com/money.Amount":                    {"example.com/money", "money.Amount"},
+		"map[string][]example.com/app/model.Settings": {"example.com/app/model", "map[string][]model.Settings"},
+		"[]string":              {"", "[]string"},
+		"map[string]string":     {"", "map[string]string"},
+		"string":                {"", "string"},
+		"example.com/app/model": {"", "example.com/app/model"},
+		"gopkg.in/yaml.v3":      {"", "gopkg.in/yaml.v3"},
+		"example.com/app/v2":    {"", "example.com/app/v2"},
+	} {
+		path, expr := splitImport(in)
+		if path != want[0] || expr != want[1] {
+			t.Errorf("splitImport(%q) = (%q, %q), want (%q, %q)", in, path, expr, want[0], want[1])
+		}
+	}
+}
+
+// A slice/map override keeps shelling the prefix onto the expression.
+func TestOverrideKeepsSliceMapPrefixWithImport(t *testing.T) {
+	m := &mapper{over: Overrides{
+		"cfg":  {Type: "[]example.com/app/model.Settings"},
+		"blob": {Type: "map[string]gopkg.in/yaml.v3.Node"},
+		"ver":  {Type: "github.com/google/uuid/v2.UUID"},
+	}}
+	for name, want := range map[string]string{
+		"cfg":  "[]model.Settings",
+		"blob": "map[string]yaml.Node",
+		"ver":  "uuid.UUID",
+	} {
+		g, ok := m.override(catalog.Type{Schema: "public", Name: name})
+		if !ok || g.expr != want {
+			t.Errorf("override %s = %q (ok=%v), want %q; imports %v", name, g.expr, ok, want, g.imports)
+		}
+	}
+	if g, _ := m.override(catalog.Type{Schema: "public", Name: "blob"}); len(g.imports) != 1 || g.imports[0] != "gopkg.in/yaml.v3" {
+		t.Errorf("blob imports = %v, want [gopkg.in/yaml.v3]", g.imports)
+	}
+	if g, _ := m.override(catalog.Type{Schema: "public", Name: "ver"}); len(g.imports) != 1 || g.imports[0] != "github.com/google/uuid/v2" {
+		t.Errorf("ver imports = %v, want [github.com/google/uuid/v2]", g.imports)
+	}
+}
+
+// Built-in types match pg_catalog (or an empty schema, for hand-built
+// catalogs) plus base types (Kind "b") in any schema — citext lives in its
+// extension's schema, not pg_catalog. A user composite (Kind "c") named
+// int4 must not become int32.
+func TestBuiltinOnlyForPgCatalog(t *testing.T) {
+	s := &catalog.Schema{Types: []catalog.Type{
+		{OID: 9001, Schema: "public", Name: "int4", Kind: "c"},
+		{OID: 9002, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+		{OID: 9003, Schema: "", Name: "int4", Kind: "b"},
+		{OID: 9004, Schema: "public", Name: "citext", Kind: "b"},
+	}}
+	var warns []string
+	m := &mapper{s: s, warn: func(w string) { warns = append(warns, w) }, over: Overrides{}}
+	if g := m.resolve(9001); g.expr != "string" {
+		t.Errorf("public.int4 composite resolved to %q, want string (unmapped)", g.expr)
+	}
+	if len(warns) == 0 || !strings.Contains(warns[0], "public.int4") {
+		t.Errorf("public.int4 should warn, got %v", warns)
+	}
+	if g := m.resolve(9002); g.expr != "int32" {
+		t.Errorf("pg_catalog.int4 resolved to %q, want int32", g.expr)
+	}
+	warns = nil
+	if g := m.resolve(9003); g.expr != "int32" {
+		t.Errorf("empty-schema int4 resolved to %q, want int32 (legacy catalogs)", g.expr)
+	}
+	if g := m.resolve(9004); g.expr != "string" || g.fam != famText {
+		t.Errorf("public.citext (base) resolved to %q/%v, want string/famText", g.expr, g.fam)
+	}
+	if len(warns) != 0 {
+		t.Errorf("public.citext base type should not warn, got %v", warns)
+	}
+	// An override for public.int4 still wins over the refusal.
+	m.over = Overrides{"public.int4": {Type: "example.com/app/model.MyInt"}}
+	if g := m.resolve(9001); g.expr != "model.MyInt" {
+		t.Errorf("overridden public.int4 = %q, want model.MyInt", g.expr)
+	}
+}
+
+func fkSchema(constraints []catalog.Constraint, extraCol catalog.Column) *catalog.Schema {
+	cols := []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}}
+	if extraCol.Name != "" {
+		cols = append(cols, extraCol)
+	}
+	return &catalog.Schema{
+		Version: 180000,
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+		},
+		Tables: []catalog.Table{
+			{
+				Schema: "public", Name: "parents", Kind: "r",
+				Columns:    []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}},
+				PrimaryKey: []string{"id"},
+			},
+			{
+				Schema:      "public",
+				Name:        "children",
+				Kind:        "r",
+				Columns:     cols,
+				PrimaryKey:  []string{"id"},
+				Constraints: constraints,
+			},
+		},
+	}
+}
+
+// fk__x and fk_x fold to the same method name: generation must refuse with
+// an error naming the constraint, table and colliding method — a suffixed
+// rename would silently change meaning when the collision appears/disappears.
+func TestFKMethodNameCollisionBetweenConstraints(t *testing.T) {
+	s := fkSchema([]catalog.Constraint{
+		{Name: "fk_parent", Type: "f", Columns: []string{"parent_id"}, RefSchema: "public", RefTable: "parents", RefColumns: []string{"id"}},
+		{Name: "fk__parent", Type: "f", Columns: []string{"parent_id"}, RefSchema: "public", RefTable: "parents", RefColumns: []string{"id"}},
+	}, catalog.Column{Name: "parent_id", TypeOID: 23})
+	_, err := Generate(s, Config{Package: "db", Schemas: []string{"public"}})
+	if err == nil {
+		t.Fatal("Generate should refuse the FK method-name collision")
+	}
+	for _, want := range []string{"children", "fk__parent", "FKFkParent"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
+// A column whose field is FKX (column f_k_x) collides with the FK method
+// for constraint "x": generation must refuse, not rename either side.
+func TestFKMethodNameCollisionWithField(t *testing.T) {
+	s := fkSchema([]catalog.Constraint{
+		{Name: "x", Type: "f", Columns: []string{"f_k_x"}, RefSchema: "public", RefTable: "parents", RefColumns: []string{"id"}},
+	}, catalog.Column{Name: "f_k_x", TypeOID: 23})
+	_, err := Generate(s, Config{Package: "db", Schemas: []string{"public"}})
+	if err == nil {
+		t.Fatal("Generate should refuse the FK method/field collision")
+	}
+	for _, want := range []string{"children", "FKX"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}
+
+// Fingerprint version gate: version 1 (a pre-versioning lock, marked by
+// ParseLock) is refused with a regenerate message — generating with the
+// current SQL would emit an unverifiable Spec — a newer version is refused
+// as too new, and versions 0 (hand-built schemas, as in existing tests) and
+// the current version proceed with the current FingerprintSQL.
+func TestGenerateFingerprintVersioning(t *testing.T) {
+	mk := func(v int) *catalog.Schema {
+		s := fkSchema(nil, catalog.Column{})
+		s.FingerprintVersion = v
+		return s
+	}
+	cfg := Config{Package: "db", Schemas: []string{"public"}}
+	for _, v := range []int{0, catalog.FingerprintVersionCurrent} {
+		res, err := Generate(mk(v), cfg)
+		if err != nil {
+			t.Fatalf("version %d: %v", v, err)
+		}
+		reg := string(res.Files["register.go"])
+		if !strings.Contains(reg, strconv.Quote(catalog.FingerprintSQL)) {
+			t.Errorf("version %d: register.go does not embed the current fingerprint SQL", v)
+		}
+	}
+	_, err := Generate(mk(1), cfg)
+	if err == nil || !strings.Contains(err.Error(), "v1") || !strings.Contains(err.Error(), "regenerate") {
+		t.Errorf("version 1: Generate error = %v, want a v1/regenerate refusal", err)
+	}
+	if _, err := Generate(mk(3), cfg); err == nil || !strings.Contains(err.Error(), "v3") || !strings.Contains(err.Error(), "newer than this generator") {
+		t.Errorf("version 3: Generate error = %v, want a newer-than-generator refusal", err)
+	}
+	for _, v := range []int{-1, -42} {
+		if _, err := Generate(mk(v), cfg); err == nil || !strings.Contains(err.Error(), "v"+strconv.Itoa(v)) || !strings.Contains(err.Error(), "invalid") || !strings.Contains(err.Error(), "regenerate") {
+			t.Errorf("version %d: Generate error = %v, want an invalid-version/regenerate refusal", v, err)
+		}
+	}
+}
+
+// Names applies the same fingerprint version gate as Generate: v1, negative
+// and too-new schemas are refused, while hand-built v0 and the current
+// version replay the naming decisions.
+func TestNamesFingerprintVersioning(t *testing.T) {
+	mk := func(v int) *catalog.Schema {
+		s := fkSchema(nil, catalog.Column{})
+		s.FingerprintVersion = v
+		return s
+	}
+	cfg := Config{Package: "db", Schemas: []string{"public"}}
+	for _, v := range []int{0, catalog.FingerprintVersionCurrent} {
+		got, err := Names(mk(v), cfg)
+		if err != nil {
+			t.Fatalf("version %d: Names error = %v, want success", v, err)
+		}
+		if len(got) == 0 {
+			t.Errorf("version %d: Names returned no tables", v)
+		}
+	}
+	for _, tc := range []struct {
+		v    int
+		want []string
+	}{
+		{1, []string{"fingerprint format v1", "regenerate"}},
+		{3, []string{"v3", "newer than this generator"}},
+		{-1, []string{"v-1", "invalid", "regenerate"}},
+	} {
+		got, err := Names(mk(tc.v), cfg)
+		if err == nil || got != nil {
+			t.Errorf("version %d: Names = %v, %v; want nil, error", tc.v, got, err)
+			continue
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("version %d: Names error %q does not contain %q", tc.v, err, want)
+			}
+		}
+	}
+}
+
+// Seal on a hand-built v0 schema stamps the current version, so the sealed
+// copy generates (whereas a legacy lock produced by Lock()+ParseLock is
+// refused). The caller's schema is not mutated.
+func TestGenerateSealedHandBuiltV0Schema(t *testing.T) {
+	s := fkSchema(nil, catalog.Column{})
+	lock, sealed, err := catalog.Seal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.FingerprintVersion != 0 {
+		t.Errorf("Seal mutated the caller's schema: version = %d, want 0", s.FingerprintVersion)
+	}
+	if sealed.FingerprintVersion != catalog.FingerprintVersionCurrent {
+		t.Fatalf("sealed version = %d, want %d", sealed.FingerprintVersion, catalog.FingerprintVersionCurrent)
+	}
+	back, err := catalog.ParseLock(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.FingerprintVersion != catalog.FingerprintVersionCurrent {
+		t.Fatalf("ParseLock round-trip version = %d, want %d", back.FingerprintVersion, catalog.FingerprintVersionCurrent)
+	}
+	res, err := Generate(sealed, Config{Package: "db", Schemas: []string{"public"}})
+	if err != nil {
+		t.Fatalf("Generate on sealed v0 schema: %v", err)
+	}
+	if reg := string(res.Files["register.go"]); !strings.Contains(reg, strconv.Quote(catalog.FingerprintSQL)) {
+		t.Errorf("register.go does not embed the current fingerprint SQL")
+	}
+}
+
+// A pre-versioning lock round-trip through ParseLock (no field in the file,
+// marked 1 in memory) parses — its hash still validates — but Generate
+// refuses it, forcing a live regeneration to the current format.
+func TestGenerateFromLegacyLock(t *testing.T) {
+	s := fkSchema(nil, catalog.Column{})
+	lock, err := s.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := catalog.ParseLock(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.FingerprintVersion != 1 {
+		t.Fatalf("ParseLock marked version %d, want 1", back.FingerprintVersion)
+	}
+	if _, err := Generate(back, Config{Package: "db", Schemas: []string{"public"}}); err == nil || !strings.Contains(err.Error(), "v1") {
+		t.Errorf("Generate on legacy-marked lock error = %v, want a v1 refusal", err)
+	}
+}
+
+// Every GOOS/GOARCH/_test filename suffix Go honours must be rewritten.
+func TestSanitizeFilePlatformSuffixes(t *testing.T) {
+	for in, want := range map[string]string{
+		"users_freebsd":            "users_freebsd_t",
+		"users_js_wasm":            "users_js_wasm_t",
+		"users_windows_arm":        "users_windows_arm_t",
+		"users_linux_386":          "users_linux_386_t",
+		"users_linux":              "users_linux_t",   // pre-existing behaviour
+		"users_windows":            "users_windows_t", // pre-existing behaviour
+		"users_darwin":             "users_darwin_t",  // pre-existing behaviour
+		"users_amd64":              "users_amd64_t",   // pre-existing behaviour
+		"users_arm64":              "users_arm64_t",   // pre-existing behaviour
+		"users_test":               "users_test_t",    // pre-existing behaviour
+		"users_linux_amd64":        "users_linux_amd64_t",
+		"users_freebsd_arm64":      "users_freebsd_arm64_t",
+		"users_plan9_riscv64":      "users_plan9_riscv64_t",
+		"users_wasip1_wasm":        "users_wasip1_wasm_t",
+		"users_linux_test":         "users_linux_test_t",
+		"users_windows_amd64_test": "users_windows_amd64_test_t",
+		"users_amd64_test":         "users_amd64_test_t",
+		"users":                    "users",
+		"linux":                    "linux",
+		"my_linux_table":           "my_linux_table",
+		"users_linux_":             "users_linux_",
+	} {
+		if got := sanitizeFile(in); got != want {
+			t.Errorf("sanitizeFile(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Names returns namer.err exactly when Generate refuses.
+func TestNamesReturnsNilOnCrossSchemaConflict(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types:   []catalog.Type{{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"}},
+		Tables: []catalog.Table{
+			{Schema: "a", Name: "b_users", Kind: "r", Columns: []catalog.Column{{Name: "id", TypeOID: 23}}},
+			{Schema: "b", Name: "users", Kind: "r", Columns: []catalog.Column{{Name: "id", TypeOID: 23}}},
+		},
+	}
+	cfg := Config{Package: "db", Schemas: []string{"a", "b"}}
+	if _, err := Generate(s, cfg); err == nil {
+		t.Fatal("Generate should refuse the cross-schema symbol conflict")
+	}
+	got, err := Names(s, cfg)
+	if err == nil || got != nil {
+		t.Errorf("Names on conflict = %v, %v; want nil, error", got, err)
+	}
+	// Without the conflict, Names succeeds.
+	s.Tables = s.Tables[:1]
+	cfg.Schemas = []string{"a"}
+	if got, err := Names(s, cfg); err != nil || len(got) != 1 {
+		t.Errorf("Names without conflict = %v, %v; want 1 table", got, err)
+	}
+}

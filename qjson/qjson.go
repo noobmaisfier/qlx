@@ -28,9 +28,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Error codes reported by Decode and DecodeRequest. They are stable and meant
@@ -208,16 +210,21 @@ func DecodeInto(dst any, r io.Reader, opts ...Option) error {
 		data []byte
 		err  error
 	)
-	if cfg.maxBytes > 0 {
+	if cfg.maxBytes > 0 && cfg.maxBytes != math.MaxInt64 {
 		data, err = io.ReadAll(io.LimitReader(r, cfg.maxBytes+1))
 		if err == nil && int64(len(data)) > cfg.maxBytes {
 			return &Error{Code: CodeTooLarge, Msg: fmt.Sprintf("body exceeds %d bytes", cfg.maxBytes)}
 		}
 	} else {
+		// maxBytes <= 0 disables the limit; MaxInt64 is effectively
+		// unlimited and maxBytes+1 would overflow to a negative limit.
 		data, err = io.ReadAll(r)
 	}
 	if err != nil {
 		return &Error{Code: CodeReadError, Msg: "cannot read the body", Err: err}
+	}
+	if !utf8.Valid(data) {
+		return &Error{Code: CodeInvalidJSON, Msg: "the body is not valid UTF-8"}
 	}
 
 	trimmed := bytes.TrimSpace(data)

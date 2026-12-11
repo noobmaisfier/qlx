@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,21 @@ type Plain struct{ X int }
 	again, _ := os.ReadFile(filepath.Join(dir, "qlx_rows.go"))
 	if !bytes.Equal(got, again) {
 		t.Fatal("not idempotent")
+	}
+}
+
+func TestRowsSkipsInterpretedStringTag(t *testing.T) {
+	// Both the raw-string tag (`qlx:"-"`) and the interpreted-string tag
+	// ("qlx:\"-\"") must exclude the field from ScanTargets.
+	interp := strconv.Quote(`qlx:"-"`) // the interpreted-string tag "qlx:\"-\""
+	dir := writeSrc(t, "package p\n\n//qlx:row\ntype Summary struct {\n\tID    int64\n\tSkip  int `qlx:\"-\"`\n\tSkip2 int "+interp+"\n}\n")
+	var out bytes.Buffer
+	if err := cmdRows([]string{"-dir", dir}, &out); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dir, "qlx_rows.go"))
+	if !strings.Contains(string(got), "return []any{&r.ID}") || strings.Contains(string(got), "Skip") {
+		t.Fatalf("unexpected output:\n%s", got)
 	}
 }
 

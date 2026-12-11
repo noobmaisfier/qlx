@@ -83,17 +83,19 @@ var (
 	D = Weight{'D'}
 )
 
-// Part is one text of a document with its weight.
+// Part is one text of a document with its weight. The zero Part counts as
+// empty text, like a nil or NULL text in Weighted.
 type Part struct {
 	text qlx.Operand[string]
 	w    Weight
 }
 
 // Weighted makes a Part from a text column or expression, nullable or not. A
-// NULL counts as the empty text.
+// NULL counts as the empty text, and a nil operand counts as empty text too
+// (it renders as Val(""), never as SQL NULL).
 func Weighted[T string | qt.Null[string]](w Weight, o qlx.Operand[T]) Part {
 	if o == nil {
-		return Part{nil, w}
+		return Part{qlx.Val(""), w}
 	}
 	switch v := any(o).(type) {
 	case qlx.Operand[string]:
@@ -109,13 +111,22 @@ func Weighted[T string | qt.Null[string]](w Weight, o qlx.Operand[T]) Part {
 //	Document("english", Weighted(A, Posts.Title), Weighted(B, Posts.Body))
 //
 // is setweight(to_tsvector(cfg, title), 'A') || setweight(to_tsvector(cfg, body), 'B').
+//
+// A part whose text is nil or NULL — including a zero Part — counts as the
+// empty text, exactly as Weighted(nil) does; it never renders as SQL NULL.
 func Document(c Config, parts ...Part) qlx.Expr[qt.TSVector] {
 	vec := func(p Part) qlx.Expr[qt.TSVector] {
+		text := p.text
+		if text == nil {
+			// A nil part (e.g. a zero Part) counts as empty text, like a
+			// NULL coalesced to "" in Weighted.
+			text = qlx.Val("")
+		}
 		var e qlx.Expr[qt.TSVector]
 		if c == "" {
-			e = fts.ToTsvectorText(p.text)
+			e = fts.ToTsvectorText(text)
 		} else {
-			e = fts.ToTsvectorRegconfigText(cfgVal(c), p.text)
+			e = fts.ToTsvectorRegconfigText(cfgVal(c), text)
 		}
 		if p.w.c != 0 {
 			e = fts.SetweightTsvectorChar(e, qlx.Val(p.w.c))

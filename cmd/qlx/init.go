@@ -77,7 +77,10 @@ func runInit(args []string, out, errw io.Writer) error {
 		return err
 	}
 	first := filepath.Join(mig, "001_init.sql")
-	if _, err := os.Stat(first); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(first); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		if err := os.WriteFile(first, []byte(initMigration), 0o644); err != nil {
 			return err
 		}

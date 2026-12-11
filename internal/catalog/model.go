@@ -119,13 +119,18 @@ type Func struct {
 
 // Schema is the whole model; it is what schema.lock stores.
 type Schema struct {
-	Version int      `json:"server_version_num"`
-	Schemas []string `json:"schemas"`
-	Tables  []Table  `json:"tables"`
-	Types   []Type   `json:"types"`
-	Enums   []Enum   `json:"enums"`
-	Funcs   []Func   `json:"funcs"`
-	Hash    string   `json:"hash"`
+	Version int `json:"server_version_num"`
+	// FingerprintVersion selects the fingerprint algorithm (see
+	// FingerprintSQL in load.go). Omitempty keeps a
+	// pre-versioning lock (version 0 here) byte-identical when re-hashed, so
+	// ParseLock can still verify old locks; ParseLock then marks them 1.
+	FingerprintVersion int      `json:"fingerprint_version,omitempty"`
+	Schemas            []string `json:"schemas"`
+	Tables             []Table  `json:"tables"`
+	Types              []Type   `json:"types"`
+	Enums              []Enum   `json:"enums"`
+	Funcs              []Func   `json:"funcs"`
+	Hash               string   `json:"hash"`
 }
 
 // Major is the PostgreSQL major version the schema was read from.
@@ -208,13 +213,36 @@ func ParseLock(data []byte) (*Schema, error) {
 	if back.Hash != want {
 		return nil, fmt.Errorf("schema.lock: hash mismatch (edited by hand?): file says %s, content hashes to %s", want, back.Hash)
 	}
+	// A lock written before fingerprint versioning has no fingerprint_version
+	// field (0): its fingerprints were computed with the old algorithm. The
+	// hash above was validated with the field as-is (0 is omitted by
+	// omitempty, so the canonical body matches the old lock byte for byte);
+	// only now mark it version 1 in memory, so codegen can refuse it and
+	// force a clean live regeneration instead of emitting an unverifiable
+	// Spec.
+	if s.FingerprintVersion == 0 {
+		s.FingerprintVersion = 1
+	}
 	return &s, nil
 }
 
 // Seal computes the schema's hash and returns the canonical lock file together
 // with the schema as ParseLock would read it back (Hash filled in).
+//
+// A hand-built schema has version 0 (no fingerprint_version field): sealing
+// it as-is would produce a lock ParseLock marks legacy v1, which codegen
+// then refuses — while the original in-memory schema (version 0) generates
+// fine. So a version-0 schema is stamped with the current version on a
+// shallow copy before marshaling (the caller's schema is not mutated), and
+// the sealed copy round-trips as the current version.
 func Seal(s *Schema) ([]byte, *Schema, error) {
-	lock, err := s.Lock()
+	src := s
+	if s.FingerprintVersion == 0 {
+		cp := *s
+		cp.FingerprintVersion = FingerprintVersionCurrent
+		src = &cp
+	}
+	lock, err := src.Lock()
 	if err != nil {
 		return nil, nil, err
 	}

@@ -36,7 +36,9 @@ func (n patNode) render(b *builder) {
 	}
 }
 
-func (e TextExpr[T]) pat(op, p string) Pred { return Pred{patNode{l: e.n, op: op, pattern: p}} }
+func (e TextExpr[T]) pat(op, p string) Pred {
+	return Pred{patNode{l: reqNode(e.n, op), op: op, pattern: p}}
+}
 
 // NotLike is x NOT LIKE pattern.
 func (e TextExpr[T]) NotLike(pattern string) Pred { return e.pat("NOT LIKE", pattern) }
@@ -53,7 +55,7 @@ func (e TextExpr[T]) NotSimilarTo(pattern string) Pred { return e.pat("NOT SIMIL
 // LikeEscape is x LIKE pattern ESCAPE esc; kind picks LIKE, NOT LIKE, ILIKE,
 // NOT ILIKE, SIMILAR TO or NOT SIMILAR TO.
 func (e TextExpr[T]) LikeEscape(kind PatternKind, pattern, esc string) Pred {
-	return Pred{patNode{l: e.n, op: string(kind), pattern: pattern, escape: esc, hasEsc: true}}
+	return Pred{patNode{l: reqNode(e.n, string(kind)), op: string(kind), pattern: pattern, escape: esc, hasEsc: true}}
 }
 
 // PatternKind names the operator of LikeEscape.
@@ -91,7 +93,7 @@ func (n betweenNode) render(b *builder) {
 }
 
 func betweenPred(l node, not, sym bool, lo, hi any) Pred {
-	return Pred{betweenNode{l: l, lo: argNode{lo}, hi: argNode{hi}, not: not, sym: sym}}
+	return Pred{betweenNode{l: reqNode(l, "BETWEEN"), lo: clonedArgNode(lo), hi: clonedArgNode(hi), not: not, sym: sym}}
 }
 
 // NotBetween is x NOT BETWEEN lo AND hi.
@@ -169,7 +171,9 @@ func (n collateNode) render(b *builder) {
 }
 
 // Collate is x COLLATE "name". The name is an identifier, quoted on output.
-func (e Expr[T]) Collate(name string) Expr[T] { return Expr[T]{collateNode{e.n, name}} }
+func (e Expr[T]) Collate(name string) Expr[T] {
+	return Expr[T]{collateNode{reqNode(e.n, "COLLATE"), name}}
+}
 
 type atZoneNode struct {
 	n    node
@@ -317,7 +321,7 @@ func (n arraySubNode) render(b *builder) {
 // ArrayFromQuery is ARRAY(SELECT ...): the single output column as an array.
 func ArrayFromQuery[T any](q Query, col typedName[T]) Expr[[]T] {
 	var name string
-	if col != nil {
+	if !isTypedNil(col) {
 		name = col.outName()
 	}
 	return Expr[[]T]{arraySubNode{q: q, name: name}}
@@ -331,7 +335,7 @@ type quantNode struct {
 }
 
 func (n quantNode) render(b *builder) {
-	if n.sub == nil {
+	if isTypedNil(n.sub) {
 		b.fail(fmt.Errorf("%w: %s SELECT has nil query", ErrShape, n.q))
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 )
@@ -129,21 +130,6 @@ func pathLit(v any) (string, error) {
 	switch x := v.(type) {
 	case nil:
 		return "null", nil
-	case bool:
-		return strconv.FormatBool(x), nil
-	case string:
-		return jsonQuote(x), nil
-	case int:
-		return strconv.Itoa(x), nil
-	case int32:
-		return strconv.FormatInt(int64(x), 10), nil
-	case int64:
-		return strconv.FormatInt(x, 10), nil
-	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
-			return "", fmt.Errorf("%w: %v is not a valid JSON path number", ErrParams, x)
-		}
-		return strconv.FormatFloat(x, 'g', -1, 64), nil
 	case JSONPath:
 		if x.err != nil {
 			return "", x.err
@@ -153,7 +139,31 @@ func pathLit(v any) (string, error) {
 		}
 		return x.text(), nil
 	}
-	panic(fmt.Sprintf("qlx: unsupported JSON path literal %T", v))
+	// Use reflection so that every named type with a supported underlying
+	// kind works too (type S string, type N int8, ...). Anything else is a
+	// caller error and must not panic.
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Bool:
+		return strconv.FormatBool(rv.Bool()), nil
+	case reflect.String:
+		return jsonQuote(rv.String()), nil
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(rv.Int(), 10), nil
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return strconv.FormatUint(rv.Uint(), 10), nil
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", fmt.Errorf("%w: %v is not a valid JSON path number", ErrParams, f)
+		}
+		bits := 64
+		if rv.Kind() == reflect.Float32 {
+			bits = 32
+		}
+		return strconv.FormatFloat(f, 'g', -1, bits), nil
+	}
+	return "", fmt.Errorf("%w: unsupported JSON path literal %T", ErrParams, v)
 }
 
 func jsonQuote(s string) string {

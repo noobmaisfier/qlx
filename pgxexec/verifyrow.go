@@ -186,6 +186,9 @@ func checkNullability(ctx context.Context, db Describer, sd *pgconn.StatementDes
 	// always report attnotnull=false on PostgreSQL, so they are not checked here.
 	rows, err := qr.Query(ctx, "SELECT a.attrelid::int8, a.attnum::int4, a.attnotnull, a.attrelid::regclass::text FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p') AND a.attrelid IN ("+strings.Join(oids, ",")+")", pgx.QueryExecModeSimpleProtocol)
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return nil // no catalog access: the check is best effort
 	}
 	defer rows.Close()

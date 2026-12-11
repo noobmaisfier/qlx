@@ -133,7 +133,11 @@ func (n xmlForestNode) render(b *builder) {
 }
 
 // XMLForest is XMLFOREST(v AS name, ...): one element per member.
-func XMLForest(members ...XMLAttr) Expr[qt.XML] { return Expr[qt.XML]{xmlForestNode{members}} }
+func XMLForest(members ...XMLAttr) Expr[qt.XML] {
+	// The expression keeps the members until render time; do not alias the
+	// caller's backing array (XMLForest(members...)).
+	return Expr[qt.XML]{xmlForestNode{slices.Clone(members)}}
+}
 
 // XMLParseBuilder is XMLPARSE(DOCUMENT|CONTENT text [whitespace option]).
 type XMLParseBuilder struct {

@@ -191,6 +191,11 @@ func queryName(f reflect.StructField) (string, bool) {
 		case "":
 			continue
 		case "-":
+			// Bare "-" skips the field; "-," (a comma after the dash)
+			// names the field "-", as in encoding/json.
+			if strings.Contains(v, ",") {
+				return "-", true
+			}
 			return "", false
 		}
 		return name, true

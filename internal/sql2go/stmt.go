@@ -73,18 +73,30 @@ func (c *conv) star(f map[string]any) ([]val, bool, error) {
 	if k, _ := kindOf(fs[len(fs)-1]); k != "A_Star" {
 		return nil, false, nil
 	}
-	var qual string
-	if len(fs) == 2 {
+	var schema, qual string
+	switch len(fs) {
+	case 1:
+	case 2:
 		qs := names(fs[:1])
 		if len(qs) == 0 {
 			return nil, true, c.unsupported(f, "qualified *", "")
 		}
 		qual = qs[0]
-	} else if len(fs) != 1 {
+	case 3:
+		// schema.table.*: the schema disambiguates same-named tables.
+		qs := names(fs[:2])
+		if len(qs) != 2 {
+			return nil, true, c.unsupported(f, "qualified *", "")
+		}
+		schema, qual = qs[0], qs[1]
+	default:
 		return nil, true, c.unsupported(f, "qualified *", "")
 	}
 	var out []val
 	for _, b := range c.sc.b {
+		if schema != "" && b.tbl.Schema != schema {
+			continue
+		}
 		if qual != "" && b.qual != qual {
 			continue
 		}
@@ -395,6 +407,10 @@ func (c *conv) targetCol(b binding, name string, at map[string]any) (codegen.Col
 	return col, nil
 }
 
+// (No nilableGoType helper: for a nullable column that is not a qt.Null,
+// ToNull() renders NULL for every column wrapper, whatever Go type the
+// column uses — []byte, slices, maps, named slice types, pointers.)
+
 // assign renders `Tbl.Col.To(...)` for one SET / VALUES entry.
 func (c *conv) assign(b binding, col codegen.ColumnName, n any) (string, error) {
 	target := b.code + "." + col.Field
@@ -408,12 +424,16 @@ func (c *conv) assign(b binding, col codegen.ColumnName, n any) (string, error) 
 	}
 	if v.lit != nil {
 		if v.lit.kind == "null" {
-			in, nullable := inner(col.GoType)
-			if !nullable {
+			// col.Nullable is the source of truth: a nullable slice, map or
+			// []byte column is not wrapped in qt.Null, it holds nil.
+			if in, isNull := inner(col.GoType); isNull {
+				c.useQt()
+				return fmt.Sprintf("%s.To(qt.None[%s]())", target, in), nil
+			}
+			if !col.Nullable {
 				return "", c.unsupported(f, "NULL for the NOT NULL column "+col.SQL, "")
 			}
-			c.useQt()
-			return fmt.Sprintf("%s.To(qt.None[%s]())", target, in), nil
+			return target + ".ToNull()", nil
 		}
 		code, err := c.litCode(v.lit, col.GoType, f)
 		if err != nil {

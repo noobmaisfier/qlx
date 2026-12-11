@@ -254,7 +254,17 @@ func query(ctx context.Context, db Querier, r resolver, binds []qlx.Binding) (pg
 	if err != nil {
 		return nil, err
 	}
-	return db.Query(ctx, sql, args...)
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		// pgx returns nil rows on error, but a non-pgx Querier may return
+		// rows alongside the error; close them so callers do not leak the
+		// underlying connection.
+		if rows != nil {
+			rows.Close()
+		}
+		return nil, err
+	}
+	return rows, nil
 }
 
 // All runs a statement and returns every row as an R. R picks its own scan

@@ -99,7 +99,7 @@ func (w Window) Size() int { return w.size }
 // position (it implements ScanTargets), the column of each key must hold a
 // value of the key's type at the position where the row type expects it.
 func (w *Window) Apply(sel q.SelectQuery) (q.SelectQuery, error) {
-	if w.sort == nil {
+	if w == nil || w.sort == nil {
 		return sel, errors.New("qpage: Window not made by SortSet.Window")
 	}
 	if sel.HasOrderOrLimit() {

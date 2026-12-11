@@ -2,6 +2,7 @@ package pgxexec
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,8 +29,11 @@ type QueryInfo struct {
 // the duration runs until the rows are closed, so it covers reading them.
 type QueryResult struct {
 	Duration time.Duration
-	Rows     int64 // rows read (Query) or affected (Exec)
-	Err      error
+	// Rows is rows read (Query) or affected (Exec). For a batch it counts
+	// results read through the BatchResults returned by SendBatch; see Traced
+	// for the pgx QueuedQuery callback (Fn) statements that are not counted.
+	Rows int64
+	Err  error
 }
 
 // Tracer observes statements. TraceQuery runs before the statement and may
@@ -41,6 +45,15 @@ type Tracer interface {
 }
 
 // Traced wraps a Querier so every Query and Exec goes through t.
+//
+// Batch limitation: results read through the BatchResults returned by
+// SendBatch (Exec, Query, QueryRow) are counted in QueryResult.Rows.
+// Statements queued with a pgx callback (QueuedQuery.Query, QueryRow or Exec,
+// i.e. its Fn) are not: pgx invokes those callbacks itself, during the
+// underlying batch's Close (or Exec/Query), with its own internal
+// BatchResults, so they bypass this wrapper. There is no way to intercept
+// them without changing pgx's callback semantics. The batch's duration and
+// error are still reported when Close completes.
 func Traced(db Querier, t Tracer) Querier {
 	d := traced{db, t}
 	if s, ok := db.(TxStarter); ok {
@@ -65,14 +78,29 @@ func (d tracedStarter) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx,
 	return tracedTx{tx, traced{tx, d.t}}, nil
 }
 
+// batchNumArgs is the total number of arguments queued in b. b.Len() is the
+// number of statements, not arguments, so it must not be reported as NumArgs.
+func batchNumArgs(b *pgx.Batch) int {
+	if b == nil {
+		return 0
+	}
+	n := 0
+	for _, q := range b.QueuedQueries {
+		if q != nil {
+			n += len(q.Arguments)
+		}
+	}
+	return n
+}
+
 func (d tracedStarter) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	ctx, done := d.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: b.Len()})
+	ctx, done := d.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
 	start := time.Now()
 	if bs, ok := d.s.(BatchSender); ok {
-		return &tracedBatchResults{BatchResults: bs.SendBatch(ctx, b), done: done, start: start, n: int64(b.Len())}
+		return &tracedBatchResults{BatchResults: bs.SendBatch(ctx, b), done: done, start: start}
 	}
 	res := d.Querier.(BatchSender).SendBatch(ctx, b)
-	return &tracedBatchResults{BatchResults: res, done: done, start: start, n: int64(b.Len())}
+	return &tracedBatchResults{BatchResults: res, done: done, start: start}
 }
 
 type tracedTx struct {
@@ -89,9 +117,9 @@ func (x tracedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 }
 
 func (x tracedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	ctx, done := x.q.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: b.Len()})
+	ctx, done := x.q.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
 	start := time.Now()
-	return &tracedBatchResults{BatchResults: x.Tx.SendBatch(ctx, b), done: done, start: start, n: int64(b.Len())}
+	return &tracedBatchResults{BatchResults: x.Tx.SendBatch(ctx, b), done: done, start: start}
 }
 
 func (x tracedTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -106,15 +134,65 @@ type tracedBatchResults struct {
 	pgx.BatchResults
 	done  func(QueryResult)
 	start time.Time
-	n     int64
-	fin   bool
+	rows  atomic.Int64 // rows read (Query/QueryRow) or affected (Exec), counted as results are read
+	fin   atomic.Bool
+}
+
+func (r *tracedBatchResults) Exec() (pgconn.CommandTag, error) {
+	tag, err := r.BatchResults.Exec()
+	if err == nil {
+		r.rows.Add(tag.RowsAffected())
+	}
+	return tag, err
+}
+
+func (r *tracedBatchResults) Query() (pgx.Rows, error) {
+	rows, err := r.BatchResults.Query()
+	if err != nil || rows == nil {
+		return rows, err
+	}
+	return &tracedBatchRows{Rows: rows, parent: r}, nil
+}
+
+func (r *tracedBatchResults) QueryRow() pgx.Row {
+	row := r.BatchResults.QueryRow()
+	if row == nil {
+		return row
+	}
+	return &tracedBatchRow{Row: row, parent: r}
+}
+
+type tracedBatchRows struct {
+	pgx.Rows
+	parent *tracedBatchResults
+}
+
+func (r *tracedBatchRows) Next() bool {
+	ok := r.Rows.Next()
+	if ok {
+		r.parent.rows.Add(1)
+	}
+	return ok
+}
+
+type tracedBatchRow struct {
+	pgx.Row
+	parent *tracedBatchResults
+	once   sync.Once // count each QueryRow result once, however often it is scanned
+}
+
+func (r *tracedBatchRow) Scan(dest ...any) error {
+	err := r.Row.Scan(dest...)
+	if err == nil {
+		r.once.Do(func() { r.parent.rows.Add(1) })
+	}
+	return err
 }
 
 func (r *tracedBatchResults) Close() error {
 	err := r.BatchResults.Close()
-	if !r.fin {
-		r.fin = true
-		r.done(QueryResult{Duration: time.Since(r.start), Rows: r.n, Err: err})
+	if r.fin.CompareAndSwap(false, true) {
+		r.done(QueryResult{Duration: time.Since(r.start), Rows: r.rows.Load(), Err: err})
 	}
 	return err
 }
@@ -133,6 +211,12 @@ func (d traced) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, e
 	start := time.Now()
 	rows, err := d.Querier.Query(ctx, sql, args...)
 	if err != nil {
+		// Mirror run.go's query(): pgx returns nil rows on error, but a
+		// non-pgx Querier may return rows alongside it; we drop them for
+		// the caller, so close them here rather than leak the connection.
+		if rows != nil {
+			rows.Close()
+		}
 		done(QueryResult{Duration: time.Since(start), Err: err})
 		return nil, err
 	}
@@ -152,7 +236,7 @@ type tracedRows struct {
 	done  func(QueryResult)
 	start time.Time
 	n     int64
-	fin   bool
+	fin   atomic.Bool
 }
 
 func (r *tracedRows) Next() bool {
@@ -167,8 +251,7 @@ func (r *tracedRows) Next() bool {
 
 func (r *tracedRows) Close() {
 	r.Rows.Close()
-	if !r.fin {
-		r.fin = true
+	if r.fin.CompareAndSwap(false, true) {
 		r.done(QueryResult{Duration: time.Since(r.start), Rows: r.n, Err: r.Rows.Err()})
 	}
 }

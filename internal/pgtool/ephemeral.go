@@ -121,13 +121,30 @@ func (s *Server) Close() {
 	_ = os.RemoveAll(s.dir)
 }
 
+// listSQLFiles returns the *.sql files in dir, in name order. It reads the
+// directory instead of globbing so a literal dir name containing glob
+// metacharacters ([ ] * ? \) is not read as a pattern. os.ReadDir returns
+// entries sorted by filename.
+func listSQLFiles(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
+}
+
 // ApplySQLDir applies every *.sql file in dir, in name order.
 func (c Conn) ApplySQLDir(dir string) error {
-	files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+	files, err := listSQLFiles(dir)
 	if err != nil {
 		return err
 	}
-	sort.Strings(files)
 	if len(files) == 0 {
 		return fmt.Errorf("no .sql files in %s", dir)
 	}

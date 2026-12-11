@@ -53,6 +53,10 @@ func Elem(v any) (text string, null bool, err error) {
 	case string:
 		return x, false, nil
 	case []byte:
+		// A nil slice is SQL NULL; an empty non-nil slice is an empty bytea.
+		if x == nil {
+			return "", true, nil
+		}
 		return `\x` + fmt.Sprintf("%x", x), false, nil
 	case bool:
 		if x {
@@ -104,6 +108,25 @@ func Elem(v any) (text string, null bool, err error) {
 		return float(rv.Float(), 64), false, nil
 	case reflect.Bool:
 		return Elem(rv.Bool())
+	case reflect.Slice:
+		// A named []byte type misses the []byte case above.
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			// A nil named slice is SQL NULL (see the []byte case).
+			if rv.IsNil() {
+				return "", true, nil
+			}
+			return `\x` + fmt.Sprintf("%x", rv.Bytes()), false, nil
+		}
+	case reflect.Array:
+		// A named [16]byte type misses the [16]byte case above.
+		if rv.Len() == 16 && rv.Type().Elem().Kind() == reflect.Uint8 {
+			b := make([]byte, 16)
+			for i := range b {
+				b[i] = byte(rv.Index(i).Uint())
+			}
+			h := fmt.Sprintf("%x", b)
+			return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], false, nil
+		}
 	}
 	return "", false, fmt.Errorf("pgtext: no text form for %T", v)
 }

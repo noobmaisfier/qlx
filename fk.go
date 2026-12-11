@@ -1,6 +1,9 @@
 package qlx
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // FKColumns pairs one column of the referencing table with the column it
 // references. Build pairs with FKPair; generated code does it for you.
@@ -11,7 +14,7 @@ type FKColumns struct {
 
 // FKPair pairs a referencing column with the referenced one.
 func FKPair(from, to ColumnRef) FKColumns {
-	if from == nil || to == nil {
+	if isTypedNil(from) || isTypedNil(to) {
 		return FKColumns{bad: true}
 	}
 	return FKColumns{from: from.columnRef(), to: to.columnRef()}
@@ -28,7 +31,7 @@ type ForeignKey struct {
 
 // NewForeignKey builds a ForeignKey from column pairs.
 func NewForeignKey(name string, pairs ...FKColumns) ForeignKey {
-	return ForeignKey{Name: name, pairs: pairs}
+	return ForeignKey{Name: name, pairs: slices.Clone(pairs)}
 }
 
 // Pred is the join condition: every pair equal, joined with AND. A key with

@@ -3,6 +3,7 @@ package catalog
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -40,7 +41,7 @@ SELECT json_build_object(
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_rewrite r ON r.ev_class = c.oid AND r.rulename = '_RETURN'
-    WHERE c.relkind IN ('v', 'm') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'), '[]'::json),
+    WHERE c.relkind IN ('v', 'm') AND n.nspname = ANY($1::text[]) AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'), '[]'::json),
  'attrs', COALESCE((SELECT json_agg(json_build_array(a.attrelid::bigint, a.attnum, a.atthasdef, a.attidentity::text, a.attgenerated::text))
     FROM pg_attribute a
     JOIN pg_class c ON c.oid = a.attrelid
@@ -105,25 +106,47 @@ type viewCol struct {
 }
 
 // applyViewNullability marks the columns of s's views that the server's query
-// trees prove NOT NULL. A failure leaves every view column nullable.
-func applyViewNullability(c pgtool.Conn, s *Schema) {
+// trees prove NOT NULL.
+//
+// Failure is an error, not a silent degradation: the same viewNullSQL query
+// also carries each view's updatability (pg_relation_is_updatable and
+// pg_column_is_updatable), which Load does not otherwise read. Returning
+// silently would leave every view ReadOnly — no INSERT/UPDATE would be
+// generated for even a plain automatically-updatable view — which is a
+// wrong schema, not merely a less precise one. Loud beats silently wrong:
+// Load aborts so the user sees the underlying psql/JSON failure.
+func applyViewNullability(c pgtool.Conn, s *Schema) error {
+	// Only a true view (Kind "v") needs this query: a materialized view is
+	// read-only regardless, and its column nullability is recorded in
+	// pg_attribute at creation, so a matview-only schema gains nothing and
+	// must not be failed by a query it does not need.
 	hasView := false
 	for _, t := range s.Tables {
-		if t.Kind == "v" || t.Kind == "m" {
+		if t.Kind == "v" {
 			hasView = true
 			break
 		}
 	}
 	if !hasView {
-		return
+		return nil
 	}
-	out, err := c.Query(viewNullSQL)
+	// Scope the views half of the query to the requested schemas (the same
+	// psql-variable text[] technique as the fingerprint query): an unrelated
+	// broken or unreadable view in some other schema must not fail or slow
+	// this load. The attrs half stays unscoped: a requested view may be
+	// proven from base tables (and only those — never another schema's view
+	// tree) in schemas the caller did not ask to generate for.
+	arr, vars, err := textArray(s.Schemas)
 	if err != nil {
-		return
+		return err
+	}
+	out, err := c.QueryVars(strings.ReplaceAll(viewNullSQL, "$1::text[]", arr), vars)
+	if err != nil {
+		return fmt.Errorf("catalog: reading view nullability/updatability failed: %w", err)
 	}
 	var f viewFacts
-	if json.Unmarshal(out, &f) != nil {
-		return
+	if err := json.Unmarshal(out, &f); err != nil {
+		return fmt.Errorf("catalog: reading view nullability/updatability returned unexpected JSON: %w", err)
 	}
 	proven := inferViewNotNull(f)
 	byName := map[string]viewDef{}
@@ -170,6 +193,7 @@ func applyViewNullability(c pgtool.Conn, s *Schema) {
 			}
 		}
 	}
+	return nil
 }
 
 // inferViewNotNull returns, per view oid, the columns (attnum -> name) its

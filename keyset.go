@@ -42,7 +42,7 @@ func KeyAsc[T any](e Operand[T]) KeyCol[T] { return KeyCol[T]{n: operandNode(e)}
 func KeyDesc[T any](e Operand[T]) KeyCol[T] { return KeyCol[T]{n: operandNode(e), desc: true} }
 
 // After pairs the key with its value in the last row of the previous page.
-func (k KeyCol[T]) After(v T) Key { return Key{n: k.n, v: v, desc: k.desc} }
+func (k KeyCol[T]) After(v T) Key { return Key{n: k.n, v: cloneArg(v), desc: k.desc} }
 
 func (k KeyCol[T]) keyDef() (node, bool) { return k.n, k.desc }
 
@@ -89,7 +89,7 @@ type KeyDef interface{ keyDef() (node, bool) }
 func KeyOrder(keys ...KeyDef) []OrderTerm {
 	out := make([]OrderTerm, len(keys))
 	for i, k := range keys {
-		if k == nil {
+		if isTypedNil(k) {
 			out[i] = OrderTerm{n: failNode{fmt.Errorf("%w: nil key in KeyOrder", ErrShape)}}
 			continue
 		}

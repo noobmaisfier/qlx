@@ -131,6 +131,10 @@ type cmpNode struct {
 }
 
 func wrapIfCompound(b *builder, n node) {
+	if isTypedNil(n) {
+		b.fail(fmt.Errorf("%w: empty expression", ErrShape))
+		return
+	}
 	switch c := n.(type) {
 	case notNullNode:
 		if b.version < PG19 {
@@ -292,6 +296,10 @@ func (n fnNode) render(b *builder) {
 		if i > 0 {
 			b.write(", ")
 		}
+		if isTypedNil(a) {
+			b.fail(fmt.Errorf("%w: empty argument in %s()", ErrShape, n.name))
+			return
+		}
 		a.render(b)
 	}
 	b.write(")")
@@ -300,7 +308,7 @@ func (n fnNode) render(b *builder) {
 type existsNode struct{ q Query }
 
 func (n existsNode) render(b *builder) {
-	if n.q == nil {
+	if isTypedNil(n.q) {
 		b.fail(fmt.Errorf("%w: Exists has nil query", ErrShape))
 		return
 	}
@@ -315,7 +323,7 @@ type inSelectNode struct {
 }
 
 func (n inSelectNode) render(b *builder) {
-	if n.q == nil {
+	if isTypedNil(n.q) {
 		b.fail(fmt.Errorf("%w: InSelect has nil query", ErrShape))
 		return
 	}
@@ -399,6 +407,10 @@ func (s selectItem) name() string {
 }
 
 func (s selectItem) render(b *builder) {
+	if isTypedNil(s.n) {
+		b.fail(fmt.Errorf("%w: empty expression in SELECT or RETURNING", ErrShape))
+		return
+	}
 	s.n.render(b)
 	if s.alias != "" {
 		b.write(" AS ")
@@ -431,7 +443,7 @@ func (e Expr[T]) Eq(v T) Pred {
 	if isNullArg(v) {
 		return Pred{isNullNode{n: l}}
 	}
-	return Pred{cmpNode{l: l, op: "=", r: argNode{v}}}
+	return Pred{cmpNode{l: l, op: "=", r: clonedArgNode(v)}}
 }
 func (e Expr[T]) EqX(o Operand[T]) Pred {
 	return Pred{cmpNode{l: reqNode(e.n, "EqX"), op: "=", r: operandNode(o)}}
@@ -443,7 +455,7 @@ func (e Expr[T]) Ne(v T) Pred {
 	if isNullArg(v) {
 		return Pred{isNullNode{n: l, not: true}}
 	}
-	return Pred{cmpNode{l: l, op: "<>", r: argNode{v}}}
+	return Pred{cmpNode{l: l, op: "<>", r: clonedArgNode(v)}}
 }
 func (e Expr[T]) NeX(o Operand[T]) Pred {
 	return Pred{cmpNode{l: reqNode(e.n, "NeX"), op: "<>", r: operandNode(o)}}
@@ -465,6 +477,9 @@ func (e Expr[T]) In(vs ...T) Pred {
 	if len(vs) == 0 {
 		return Pred{falseNode{}}
 	}
+	// The variadic slice may share its backing array with the caller
+	// (Expr.In(vals...)), and the predicate keeps it until render time.
+	vs = cloneSlice(vs)
 	if keep, ok := splitNullElems(vs); ok {
 		isNull := Pred{isNullNode{n: l}}
 		if len(keep) == 0 {
@@ -548,6 +563,8 @@ func (e Expr[T]) NotAll(vs []T) Pred {
 	if len(vs) == 0 {
 		return Pred{trueNode{}}
 	}
+	// See In: the predicate must not alias the caller's backing array.
+	vs = cloneSlice(vs)
 	if keep, ok := splitNullElems(vs); ok {
 		notNull := Pred{isNullNode{n: l, not: true}}
 		if len(keep) == 0 {
@@ -594,7 +611,7 @@ func (a NamedReturning[T]) returningNode() selectItem { return a.it }
 // is "absent" and is dropped, which is how dynamic filters work.
 type Pred struct{ n node }
 
-func (p Pred) valid() bool      { return p.n != nil }
+func (p Pred) valid() bool      { return !isTypedNil(p.n) }
 func (p Pred) havingNode() node { return p.n }
 func (p Pred) And(q Pred) Pred  { return And(p, q) }
 func (p Pred) Or(q Pred) Pred   { return Or(p, q) }
@@ -675,7 +692,7 @@ func (o OrderTerm) NullsFirst() OrderTerm { o.nulls = " NULLS FIRST"; return o }
 func (o OrderTerm) NullsLast() OrderTerm { o.nulls = " NULLS LAST"; return o }
 
 func (o OrderTerm) render(b *builder) {
-	if o.n == nil {
+	if isTypedNil(o.n) {
 		b.fail(fmt.Errorf("%w: empty OrderTerm", ErrShape))
 		return
 	}
@@ -700,8 +717,8 @@ type Assignment struct {
 type colOps[T any] struct{ ref colRef }
 
 func (c colOps[T]) columnRef() colRef           { return c.ref }
-func (c colOps[T]) To(v T) Assignment           { return Assignment{c.ref, argNode{v}, false} }
-func (c colOps[T]) ToX(o Operand[T]) Assignment { return Assignment{c.ref, o.exprNode(), false} }
+func (c colOps[T]) To(v T) Assignment           { return Assignment{c.ref, clonedArgNode(v), false} }
+func (c colOps[T]) ToX(o Operand[T]) Assignment { return Assignment{c.ref, operandNode(o), false} }
 func (c colOps[T]) ToDefault() Assignment       { return Assignment{c.ref, defaultNode{}, false} }
 
 // ToNull assigns NULL: `SET nickname = NULL`, or a NULL in an INSERT row. It
@@ -731,7 +748,7 @@ func (c colOps[T]) ToNull() Assignment { return Assignment{c.ref, nullNode{}, fa
 // must keep the same columns, so rows that differ in which options are set
 // do not render: use ToOrDefault.
 func (c colOps[T]) ToIf(o qt.Opt[T]) Assignment {
-	return Assignment{c.ref, argNode{o.V}, !o.Set}
+	return Assignment{c.ref, clonedArgNode(o.V), !o.Set}
 }
 
 // ToOrDefault assigns the value of an option, or DEFAULT when it is unset. It
@@ -746,7 +763,7 @@ func (c colOps[T]) ToOrDefault(o qt.Opt[T]) DefaultingAssignment {
 	if !o.Set {
 		return DefaultingAssignment{Assignment{c.ref, defaultNode{}, false}}
 	}
-	return DefaultingAssignment{Assignment{c.ref, argNode{o.V}, false}}
+	return DefaultingAssignment{Assignment{c.ref, clonedArgNode(o.V), false}}
 }
 
 // DefaultingAssignment is the result of ToOrDefault: an assignment that writes
@@ -772,7 +789,7 @@ func (d DefaultingAssignment) rowAssignment() Assignment { return d.a }
 func rowAssignments(vs []RowValue) []Assignment {
 	as := make([]Assignment, 0, len(vs))
 	for _, v := range vs {
-		if v == nil {
+		if isTypedNil(v) {
 			continue
 		}
 		as = append(as, v.rowAssignment())

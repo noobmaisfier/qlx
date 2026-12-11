@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 	"uuid"
 
@@ -26,31 +27,40 @@ var (
 )
 
 func valNode(v Value) node {
-	if v == nil {
+	if isTypedNil(v) {
 		return failNode{fmt.Errorf("%w: nil value argument", ErrShape)}
 	}
-	if n := v.valueNode(); n != nil {
+	if n := v.valueNode(); !isTypedNil(n) {
 		return n
 	}
 	return failNode{fmt.Errorf("%w: empty expression argument", ErrShape)}
 }
 
 func operandNode[T any](o Operand[T]) node {
-	if o == nil {
+	if isTypedNil(o) {
 		return failNode{fmt.Errorf("%w: nil operand", ErrShape)}
 	}
-	if n := o.exprNode(); n != nil {
+	if n := o.exprNode(); !isTypedNil(n) {
 		return n
 	}
 	return failNode{fmt.Errorf("%w: empty expression operand", ErrShape)}
 }
 
 func reqNode(n node, what string) node {
-	if n == nil {
+	if isTypedNil(n) {
 		return failNode{fmt.Errorf("%w: %s on empty expression", ErrShape, what)}
 	}
 	return n
 }
+
+// clonedArgNode captures a value argument, snapshotting it with cloneArg
+// (deep for qt composite types; see cloneArg) so later caller mutation cannot
+// change an already-built expression before it renders. builder.arg also
+// clones at render time; this closes the window between construction and
+// render.
+func clonedArgNode(v any) argNode { return argNode{cloneArg(v)} }
+
+func clonedTypedArgNode(v any) typedArgNode { return typedArgNode{cloneArg(v)} }
 
 func (a Named[T]) valueNode() node { return a.it.n }
 
@@ -60,7 +70,7 @@ func (n typedArgNode) render(b *builder) { b.typedArg(n.v) }
 
 // Val binds a Go value as a typed expression, casting the placeholder to the
 // value's PostgreSQL type so the server never has to guess it.
-func Val[T any](v T) Expr[T] { return Expr[T]{typedArgNode{v}} }
+func Val[T any](v T) Expr[T] { return Expr[T]{clonedTypedArgNode(v)} }
 
 type castedArgNode struct {
 	v   any
@@ -124,12 +134,12 @@ func NewBoolCol(t TableRef, name string) BoolCol {
 
 // IsDistinctFrom is a NULL-safe inequality.
 func (e Expr[T]) IsDistinctFrom(v T) Pred {
-	return Pred{cmpNode{l: reqNode(e.n, "IS DISTINCT FROM"), op: "IS DISTINCT FROM", r: argNode{v}}}
+	return Pred{cmpNode{l: reqNode(e.n, "IS DISTINCT FROM"), op: "IS DISTINCT FROM", r: clonedArgNode(v)}}
 }
 
 // IsNotDistinctFrom is a NULL-safe equality.
 func (e Expr[T]) IsNotDistinctFrom(v T) Pred {
-	return Pred{cmpNode{l: reqNode(e.n, "IS NOT DISTINCT FROM"), op: "IS NOT DISTINCT FROM", r: argNode{v}}}
+	return Pred{cmpNode{l: reqNode(e.n, "IS NOT DISTINCT FROM"), op: "IS NOT DISTINCT FROM", r: clonedArgNode(v)}}
 }
 
 // NotIn renders "<> ALL($1)" with one array parameter. An empty list is TRUE.
@@ -163,7 +173,7 @@ func (n caseNode) render(b *builder) {
 		b.write(" WHEN ")
 		w.cond.render(b)
 		b.write(" THEN ")
-		w.then.render(b)
+		reqNode(w.then, "CASE branch").render(b)
 	}
 	if n.els != nil {
 		b.write(" ELSE ")
@@ -184,7 +194,7 @@ func (c CaseBuilder[T]) add(p Pred, then node) CaseBuilder[T] {
 }
 
 // When adds a branch with a constant result.
-func (c CaseBuilder[T]) When(p Pred, v T) CaseBuilder[T] { return c.add(p, typedArgNode{v}) }
+func (c CaseBuilder[T]) When(p Pred, v T) CaseBuilder[T] { return c.add(p, clonedTypedArgNode(v)) }
 
 // WhenX adds a branch with an expression result.
 func (c CaseBuilder[T]) WhenX(p Pred, o Operand[T]) CaseBuilder[T] {
@@ -192,7 +202,7 @@ func (c CaseBuilder[T]) WhenX(p Pred, o Operand[T]) CaseBuilder[T] {
 }
 
 // Else ends the CASE with a default value.
-func (c CaseBuilder[T]) Else(v T) Expr[T] { c.n.els = typedArgNode{v}; return Expr[T]{c.n} }
+func (c CaseBuilder[T]) Else(v T) Expr[T] { c.n.els = clonedTypedArgNode(v); return Expr[T]{c.n} }
 
 // ElseX ends the CASE with a default expression.
 func (c CaseBuilder[T]) ElseX(o Operand[T]) Expr[T] {
@@ -325,7 +335,7 @@ func (n qualFnNode) render(b *builder) {
 	}
 	b.ident(n.name)
 	b.write("(")
-	joinParts(b, len(n.args), func(i int) { n.args[i].render(b) })
+	joinParts(b, len(n.args), func(i int) { reqNode(n.args[i], n.name+"()").render(b) })
 	b.write(")")
 }
 
@@ -369,7 +379,7 @@ func Nullable[T any](o Operand[T]) Expr[qt.Null[T]] {
 
 // Coalesce returns the first non-NULL of a nullable operand and a fallback.
 func Coalesce[T any](a Operand[qt.Null[T]], fallback T) Expr[T] {
-	return Expr[T]{fnNode{"coalesce", []node{operandNode(a), argNode{fallback}}}}
+	return Expr[T]{fnNode{"coalesce", []node{operandNode(a), clonedArgNode(fallback)}}}
 }
 
 // CoalesceOp is coalesce(a, b) over two nullable operands.
@@ -384,7 +394,7 @@ func CoalesceOpDefault[T any](a Operand[qt.Null[T]], b Operand[T]) Expr[T] {
 
 // NullIf is nullif(a, b).
 func NullIf[T any](a Operand[T], b T) Expr[qt.Null[T]] {
-	return Expr[qt.Null[T]]{fnNode{"nullif", []node{operandNode(a), argNode{b}}}}
+	return Expr[qt.Null[T]]{fnNode{"nullif", []node{operandNode(a), clonedArgNode(b)}}}
 }
 
 // Greatest and Least pick the extreme of non-null operands.
@@ -687,7 +697,9 @@ func (e DateExpr[T]) Diff(o Operand[T]) Expr[qt.Null[int32]] {
 type ArrayExpr[E any] struct{ Expr[[]E] }
 
 func arrOp[E any](e ArrayExpr[E], op string, vs []E) Pred {
-	return Pred{cmpNode{l: reqNode(e.n, op), op: op, r: argNode{vs}}}
+	// The predicate keeps the slice until render time; do not alias the
+	// caller's backing array (arr.Contains(vals...)).
+	return Pred{cmpNode{l: reqNode(e.n, op), op: op, r: argNode{cloneSlice(vs)}}}
 }
 
 // Contains is arr @> values.
@@ -700,7 +712,7 @@ func (e ArrayExpr[E]) ContainedBy(vs ...E) Pred { return arrOp(e, "<@", vs) }
 func (e ArrayExpr[E]) Overlaps(vs ...E) Pred { return arrOp(e, "&&", vs) }
 
 // Has is "value = ANY(arr)".
-func (e ArrayExpr[E]) Has(v E) Pred { return Pred{arrayHasNode{v, reqNode(e.n, "= ANY")}} }
+func (e ArrayExpr[E]) Has(v E) Pred { return Pred{arrayHasNode{cloneArg(v), reqNode(e.n, "= ANY")}} }
 
 type arrayHasNode struct {
 	v   any
@@ -783,12 +795,12 @@ func (e JSONExpr[T]) GetText(key string) TextExpr[qt.Null[string]] {
 
 // Path is expr #> path.
 func (e JSONExpr[T]) Path(keys ...string) JSONExpr[qt.Null[qt.RawJSON]] {
-	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{reqNode(e.n, "#>"), "#>", keys, "text[]"}}}
+	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{reqNode(e.n, "#>"), "#>", slices.Clone(keys), "text[]"}}}
 }
 
 // PathText is expr #>> path, as text.
 func (e JSONExpr[T]) PathText(keys ...string) TextExpr[qt.Null[string]] {
-	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{reqNode(e.n, "#>>"), "#>>", keys, "text[]"}}}
+	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{reqNode(e.n, "#>>"), "#>>", slices.Clone(keys), "text[]"}}}
 }
 
 // Contains is jsonb @> doc.

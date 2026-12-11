@@ -456,3 +456,244 @@ func TestVerifyRowAndConnectHardening(t *testing.T) {
 		t.Error("Client.RunPipeline did not invoke Tracer")
 	}
 }
+
+type errRowsDB struct{ rows *exhaustRows }
+
+func (d errRowsDB) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return d.rows, errors.New("query failed")
+}
+func (d errRowsDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+func TestQueryClosesRowsReturnedWithError(t *testing.T) {
+	rows := &exhaustRows{left: 1}
+	_, err := pgxexec.All[int64](context.Background(), errRowsDB{rows}, q.Stmt{SQL: "SELECT 1"})
+	if err == nil {
+		t.Fatal("want the query error")
+	}
+	if !rows.closed {
+		t.Error("rows returned alongside an error must be closed by query()")
+	}
+}
+
+type fakeBatchDB struct{ res pgx.BatchResults }
+
+func (d fakeBatchDB) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return &exhaustRows{}, nil
+}
+func (d fakeBatchDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+func (d fakeBatchDB) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+	return nil, errors.New("no tx")
+}
+func (d fakeBatchDB) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return d.res }
+
+type fakeRow struct{ err error }
+
+func (r *fakeRow) Scan(...any) error { return r.err }
+
+type fakeBatchResults struct {
+	step   int
+	rowErr error
+}
+
+func (r *fakeBatchResults) Exec() (pgconn.CommandTag, error) {
+	r.step++
+	return pgconn.NewCommandTag("UPDATE 4"), nil
+}
+func (r *fakeBatchResults) Query() (pgx.Rows, error) { return &exhaustRows{left: 2}, nil }
+func (r *fakeBatchResults) QueryRow() pgx.Row        { return &fakeRow{err: r.rowErr} }
+func (r *fakeBatchResults) Close() error             { return nil }
+func (r *fakeBatchResults) Tx() pgx.Tx               { return nil }
+
+func TestTracedBatchNumArgsAndRowsAreNotStatementCount(t *testing.T) {
+	var info pgxexec.QueryInfo
+	var result pgxexec.QueryResult
+	done := false
+	tr := tracerFunc(func(ctx context.Context, i pgxexec.QueryInfo) (context.Context, func(pgxexec.QueryResult)) {
+		info = i
+		return ctx, func(res pgxexec.QueryResult) { done = true; result = res }
+	})
+	db := pgxexec.Traced(fakeBatchDB{res: &fakeBatchResults{}}, tr)
+	var b pgx.Batch
+	b.Queue("UPDATE x SET a=$1, b=$2", 1, 2)
+	b.Queue("SELECT 1")
+	b.Queue("INSERT INTO y VALUES ($1,$2,$3)", 1, 2, 3)
+	res := db.(pgxexec.BatchSender).SendBatch(context.Background(), &b)
+	if info.NumArgs != 5 {
+		t.Errorf("NumArgs = %d, want 5 (total arguments, not %d statements)", info.NumArgs, b.Len())
+	}
+	if _, err := res.Exec(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := res.Query()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if err := res.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !done {
+		t.Fatal("tracer done not called")
+	}
+	if result.Rows != 6 {
+		t.Errorf("Rows = %d, want 6 (4 affected + 2 read, not the statement count)", result.Rows)
+	}
+}
+
+func TestTracedQueryClosesRowsReturnedWithError(t *testing.T) {
+	rows := &exhaustRows{left: 1}
+	var got pgxexec.QueryResult
+	done := false
+	tr := tracerFunc(func(ctx context.Context, _ pgxexec.QueryInfo) (context.Context, func(pgxexec.QueryResult)) {
+		return ctx, func(res pgxexec.QueryResult) { done = true; got = res }
+	})
+	db := pgxexec.Traced(errRowsDB{rows}, tr)
+	gotRows, err := db.Query(context.Background(), "SELECT 1")
+	if err == nil {
+		t.Fatal("want the query error")
+	}
+	if gotRows != nil {
+		t.Error("traced Query must return nil rows on error")
+	}
+	if !rows.closed {
+		t.Error("rows returned alongside an error must be closed by the traced wrapper")
+	}
+	if !done || got.Err == nil {
+		t.Errorf("tracer done = %v result.Err = %v, want done with the error", done, got.Err)
+	}
+}
+
+func TestObservedQueryClosesRowsReturnedWithError(t *testing.T) {
+	rows := &exhaustRows{left: 1}
+	calls := 0
+	var gotErr error
+	db := pgxexec.Observed(errRowsDB{rows}, func(_ context.Context, _ string, _ time.Duration, err error) {
+		calls++
+		gotErr = err
+	})
+	gotRows, err := db.Query(context.Background(), "SELECT 1")
+	if err == nil {
+		t.Fatal("want the query error")
+	}
+	if gotRows != nil {
+		t.Error("observed Query must return nil rows on error")
+	}
+	if !rows.closed {
+		t.Error("rows returned alongside an error must be closed by the observed wrapper")
+	}
+	if calls != 1 || gotErr == nil {
+		t.Errorf("observer calls = %d err = %v, want one call with the error", calls, gotErr)
+	}
+}
+
+type tracedErrTx struct {
+	pgx.Tx
+	rows *exhaustRows
+}
+
+func (x tracedErrTx) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return x.rows, errors.New("tx query failed")
+}
+func (x tracedErrTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+
+type tracedErrStarter struct{ tx pgx.Tx }
+
+func (s tracedErrStarter) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+	return s.tx, nil
+}
+func (s tracedErrStarter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return s.tx.Query(ctx, sql, args...)
+}
+func (s tracedErrStarter) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return s.tx.Exec(ctx, sql, args...)
+}
+
+func TestTracedTxQueryClosesRowsReturnedWithError(t *testing.T) {
+	rows := &exhaustRows{left: 1}
+	tr := tracerFunc(func(ctx context.Context, _ pgxexec.QueryInfo) (context.Context, func(pgxexec.QueryResult)) {
+		return ctx, func(pgxexec.QueryResult) {}
+	})
+	db := pgxexec.Traced(tracedErrStarter{tx: tracedErrTx{rows: rows}}, tr)
+	tx, err := db.(pgxexec.TxStarter).BeginTx(context.Background(), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRows, err := tx.Query(context.Background(), "SELECT 1")
+	if err == nil {
+		t.Fatal("want the query error")
+	}
+	if gotRows != nil {
+		t.Error("traced Tx.Query must return nil rows on error")
+	}
+	if !rows.closed {
+		t.Error("rows returned alongside an error must be closed by the traced Tx wrapper")
+	}
+}
+
+func TestVerifySchemaAndDetectDialectCloseRowsOnError(t *testing.T) {
+	ctx := context.Background()
+	rows := &exhaustRows{left: 1}
+	if err := pgxexec.VerifySchema(ctx, errRowsDB{rows}, q.SchemaSpec{}); err == nil {
+		t.Fatal("VerifySchema: want the query error")
+	}
+	if !rows.closed {
+		t.Error("VerifySchema must close rows returned alongside an error")
+	}
+	rows = &exhaustRows{left: 1}
+	if _, err := pgxexec.DetectDialect(ctx, errRowsDB{rows}); err == nil {
+		t.Fatal("DetectDialect: want the query error")
+	}
+	if !rows.closed {
+		t.Error("DetectDialect must close rows returned alongside an error")
+	}
+}
+
+func TestTracedBatchQueryRowCounting(t *testing.T) {
+	scanErr := errors.New("scan failed")
+	for _, tc := range []struct {
+		name  string
+		err   error
+		scans int
+		want  int64
+	}{
+		{"successful scan counts one row", nil, 1, 1},
+		{"failed scan counts nothing", scanErr, 1, 0},
+		{"scanning one QueryRow twice counts once", nil, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var result pgxexec.QueryResult
+			done := false
+			tr := tracerFunc(func(ctx context.Context, _ pgxexec.QueryInfo) (context.Context, func(pgxexec.QueryResult)) {
+				return ctx, func(res pgxexec.QueryResult) { done = true; result = res }
+			})
+			db := pgxexec.Traced(fakeBatchDB{res: &fakeBatchResults{rowErr: tc.err}}, tr)
+			var b pgx.Batch
+			b.Queue("SELECT 1")
+			res := db.(pgxexec.BatchSender).SendBatch(context.Background(), &b)
+			row := res.QueryRow()
+			if row == nil {
+				t.Fatal("QueryRow returned nil")
+			}
+			var v int64
+			for i := 0; i < tc.scans; i++ {
+				_ = row.Scan(&v)
+			}
+			if err := res.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !done {
+				t.Fatal("tracer done not called")
+			}
+			if result.Rows != tc.want {
+				t.Errorf("Rows = %d, want %d", result.Rows, tc.want)
+			}
+		})
+	}
+}

@@ -1,6 +1,10 @@
 package qlx
 
-import "github.com/noobmaisfier/qlx/qt"
+import (
+	"fmt"
+
+	"github.com/noobmaisfier/qlx/qt"
+)
 
 // Optional predicates: the filters of a list endpoint, where each query
 // parameter may be absent. An unset option gives an absent predicate, which
@@ -31,6 +35,9 @@ import "github.com/noobmaisfier/qlx/qt"
 func When[T any](o qt.Opt[T], pred func(T) Pred) Pred {
 	if !o.Set {
 		return Pred{}
+	}
+	if pred == nil {
+		return Pred{failNode{fmt.Errorf("%w: When requires a predicate function", ErrShape)}}
 	}
 	return pred(o.V)
 }

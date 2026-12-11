@@ -56,6 +56,12 @@ func flat(n m) m { return n["RangeVar"].(m) }
 func fn(name string, args ...any) m {
 	return m{"FuncCall": m{"funcname": []any{s(name)}, "args": args}}
 }
+func fval(v string) m { return m{"A_Const": m{"fval": m{"fval": v}}} }
+func rvS(schema, name, alias string) m {
+	r := rv(name, alias)["RangeVar"].(m)
+	r["schemaname"] = schema
+	return m{"RangeVar": r}
+}
 func tree(stmt m) string {
 	b, _ := json.Marshal(m{"stmts": []any{m{"stmt": stmt}}})
 	return string(b)
@@ -372,5 +378,209 @@ func TestHardeningEmit(t *testing.T) {
 	}
 	if !strings.Contains(resTZ.Code, "Users.CreatedAt.GteX(q.NowTZ())") {
 		t.Fatalf("expected GteX(q.NowTZ()):\n%s", resTZ.Code)
+	}
+}
+
+func TestMinMaxOnNullableColumn(t *testing.T) {
+	// nickname is qt.Null[string]: q.Max(nickname) would infer
+	// AggExpr[qt.Null[qt.Null[string]]], so a nullable operand goes
+	// through q.MaxN/q.MinN, which keep qt.Null[T].
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "updated_at", Field: "UpdatedAt", Family: "time", GoType: "qt.Null[time.Time]", Nullable: true},
+		codegen.ColumnName{SQL: "mood", Field: "Mood", Family: "col", GoType: "qt.Null[Tier]", Nullable: true},
+	)
+	r, err := Convert(tree(m{"SelectStmt": m{
+		"targetList": []any{target(fn("max", col("nickname")), ""), target(fn("min", col("nickname")), ""), target(fn("max", col("balance")), ""),
+			target(fn("max", col("updated_at")), ""), target(fn("min", col("mood")), "")},
+		"fromClause": []any{rv("users", "")},
+	}}), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`q.MaxN(Users.Nickname)`,
+		`q.MinN(Users.Nickname)`,
+		`q.Max(Users.Balance)`,
+		`q.MaxN(Users.UpdatedAt)`,
+		`q.MinN(Users.Mood)`,
+	} {
+		if !strings.Contains(norm(r.Code), want) {
+			t.Errorf("lacks %q in:\n%s", want, r.Code)
+		}
+	}
+	if strings.Contains(r.Code, "AggCall") {
+		t.Errorf("nullable min/max must not emit AggCall:\n%s", r.Code)
+	}
+	if len(r.Imports) != 1 || r.Imports[0] != "github.com/noobmaisfier/qlx" {
+		t.Errorf("MinN/MaxN need no imports beyond q, got %v", r.Imports)
+	}
+	// DISTINCT is still refused for a nullable operand.
+	_, err = Convert(tree(m{"SelectStmt": m{
+		"targetList": []any{target(m{"FuncCall": m{"funcname": []any{s("max")}, "args": []any{col("nickname")}, "agg_distinct": true}}, "")},
+		"fromClause": []any{rv("users", "")},
+	}}), sch, Options{})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "DISTINCT") {
+		t.Fatalf("max(DISTINCT nickname): got %v, want a DISTINCT Unsupported", err)
+	}
+}
+
+func TestIntegralFvalLiterals(t *testing.T) {
+	// pg_query spells integers beyond int32 as an fval; they are not
+	// fractional and must be accepted for integer columns.
+	for _, lit := range []string{"2147483647", "2147483648", "9007199254740993", "9223372036854775807"} {
+		r := must(t, m{"SelectStmt": m{
+			"targetList":  []any{target(col("id"), "")},
+			"fromClause":  []any{rv("users", "")},
+			"whereClause": op("=", col("id"), fval(lit)),
+		}})
+		if !strings.Contains(r.Code, "Users.ID.Eq("+lit+")") {
+			t.Errorf("%s: got\n%s", lit, r.Code)
+		}
+	}
+	// Leading zeros are decimal on the PostgreSQL side, not Go octal:
+	// the emitted text must be canonicalised ("010" would mean 8 in Go).
+	for token, want := range map[string]string{
+		"02147483648": "2147483648", "010": "10", "0007": "7", "-010": "-10",
+	} {
+		r := must(t, m{"SelectStmt": m{
+			"targetList":  []any{target(col("id"), "")},
+			"fromClause":  []any{rv("users", "")},
+			"whereClause": op("=", col("id"), fval(token)),
+		}})
+		if !strings.Contains(r.Code, "Users.ID.Eq("+want+")") {
+			t.Errorf("%s: got\n%s, want Eq(%s)", token, r.Code, want)
+		}
+	}
+	// The legacy {"val":{"Float":...}} shape canonicalises the same way.
+	r := must(t, m{"SelectStmt": m{
+		"targetList":  []any{target(col("id"), "")},
+		"fromClause":  []any{rv("users", "")},
+		"whereClause": op("=", col("id"), m{"A_Const": m{"val": m{"Float": m{"fval": "010"}}}}),
+	}})
+	if !strings.Contains(r.Code, "Users.ID.Eq(10)") {
+		t.Errorf("legacy Float 010: got\n%s, want Eq(10)", r.Code)
+	}
+	// LIMIT goes through intLit, which consumes the same litv text.
+	r = must(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("id"), "")},
+		"fromClause": []any{rv("users", "")},
+		"limitCount": fval("010"),
+	}})
+	if !strings.Contains(r.Code, "Limit(10)") || strings.Contains(r.Code, "Limit(010)") {
+		t.Errorf("LIMIT 010: got\n%s, want Limit(10)", r.Code)
+	}
+	// A genuinely fractional literal into an integer column still fails.
+	_, err := conv1(t, m{"SelectStmt": m{
+		"targetList":  []any{target(col("id"), "")},
+		"fromClause":  []any{rv("users", "")},
+		"whereClause": op("=", col("id"), fval("1.5")),
+	}})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "fractional") {
+		t.Fatalf("1.5 into int64: got %v, want a fractional-literal Unsupported", err)
+	}
+}
+
+func TestVarNameUnicodeDigit(t *testing.T) {
+	for alias, want := range map[string]string{
+		"٠x": "t٠x", "١": "t١", "२foo": "t२foo", "1abc": "t1abc", "abc": "abc", "_x": "_x",
+	} {
+		c := &conv{used: map[string]bool{"q": true}}
+		if got := c.varName(alias); got != want {
+			t.Errorf("varName(%q) = %q, want %q", alias, got, want)
+		}
+	}
+}
+
+func TestSchemaQualifiedColumns(t *testing.T) {
+	sch := []codegen.TableName{
+		{Schema: "public", SQL: "users", Symbol: "Users", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+		{Schema: "other", SQL: "users", Symbol: "OtherUsers", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+	}
+	r, err := Convert(tree(m{"SelectStmt": m{
+		"targetList": []any{target(col("public", "users", "id"), ""), target(col("other", "users", "id"), "")},
+		"fromClause": []any{rvS("public", "users", ""), rvS("other", "users", "")},
+	}}), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(norm(r.Code), "q.Select(Users.ID, OtherUsers.ID)") {
+		t.Fatalf("got:\n%s", r.Code)
+	}
+	// Unqualified, the same reference is still ambiguous.
+	_, err = Convert(tree(m{"SelectStmt": m{
+		"targetList": []any{target(col("id"), "")},
+		"fromClause": []any{rvS("public", "users", ""), rvS("other", "users", "")},
+	}}), sch, Options{})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("unqualified id: got %v, want an ambiguous Unsupported", err)
+	}
+	// Schema-qualified star: public.users.* expands only that schema's
+	// users, other.users.* only the other's.
+	rStar, err := Convert(tree(m{"SelectStmt": m{
+		"targetList": []any{target(col("public", "users", "*"), ""), target(col("other", "users", "*"), "")},
+		"fromClause": []any{rvS("public", "users", ""), rvS("other", "users", "")},
+	}}), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(norm(rStar.Code), "q.Select(Users.ID, OtherUsers.ID)") {
+		t.Fatalf("schema-qualified star:\n%s", rStar.Code)
+	}
+	// And on its own, public.users.* does not pull in the other schema's.
+	rStar, err = Convert(tree(m{"SelectStmt": m{
+		"targetList": []any{target(col("public", "users", "*"), "")},
+		"fromClause": []any{rvS("public", "users", ""), rvS("other", "users", "")},
+	}}), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := norm(rStar.Code); !strings.Contains(n, "q.Select(Users.ID)") || strings.Contains(n, "OtherUsers.ID") {
+		t.Fatalf("public.users.* alone:\n%s", rStar.Code)
+	}
+}
+
+func TestNullAssignmentForNilableColumns(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "blob", Field: "Blob", Family: "col", GoType: "[]byte", Nullable: true},
+		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true},
+		codegen.ColumnName{SQL: "attrs", Field: "Attrs", Family: "json", GoType: "map[string]string", Nullable: true},
+		codegen.ColumnName{SQL: "labels", Field: "Labels", Family: "array", GoType: "model.Tags", Nullable: true},
+		codegen.ColumnName{SQL: "req", Field: "Req", Family: "col", GoType: "[]byte", Nullable: false},
+	)
+	isnull := m{"A_Const": m{"isnull": true}}
+	for _, tc := range []struct{ colField, want string }{
+		{"blob", "Users.Blob.ToNull()"},
+		{"tags", "Users.Tags.ToNull()"},
+		{"attrs", "Users.Attrs.ToNull()"},
+		{"labels", "Users.Labels.ToNull()"},
+	} {
+		r, err := Convert(tree(m{"UpdateStmt": m{
+			"relation":    flat(rv("users", "")),
+			"targetList":  []any{m{"ResTarget": m{"name": tc.colField, "val": isnull}}},
+			"whereClause": op("=", col("id"), ival(1)),
+		}}), sch, Options{})
+		if err != nil {
+			t.Fatalf("%s=NULL: %v", tc.colField, err)
+		}
+		if !strings.Contains(r.Code, tc.want) {
+			t.Errorf("%s=NULL: got\n%s, want %s", tc.colField, r.Code, tc.want)
+		}
+	}
+	// NOT NULL is still refused.
+	_, err := Convert(tree(m{"UpdateStmt": m{
+		"relation":    flat(rv("users", "")),
+		"targetList":  []any{m{"ResTarget": m{"name": "req", "val": isnull}}},
+		"whereClause": op("=", col("id"), ival(1)),
+	}}), sch, Options{})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "NOT NULL") {
+		t.Fatalf("req=NULL: got %v, want a NOT NULL Unsupported", err)
 	}
 }

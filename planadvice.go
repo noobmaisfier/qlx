@@ -3,6 +3,7 @@ package qlx
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -306,7 +307,7 @@ func SemijoinNonUnique(ts ...AdviceTarget) AdviceItem { return simpleTag("SEMIJO
 type AdviceSet struct{ items []AdviceItem }
 
 // Advice collects tags.
-func Advice(items ...AdviceItem) AdviceSet { return AdviceSet{items} }
+func Advice(items ...AdviceItem) AdviceSet { return AdviceSet{slices.Clone(items)} }
 
 // String renders the advice string; the first invalid item is the error.
 func (a AdviceSet) String() (string, error) {

@@ -146,10 +146,36 @@ func (f *file) render(cfg Config, s *catalog.Schema) ([]byte, error) {
 	return src, nil
 }
 
+// checkFingerprintVersion is the fingerprint format gate shared by Generate
+// and Names. Version 1 is a pre-versioning lock (marked 1 by ParseLock): its
+// fingerprints came from the old SQL, so generating with the current
+// FingerprintSQL would emit a Spec that can never verify. Refuse it and
+// force a clean live regeneration to the current format (already-generated
+// binaries are unaffected: their Spec carries its own SQL and hashes baked
+// in). A negative version is likewise refused as invalid, and a version
+// newer than this generator cannot be interpreted. Version 0 is a
+// hand-built schema (tests), and the current version, proceed with the
+// current SQL.
+func checkFingerprintVersion(s *catalog.Schema) error {
+	if s.FingerprintVersion < 0 {
+		return fmt.Errorf("schema.lock fingerprint format v%d is invalid; regenerate against the live database or migrations with `qlx gen` (run without -from-lock) to upgrade it to v%d", s.FingerprintVersion, catalog.FingerprintVersionCurrent)
+	}
+	if s.FingerprintVersion == 1 {
+		return fmt.Errorf("schema.lock uses fingerprint format v1; regenerate against the live database or migrations with `qlx gen` (run without -from-lock) to upgrade it to v%d", catalog.FingerprintVersionCurrent)
+	}
+	if s.FingerprintVersion > catalog.FingerprintVersionCurrent {
+		return fmt.Errorf("schema.lock fingerprint format v%d is newer than this generator; upgrade qlx", s.FingerprintVersion)
+	}
+	return nil
+}
+
 // Generate produces the Go package for a schema.
 func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 	if cfg.Package == "" {
 		return nil, fmt.Errorf("config: package is required")
+	}
+	if err := checkFingerprintVersion(s); err != nil {
+		return nil, err
 	}
 	if err := checkNotNull(s, cfg.NotNull); err != nil {
 		return nil, err
@@ -193,6 +219,9 @@ func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 		t := g.t
 		f := newFile()
 		g.emit(f, nm)
+		if nm.err != nil {
+			return res, nm.err
+		}
 		src, err := f.render(cfg, s)
 		if err != nil {
 			return res, err
@@ -251,13 +280,73 @@ func sanitizeFile(s string) string {
 		}
 	}
 	out := string(b)
-	// _test and platform suffixes would change how Go treats the file.
-	for _, suf := range []string{"_test", "_linux", "_windows", "_darwin", "_amd64", "_arm64"} {
+	// _test and platform suffixes would change how Go treats the file: Go
+	// only includes a file ending _<GOOS>.go, _<GOARCH>.go,
+	// _<GOOS>_<GOARCH>.go (each optionally followed by _test) on a matching
+	// platform, so any such suffix is rewritten. Longest first, so that
+	// _windows_arm matches before _arm or _windows.
+	for _, suf := range platformSuffixes {
 		if strings.HasSuffix(out, suf) {
 			out += "_t"
 			break
 		}
 	}
+	return out
+}
+
+// GOOS and GOARCH values of `go tool dist list` for the Go versions this
+// generator targets. Hardcoded: the suffix check must not depend on the
+// toolchain that happens to run the generator.
+var goosList = []string{
+	"aix", "android", "darwin", "dragonfly", "freebsd", "illumos", "ios",
+	"js", "linux", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows",
+}
+
+var goarchList = []string{
+	"386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le",
+	"mipsle", "ppc64", "ppc64le", "riscv64", "s390x", "wasm",
+}
+
+// platformSuffixes is every filename suffix Go treats specially:
+// _<GOOS>_<GOARCH>, _<GOOS>, _<GOARCH>, plus each with _test, and _test
+// itself. Sorted longest first so GOOS_GOARCH wins over either half.
+var platformSuffixes = buildPlatformSuffixes()
+
+func buildPlatformSuffixes() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, goos := range goosList {
+		for _, arch := range goarchList {
+			add("_" + goos + "_" + arch)
+		}
+	}
+	for _, goos := range goosList {
+		add("_" + goos)
+	}
+	for _, arch := range goarchList {
+		add("_" + arch)
+	}
+	add("_test")
+	// The _test variants of all of the above (the latter was already
+	// rewritten before this list existed).
+	base := append([]string{}, out...)
+	for _, s := range base {
+		if s != "_test" {
+			add(s + "_test")
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return out[i] < out[j]
+	})
 	return out
 }
 

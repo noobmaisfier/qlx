@@ -10,6 +10,11 @@ import (
 // LocalTime is a timestamp without time zone. It is a distinct type so a
 // zone-less value can never be mistaken for an instant (timestamptz maps to
 // time.Time). pgx scans it through its time.Time underlying type.
+//
+// PostgreSQL timestamps have microsecond precision: nanoseconds beyond the
+// sixth digit in Value's text form are rounded by PostgreSQL on input but
+// truncated on pgx's binary path, so the paths can differ by a microsecond
+// (see Value).
 type LocalTime time.Time
 
 // Time converts back to time.Time (the zone is meaningless, UTC by convention).
@@ -110,12 +115,27 @@ func (j JSONB[T]) MarshalJSON() ([]byte, error) { return json.Marshal(j.V) }
 // UnmarshalJSON decodes into the document.
 func (j *JSONB[T]) UnmarshalJSON(b []byte) error { return json.Unmarshal(b, &j.V) }
 
+// rawJSONPreview quotes b for an error message, truncating long documents
+// to their first 80 bytes (plus the total length) so a multi-megabyte input
+// cannot produce an unbounded error. json.Valid still scans the full
+// document: correctness over cost.
+func rawJSONPreview(b []byte) string {
+	const maxPreview = 80
+	if len(b) <= maxPreview {
+		return fmt.Sprintf("%q", string(b))
+	}
+	return fmt.Sprintf("%q... (truncated, %d bytes total)", string(b[:maxPreview]), len(b))
+}
+
 // Value implements driver.Valuer: the document as JSON text.
 func (j JSONB[T]) Value() (driver.Value, error) {
 	// Text, not []byte: in the simple protocol pgx would send bytes as bytea.
 	if raw, ok := any(j.V).(json.RawMessage); ok {
-		if raw == nil {
+		if len(raw) == 0 { // nil (the zero value) reads as JSON null, as before
 			return "null", nil
+		}
+		if !json.Valid(raw) {
+			return nil, fmt.Errorf("qt: invalid JSON %s", rawJSONPreview(raw))
 		}
 		return string(raw), nil
 	}
@@ -143,6 +163,9 @@ func (j *JSONB[T]) Scan(src any) error {
 		return fmt.Errorf("qt: cannot scan %T into JSONB", src)
 	}
 	if raw, ok := any(&j.V).(*json.RawMessage); ok {
+		if !json.Valid(b) {
+			return fmt.Errorf("qt: invalid JSON %s", rawJSONPreview(b))
+		}
 		*raw = append((*raw)[:0], b...)
 		return nil
 	}

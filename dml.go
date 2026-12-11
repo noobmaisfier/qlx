@@ -40,7 +40,7 @@ type Constraint struct{ Name string }
 func returningNames(items []ReturningItem) []string {
 	out := make([]string, len(items))
 	for i, it := range items {
-		if it != nil {
+		if !isTypedNil(it) {
 			out[i] = it.returningNode().name()
 		}
 	}
@@ -54,7 +54,7 @@ func renderReturning(b *builder, items []ReturningItem) {
 	b.write(" RETURNING ")
 	b.withoutWindow(func() {
 		joinParts(b, len(items), func(i int) {
-			if items[i] == nil {
+			if isTypedNil(items[i]) {
 				b.fail(fmt.Errorf("%w: nil item in RETURNING", ErrShape))
 				return
 			}
@@ -76,7 +76,7 @@ func renderWhere(b *builder, ps []Pred) bool {
 func scopeKeysOf(t TableRef, items []FromItem) []string {
 	keys := []string{t.key()}
 	for _, it := range items {
-		if it != nil {
+		if !isTypedNil(it) {
 			keys = append(keys, it.scopeKey())
 		} else {
 			keys = append(keys, "")
@@ -113,7 +113,7 @@ type InsertQuery struct {
 
 // InsertInto starts an INSERT on t.
 func InsertInto(t Table) InsertQuery {
-	if t == nil {
+	if isTypedNil(t) {
 		return InsertQuery{}
 	}
 	return InsertQuery{table: t.tableRef()}
@@ -133,7 +133,7 @@ func (q InsertQuery) Row(as ...RowValue) InsertQuery {
 // Values adds rows from generated insert types.
 func (q InsertQuery) Values(rows ...RowAssigner) InsertQuery {
 	for _, r := range rows {
-		if r == nil {
+		if isTypedNil(r) {
 			q.rows = app(q.rows, []Assignment(nil))
 			continue
 		}
@@ -148,7 +148,7 @@ func (q InsertQuery) DefaultValues() InsertQuery { q.defaults = true; return q }
 // Columns names the target columns for InsertQuery.FromQuery.
 func (q InsertQuery) Columns(cols ...ColumnRef) InsertQuery {
 	for _, c := range cols {
-		if c == nil {
+		if isTypedNil(c) {
 			q.cols = app(q.cols, colRef{})
 			continue
 		}
@@ -186,7 +186,7 @@ type ConflictBuilder struct {
 func (q InsertQuery) OnConflict(cols ...ColumnRef) ConflictBuilder {
 	t := make([]colRef, len(cols))
 	for i, c := range cols {
-		if c != nil {
+		if !isTypedNil(c) {
 			t[i] = c.columnRef()
 		}
 	}
@@ -259,6 +259,10 @@ func (q InsertQuery) render(b *builder) {
 	b.pushScope(q.table.key())
 	defer b.popScope()
 
+	if q.source != nil && isTypedNil(q.source) {
+		b.fail(fmt.Errorf("%w: INSERT ... SELECT has nil query", ErrShape))
+		return
+	}
 	switch {
 	case q.source != nil:
 		if len(q.rows) > 0 || q.defaults {
@@ -391,7 +395,7 @@ func (q InsertQuery) renderRows(b *builder) bool {
 			ordered[pos[a.col.name]] = a
 		}
 		b.withoutWindow(func() {
-			joinParts(b, len(ordered), func(i int) { ordered[i].val.render(b) })
+			joinParts(b, len(ordered), func(i int) { reqNode(ordered[i].val, "INSERT value").render(b) })
 		})
 		b.write(")")
 	}
@@ -453,7 +457,7 @@ func (q InsertQuery) renderConflict(b *builder) bool {
 				seen[c.sets[i].col.name] = true
 				b.ident(c.sets[i].col.name)
 				b.write(" = ")
-				c.sets[i].val.render(b)
+				reqNode(c.sets[i].val, "assignment").render(b)
 			})
 			if c.where.valid() {
 				b.write(" WHERE ")
@@ -491,7 +495,7 @@ type UpdateQuery struct {
 
 // Update starts an UPDATE on t.
 func Update(t Table) UpdateQuery {
-	if t == nil {
+	if isTypedNil(t) {
 		return UpdateQuery{}
 	}
 	return UpdateQuery{table: t.tableRef()}
@@ -506,7 +510,7 @@ func (q UpdateQuery) Set(as ...Assignment) UpdateQuery { q.sets = app(q.sets, li
 // SetPatch applies a generated patch: only the fields that are set become
 // assignments, so an empty patch is reported instead of updating nothing.
 func (q UpdateQuery) SetPatch(p RowAssigner) UpdateQuery {
-	if p == nil {
+	if isTypedNil(p) {
 		return q
 	}
 	return q.Set(p.Assignments()...)
@@ -555,14 +559,14 @@ func (q UpdateQuery) render(b *builder) {
 			seen[a.col.name] = true
 			b.ident(a.col.name)
 			b.write(" = ")
-			a.val.render(b)
+			reqNode(a.val, "assignment").render(b)
 		})
 	})
 	if len(q.from) > 0 {
 		b.write(" FROM ")
 		// the target table is not visible to a LATERAL item in FROM
 		joinParts(b, len(q.from), func(i int) {
-			if q.from[i] == nil {
+			if isTypedNil(q.from[i]) {
 				b.fail(fmt.Errorf("%w: nil item in UPDATE FROM", ErrShape))
 				return
 			}
@@ -592,7 +596,7 @@ type DeleteQuery struct {
 
 // DeleteFrom starts a DELETE on t.
 func DeleteFrom(t Table) DeleteQuery {
-	if t == nil {
+	if isTypedNil(t) {
 		return DeleteQuery{}
 	}
 	return DeleteQuery{table: t.tableRef()}
@@ -630,7 +634,7 @@ func (q DeleteQuery) render(b *builder) {
 	if len(q.using) > 0 {
 		b.write(" USING ")
 		joinParts(b, len(q.using), func(i int) {
-			if q.using[i] == nil {
+			if isTypedNil(q.using[i]) {
 				b.fail(fmt.Errorf("%w: nil item in DELETE USING", ErrShape))
 				return
 			}

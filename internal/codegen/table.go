@@ -245,7 +245,7 @@ func (g *tableGen) emit(f *file, nm *namer) {
 			sym, map[string]string{"p": "primary key", "u": "unique"}[k.Type], k.Name, sym, k.Name)
 	}
 
-	g.emitForeignKeys(f)
+	g.emitForeignKeys(f, nm)
 
 	if t.CanInsert() {
 		g.emitInsert(f, nm)
@@ -306,7 +306,7 @@ func (g *tableGen) emitPatch(f *file, nm *namer) {
 // generated too: Orders.FKCustomer(Customers) returns a qlx.ForeignKey
 // bound to the references passed in, so aliased and self joins work. Keys
 // whose target is excluded or in another package are skipped.
-func (g *tableGen) emitForeignKeys(f *file) {
+func (g *tableGen) emitForeignKeys(f *file, nm *namer) {
 	fieldOf := func(tg *tableGen, col string) (string, bool) {
 		for _, c := range tg.cols {
 			if c.col.Name == col {
@@ -323,11 +323,6 @@ func (g *tableGen) emitForeignKeys(f *file) {
 		if ref == nil {
 			continue
 		}
-		method := "FK" + camel(k.Name)
-		if g.usedFld[method] {
-			continue
-		}
-		g.usedFld[method] = true
 		var pairs []string
 		ok := true
 		for i, c := range k.Columns {
@@ -342,6 +337,25 @@ func (g *tableGen) emitForeignKeys(f *file) {
 		if !ok {
 			continue
 		}
+		// The method shares the type's namespace with its fields and its
+		// other methods: a constraint named fk__x and one named fk_x fold
+		// to the same method name, and a column f_k_x folds to the field
+		// FKX. A collision is an error, not a suffix rename: a renamed
+		// FKX2 would change meaning when the colliding constraint or
+		// column appears or disappears, so the schema is refused (via
+		// the namer's err, which Generate returns) and the user renames
+		// one of the colliding objects. The name is receiver-scoped, so
+		// — unlike the package-level constraint symbols — it is not taken
+		// from the global namer: the same method name on another table
+		// is fine.
+		method := "FK" + camel(k.Name)
+		if g.usedFld[method] {
+			if nm != nil && nm.err == nil {
+				nm.err = fmt.Errorf("table %s.%s: foreign key %s would generate method %s, which collides with a column field or an earlier foreign key method; rename the constraint or the column", g.t.Schema, g.t.Name, k.Name, method)
+			}
+			continue
+		}
+		g.usedFld[method] = true
 		f.p("// %s is the foreign key %s to %s.%s: join with .OnFK(a.%s(b)).\nfunc (t %s) %s(to %s) qlx.ForeignKey {\n\treturn qlx.NewForeignKey(%q, %s)\n}\n\n",
 			method, k.Name, k.RefSchema, k.RefTable, method, g.tname, method, ref.tname, k.Name, strings.Join(pairs, ", "))
 	}

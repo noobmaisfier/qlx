@@ -26,7 +26,7 @@ type MergeQuery struct {
 
 // Merge starts MERGE INTO t.
 func Merge(t Table) MergeQuery {
-	if t == nil {
+	if isTypedNil(t) {
 		return MergeQuery{}
 	}
 	return MergeQuery{target: t.tableRef()}
@@ -129,7 +129,7 @@ func (q MergeQuery) render(b *builder) {
 		b.fail(fmt.Errorf("%w: MERGE needs a target table", ErrShape))
 		return
 	}
-	if q.source == nil {
+	if isTypedNil(q.source) {
 		b.fail(fmt.Errorf("%w: MERGE needs Using", ErrShape))
 		return
 	}
@@ -217,7 +217,7 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 				seen[a.col.name] = true
 				b.ident(a.col.name)
 				b.write(" = ")
-				a.val.render(b)
+				reqNode(a.val, "assignment").render(b)
 			})
 		})
 	case "insert-default":
@@ -252,7 +252,7 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 		joinParts(b, len(w.sets), func(i int) { b.ident(w.sets[i].col.name) })
 		b.write(") VALUES (")
 		b.withoutWindow(func() {
-			joinParts(b, len(w.sets), func(i int) { w.sets[i].val.render(b) })
+			joinParts(b, len(w.sets), func(i int) { reqNode(w.sets[i].val, "assignment").render(b) })
 		})
 		b.write(")")
 	}

@@ -13,6 +13,25 @@ import (
 	"github.com/noobmaisfier/qlx/internal/sql2go"
 )
 
+// sqlFilesInDir lists the *.sql files in dir, in name order. It reads the
+// directory instead of globbing so a literal dir name containing glob
+// metacharacters ([ ] * ? \) is not read as a pattern, and so a read error
+// surfaces instead of looking like an empty directory. os.ReadDir returns
+// entries sorted by filename.
+func sqlFilesInDir(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+			paths = append(paths, filepath.Join(dir, e.Name()))
+		}
+	}
+	return paths, nil
+}
+
 // cmdRegress is the regression-suite ledger tool:
 //
 //	qlx regress -dir src/test/regress/sql -ledger ledgers/regress.json [-cases regress_cases.go] [-baseline old.json]
@@ -29,8 +48,14 @@ func cmdRegress(f File, base, dir, ledgerPath, casesPath, baseline, pkg string, 
 	if err != nil {
 		return err
 	}
-	names := codegen.Names(s, withLockSchemas(f, s).Config)
-	paths, _ := filepath.Glob(filepath.Join(dir, "*.sql"))
+	names, err := codegen.Names(s, withLockSchemas(f, s).Config)
+	if err != nil {
+		return fmt.Errorf("regress: %w", err)
+	}
+	paths, err := sqlFilesInDir(dir)
+	if err != nil {
+		return err
+	}
 	if len(paths) == 0 {
 		return fmt.Errorf("regress: no .sql files in %s", dir)
 	}

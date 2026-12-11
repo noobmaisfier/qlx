@@ -2,6 +2,8 @@ package qlx
 
 import (
 	"fmt"
+	"slices"
+
 	"github.com/noobmaisfier/qlx/qt"
 )
 
@@ -35,7 +37,7 @@ func (n jsonCtor) render(b *builder) {
 		b.fail(fmt.Errorf("%w: empty JSON constructor", ErrShape))
 		return
 	}
-	if n.isQuery && n.query == nil {
+	if n.isQuery && isTypedNil(n.query) {
 		b.fail(fmt.Errorf("%w: JSON_ARRAY subquery must not be nil", ErrShape))
 		return
 	}
@@ -64,7 +66,7 @@ func (n jsonCtor) render(b *builder) {
 			return
 		}
 		joinParts(b, len(n.pairs), func(i int) {
-			if n.pairs[i].k == nil || n.pairs[i].v == nil {
+			if isTypedNil(n.pairs[i].k) || isTypedNil(n.pairs[i].v) {
 				b.fail(fmt.Errorf("%w: empty JSONPair", ErrShape))
 				return
 			}
@@ -74,10 +76,10 @@ func (n jsonCtor) render(b *builder) {
 			n.pairs[i].v.render(b)
 		})
 	case "JSON_ARRAY", "JSON_ARRAYAGG":
-		if n.query != nil {
+		if !isTypedNil(n.query) {
 			n.query.render(b)
 		} else {
-			joinParts(b, len(n.items), func(i int) { n.items[i].render(b) })
+			joinParts(b, len(n.items), func(i int) { reqNode(n.items[i], n.fn).render(b) })
 		}
 		if len(n.order) > 0 {
 			b.write(" ORDER BY ")
@@ -110,7 +112,9 @@ type JSONObjectBuilder struct{ n jsonCtor }
 
 // JSONObject is JSON_OBJECT(k VALUE v, ...), returning jsonb.
 func JSONObject(pairs ...JSONPair) JSONObjectBuilder {
-	return JSONObjectBuilder{jsonCtor{fn: "JSON_OBJECT", pairs: pairs, ret: "jsonb"}}
+	// The builder keeps the pairs until render time; do not alias the
+	// caller's backing array (JSONObject(pairs...)).
+	return JSONObjectBuilder{jsonCtor{fn: "JSON_OBJECT", pairs: slices.Clone(pairs), ret: "jsonb"}}
 }
 
 // JSONObjectAgg is the aggregate form: one object from many rows.

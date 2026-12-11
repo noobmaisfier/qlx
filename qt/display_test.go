@@ -25,6 +25,11 @@ func TestPrintingShowsValuesNotStructs(t *testing.T) {
 		{qt.JSONB[any]{}, "null"},
 		{qt.Range[int]{Lower: &one, Upper: &five, LowerInc: true}, "[1,5)"},
 		{qt.Range[int]{Upper: &five, UpperInc: true}, "(,5]"},
+		// An unbounded side prints as exclusive even when its flag is set.
+		{qt.Range[int]{LowerInc: true}, "(,)"},
+		{qt.Range[int]{UpperInc: true}, "(,)"},
+		{qt.Range[int]{Lower: &one, LowerInc: true, UpperInc: true}, "[1,)"},
+		{qt.Range[int]{Upper: &five, UpperInc: true, LowerInc: true}, "(,5]"},
 		{qt.Range[int]{Empty: true}, "empty"},
 		{qt.Range[int]{Null: true}, "NULL"},
 		{qt.Multirange[int](nil), "NULL"},

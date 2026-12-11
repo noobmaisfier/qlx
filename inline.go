@@ -34,6 +34,9 @@ import (
 
 // inlineLiteral returns the SQL text of v, or an error.
 func inlineLiteral(v any) (string, error) {
+	if err := domainErr(v); err != nil {
+		return "", err
+	}
 	if v == nil {
 		return "NULL", nil
 	}

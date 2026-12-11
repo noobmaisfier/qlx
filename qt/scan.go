@@ -41,16 +41,60 @@ func intervalInt32(n int64) (int32, error) {
 }
 
 // intervalFloat converts a fractional count to int64, rounding when asked,
-// and fails instead of producing an implementation-defined value.
+// and fails instead of producing an implementation-defined value. Rounding is
+// ties-to-even, as PostgreSQL's rint does: 0.5 rounds to 0, 1.5 to 2, 2.5 to 2.
 func intervalFloat(f, scale float64, round bool) (int64, error) {
 	v := f * scale
 	if round {
-		v = math.Round(v)
+		v = math.RoundToEven(v)
 	}
 	if math.IsNaN(v) || v < float64(math.MinInt64) || v >= float64(math.MaxInt64) {
 		return 0, errIntervalRange
 	}
 	return int64(v), nil
+}
+
+// intervalISOTime converts a fractional ISO 8601 time component (hours,
+// minutes or seconds) to microseconds the way PostgreSQL's ISO interval
+// parser does (AdjustMicroseconds/AdjustFractMicroseconds in datetime.c):
+// the value is split into integer and fractional parts, the integer part is
+// scaled exactly, and the fractional part is scaled, truncated toward zero,
+// and rounded up only when the remainder is strictly greater than 0.5. An
+// exact half microsecond therefore rounds toward zero (PT0.0000015S is 1
+// microsecond), unlike the PostgreSQL-style clock form, whose fractional
+// seconds go through rint (ties-to-even: 01:00:00.0000015 is 2 microseconds).
+// math.RoundToEven on the whole value cannot reproduce the ISO result: the
+// double nearest 0.0000015 times 1e6 is exactly 1.5, which would round to 2.
+func intervalISOTime(f float64, scale int64) (int64, error) {
+	whole, frac := math.Modf(f)
+	ipart, err := intervalFloat(whole, 1, false)
+	if err != nil {
+		return 0, err
+	}
+	scaled, err := scaleInt64(ipart, scale)
+	if err != nil {
+		return 0, err
+	}
+	return addInt64(scaled, isoFracMicros(frac, scale))
+}
+
+// isoFracMicros converts a fractional part (|frac| < 1) scaled by scale to
+// microseconds the way PostgreSQL's AdjustFractMicroseconds/AdjustFractDays
+// do: truncate toward zero, then round away from zero only when the
+// remainder is strictly greater than 0.5 in magnitude. An exact half
+// microsecond therefore stays toward zero, unlike ties-to-even (rint).
+// int64(v) cannot overflow: |frac| < 1, so |v| < scale.
+func isoFracMicros(frac float64, scale int64) int64 {
+	v := frac * float64(scale)
+	usec := int64(v) // truncates toward zero
+	rem := v - float64(usec)
+	switch {
+	case rem > 0.5:
+		usec++
+	case rem < -0.5:
+		usec--
+	}
+	return usec
 }
 
 // Scan and Value for the value types whose PostgreSQL form is not a plain Go
@@ -123,6 +167,15 @@ func parseTimestamp(s string) (time.Time, error) {
 }
 
 // Value implements driver.Valuer. The wall-clock time is sent without a zone.
+//
+// Precision: the text carries up to nanoseconds (9 digits), but a PostgreSQL
+// timestamp has microsecond precision. PostgreSQL rounds to microseconds on
+// text input, while the pgx binary path truncates, so the two paths can
+// differ by a microsecond — even across a second boundary (…59.999999500
+// rounds up to the next second as text, and truncates to …59.999999 in
+// binary). Nanoseconds beyond the sixth digit are not preserved by the
+// database; that divergence is inherent to the timestamp precision and
+// cannot be fixed from here.
 func (t LocalTime) Value() (driver.Value, error) {
 	switch t.Sign() {
 	case 1:
@@ -132,7 +185,9 @@ func (t LocalTime) Value() (driver.Value, error) {
 	}
 	tm := time.Time(t)
 	d, bc := formatPGDate(tm)
-	return d + " " + tm.Format("15:04:05.999999") + bc, nil
+	// Nine digits, as String and UnmarshalText use: PostgreSQL rounds to
+	// microseconds on input, but truncating here would lose the round trip.
+	return d + " " + tm.Format("15:04:05.999999999") + bc, nil
 }
 
 // Value implements driver.Valuer using units PostgreSQL always accepts.
@@ -240,8 +295,21 @@ func parseClock(f string) (int64, error) {
 	}
 	h, err1 := strconv.ParseInt(parts[0], 10, 64)
 	m, err2 := strconv.ParseInt(parts[1], 10, 64)
-	sec, err3 := strconv.ParseFloat(parts[2], 64)
-	if err1 != nil || err2 != nil || err3 != nil || m > 59 || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 || sec >= 60 {
+	// PostgreSQL parses the seconds integer and the fractional part
+	// separately, rounding the fraction with rint (ties-to-even). Rounding
+	// the whole seconds value instead would let binary representation shift
+	// a tie (01.0000015s must give 1000002 microseconds, not 1000001).
+	secIntStr, fracStr, hasFrac := strings.Cut(parts[2], ".")
+	secInt, err3 := strconv.ParseInt(secIntStr, 10, 64)
+	var frac float64
+	if err3 == nil && hasFrac && fracStr != "" {
+		if !isUnsignedDigits(fracStr) {
+			err3 = strconv.ErrSyntax
+		} else {
+			frac, err3 = strconv.ParseFloat("."+fracStr, 64)
+		}
+	}
+	if err1 != nil || err2 != nil || err3 != nil || m > 59 || secInt < 0 || secInt >= 60 {
 		return 0, fmt.Errorf("qt: bad interval time %q", orig)
 	}
 	hus, err := scaleInt64(h, 3600_000_000)
@@ -252,7 +320,15 @@ func parseClock(f string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
 	}
-	sus, err := intervalFloat(sec, 1e6, true)
+	secUs, err := scaleInt64(secInt, 1_000_000)
+	if err != nil {
+		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
+	}
+	fracUs, err := intervalFloat(frac, 1e6, true)
+	if err != nil {
+		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
+	}
+	sus, err := addInt64(secUs, fracUs)
 	if err != nil {
 		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
 	}
@@ -290,6 +366,12 @@ func addISOInt(num string, scale int64) (int64, bool, error) {
 	return scaled, true, err
 }
 
+// addDaysFloat adds a fractional day count (directly, or the spillover of a
+// fractional week/month): whole days to days, and the fraction to
+// microseconds. PostgreSQL's AdjustFractDays uses the same trunc-then-
+// round-up-only-past-0.5 rule as the ISO time components (isoFracMicros),
+// not ties-to-even as fractional years do — a fractional day landing exactly
+// on a half microsecond therefore rounds toward zero (1µs, not 2µs).
 func addDaysFloat(days, micros *int64, f float64) error {
 	whole, frac := math.Modf(f)
 	d, err := intervalFloat(whole, 1, false)
@@ -300,11 +382,7 @@ func addDaysFloat(days, micros *int64, f float64) error {
 	if err != nil || frac == 0 {
 		return err
 	}
-	us, err := intervalFloat(frac, 86400e6, true)
-	if err != nil {
-		return err
-	}
-	*micros, err = addInt64(*micros, us)
+	*micros, err = addInt64(*micros, isoFracMicros(frac, 86400e6))
 	return err
 }
 
@@ -338,7 +416,10 @@ func parseISOInterval(s string) (Interval, error) {
 			var add int64
 			switch {
 			case r == 'Y' && !inTime:
-				add, err = intervalFloat(f, 12, false)
+				// PostgreSQL rounds fractional years x12 to whole months
+				// (rint, ties-to-even): P0.05Y is 0.6 months, i.e. 1 month,
+				// and P0.55Y is 7 months with no day spillover.
+				add, err = intervalFloat(f, 12, true)
 				if err == nil {
 					months, err = addInt64(months, add)
 				}
@@ -358,7 +439,7 @@ func parseISOInterval(s string) (Interval, error) {
 			case r == 'H' && inTime:
 				var exact bool
 				if add, exact, err = addISOInt(rawNum, 3600_000_000); !exact {
-					add, err = intervalFloat(f, 3600e6, true)
+					add, err = intervalISOTime(f, 3600_000_000)
 				}
 				if err == nil {
 					out.Micros, err = addInt64(out.Micros, add)
@@ -366,7 +447,7 @@ func parseISOInterval(s string) (Interval, error) {
 			case r == 'M' && inTime:
 				var exact bool
 				if add, exact, err = addISOInt(rawNum, 60_000_000); !exact {
-					add, err = intervalFloat(f, 60e6, true)
+					add, err = intervalISOTime(f, 60_000_000)
 				}
 				if err == nil {
 					out.Micros, err = addInt64(out.Micros, add)
@@ -374,7 +455,7 @@ func parseISOInterval(s string) (Interval, error) {
 			case r == 'S' && inTime:
 				var exact bool
 				if add, exact, err = addISOInt(rawNum, 1_000_000); !exact {
-					add, err = intervalFloat(f, 1e6, true)
+					add, err = intervalISOTime(f, 1_000_000)
 				}
 				if err == nil {
 					out.Micros, err = addInt64(out.Micros, add)

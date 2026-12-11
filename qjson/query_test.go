@@ -272,3 +272,37 @@ func TestDecodeQueryEmbeddedWithNonNamingTag(t *testing.T) {
 		t.Errorf("ignored embedded field accepted: %v", err)
 	}
 }
+
+func TestQueryNameDashComma(t *testing.T) {
+	type s struct {
+		Skip string `query:"-"`
+		Dash string `query:"-,"`
+	}
+	rt := reflect.TypeFor[s]()
+	cases := map[string]string{"Skip": "", "Dash": "-"}
+	for field, want := range cases {
+		f, _ := rt.FieldByName(field)
+		if got := qjson.QueryName(f); got != want {
+			t.Errorf("%s: QueryName = %q, want %q", field, got, want)
+		}
+	}
+	type sj struct {
+		SkipJ string `json:"-"`
+		DashJ string `json:"-,"`
+	}
+	rtj := reflect.TypeFor[sj]()
+	for field, want := range map[string]string{"SkipJ": "", "DashJ": "-"} {
+		f, _ := rtj.FieldByName(field)
+		if got := qjson.QueryName(f); got != want {
+			t.Errorf("%s: QueryName = %q, want %q", field, got, want)
+		}
+	}
+	// The "-," field is actually read from the "-" parameter.
+	var got s
+	if err := qjson.DecodeQueryInto(&got, url.Values{"-": {"v"}}); err != nil {
+		t.Fatalf(`DecodeQueryInto with "-": %v`, err)
+	}
+	if got.Dash != "v" || got.Skip != "" {
+		t.Errorf(`Dash = %q Skip = %q, want "v" and skipped`, got.Dash, got.Skip)
+	}
+}

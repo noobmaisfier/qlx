@@ -35,6 +35,10 @@ func renderPassing(b *builder, ps []passItem, declared map[string]bool) {
 	}
 	b.write(" PASSING ")
 	joinParts(b, len(ps), func(i int) {
+		if isTypedNil(ps[i].val) {
+			b.fail(fmt.Errorf("%w: PASSING %q has no value", ErrShape, ps[i].name))
+			return
+		}
 		ps[i].val.render(b)
 		b.write(" AS ")
 		b.ident(ps[i].name)

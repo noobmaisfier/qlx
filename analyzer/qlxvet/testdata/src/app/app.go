@@ -28,6 +28,10 @@ var scopeOK = q.Select(Users.ID, Orders.ID).From(Users).Join(Orders).On(Orders.U
 
 var groupBad = q.Select(Users.Tier, q.CountAll()).From(Users) // want `V007`
 
+var groupBadMaxN = q.Select(Users.Nickname, q.MaxN(Users.Nickname)).From(Users) // want `V007 column Users.Nickname is selected next to an aggregate but the query has no GroupBy`
+
+var groupBadMinN = q.Select(Users.Nickname, q.MinN(Users.Nickname)).From(Users) // want `V007 column Users.Nickname is selected next to an aggregate but the query has no GroupBy`
+
 var groupOK = q.Select(Users.Tier, q.CountAll()).From(Users).GroupBy(Users.Tier)
 
 var insBad = q.InsertInto(Users).Row(Users.Balance.To(1)) // want `V008 INSERT INTO users does not set required column\(s\) email`

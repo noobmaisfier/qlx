@@ -46,7 +46,9 @@ func (r Range[T]) String() string {
 		return "empty"
 	}
 	var b strings.Builder
-	if r.LowerInc {
+	// An unbounded side has nothing to include, so PostgreSQL prints it as
+	// exclusive even if the flag says otherwise.
+	if r.LowerInc && r.Lower != nil {
 		b.WriteByte('[')
 	} else {
 		b.WriteByte('(')
@@ -58,7 +60,7 @@ func (r Range[T]) String() string {
 	if r.Upper != nil {
 		fmt.Fprint(&b, *r.Upper)
 	}
-	if r.UpperInc {
+	if r.UpperInc && r.Upper != nil {
 		b.WriteByte(']')
 	} else {
 		b.WriteByte(')')

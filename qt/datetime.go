@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -107,7 +108,7 @@ func parseWithPGYear(s string, parse func(string) (time.Time, error)) (time.Time
 		}
 	}
 	y, err := strconv.Atoi(yStr)
-	if err != nil || (bc && y == 0) {
+	if err != nil || y == 0 { // PostgreSQL has no year 0, AD or BC
 		return time.Time{}, fmt.Errorf("invalid year in %q", orig)
 	}
 	goYear := y
@@ -137,7 +138,11 @@ func (d Date) Time() time.Time {
 }
 
 // In is midnight on d in loc, the instant a person in loc means by "that day".
+// Infinite dates have no such instant; the zero Time is returned, as Time does.
 func (d Date) In(loc *time.Location) time.Time {
+	if d.IsInfinite() {
+		return time.Time{}
+	}
 	t := d.Time()
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
 }
@@ -163,9 +168,18 @@ func (d Date) AddDays(n int) Date {
 }
 
 // AddMonths moves by n calendar months with time.AddDate's normalisation.
+// A finite Date is within about ±70M months of the epoch, so a shift beyond
+// 200M months saturates in the direction of n for every finite Date; checking
+// it here keeps extreme n (math.MaxInt) from overflowing inside AddDate.
 func (d Date) AddMonths(n int) Date {
 	if d.IsInfinite() {
 		return d
+	}
+	if n > 200_000_000 {
+		return DateInfinity
+	}
+	if n < -200_000_000 {
+		return DateNegInfinity
 	}
 	return DateFromTime(d.Time().AddDate(0, n, 0))
 }
@@ -266,9 +280,52 @@ type TimeOfDay int64
 
 const microsPerDay = 86400 * 1_000_000
 
-// TimeOfDayOf builds a time of day from its parts.
+// TimeOfDayOf builds a time of day from its parts. The result saturates to
+// the domain [0, 24:00:00]: a total below midnight becomes 00:00:00 and a total
+// past it becomes 24:00:00, so extreme parts cannot wrap into a malformed
+// time. Parsers that must reject (rather than saturate) out-of-range input
+// validate the parts themselves before calling this.
+//
+// The total is computed exactly (math/big) before saturating: clamping each
+// term to int64 first would destroy cancellation between mixed-sign extremes
+// (e.g. a huge hour and a huge negative minute count that nearly cancel).
 func TimeOfDayOf(hour, min, sec, micro int) TimeOfDay {
-	return TimeOfDay(int64(hour)*3600_000_000 + int64(min)*60_000_000 + int64(sec)*1_000_000 + int64(micro))
+	// Fast path for ordinary inputs: with each component within ±1e7 the
+	// absolute total is at most 1e7*(3.6e9+6e7+1e6+1) ≈ 3.7e16, far below
+	// math.MaxInt64 (≈9.2e18), so int64 arithmetic cannot overflow and no
+	// big.Int allocation is needed. Larger components (where mixed-sign
+	// extremes may nearly cancel) take the exact big.Int path below.
+	const fastLimit = 10_000_000
+	if hour >= -fastLimit && hour <= fastLimit &&
+		min >= -fastLimit && min <= fastLimit &&
+		sec >= -fastLimit && sec <= fastLimit &&
+		micro >= -fastLimit && micro <= fastLimit {
+		total := int64(hour)*3600_000_000 + int64(min)*60_000_000 +
+			int64(sec)*1_000_000 + int64(micro)
+		if total < 0 {
+			return 0
+		}
+		if total > microsPerDay {
+			return TimeOfDay(microsPerDay)
+		}
+		return TimeOfDay(total)
+	}
+	total := new(big.Int).SetInt64(int64(hour))
+	total.Mul(total, big.NewInt(3600_000_000))
+	term := new(big.Int).SetInt64(int64(min))
+	term.Mul(term, big.NewInt(60_000_000))
+	total.Add(total, term)
+	term.SetInt64(int64(sec))
+	term.Mul(term, big.NewInt(1_000_000))
+	total.Add(total, term)
+	total.Add(total, big.NewInt(int64(micro)))
+	if total.Sign() < 0 {
+		return 0
+	}
+	if total.Cmp(big.NewInt(microsPerDay)) > 0 {
+		return TimeOfDay(microsPerDay)
+	}
+	return TimeOfDay(total.Int64())
 }
 
 // TimeOfDayFromTime takes the clock reading t shows in its own location.
@@ -285,10 +342,85 @@ func (t TimeOfDay) Micro() int  { return int(int64(t) % 1_000_000) }
 // Duration is the time since midnight.
 func (t TimeOfDay) Duration() time.Duration { return time.Duration(t) * time.Microsecond }
 
-// On combines the time with a date in loc.
+// On combines the time with a date in loc. The wall-clock components are
+// placed directly, not added as a duration to midnight, so a DST transition
+// between midnight and t does not shift the reading (04:30 stays 04:30 on a
+// spring-forward day). 24:00:00 is midnight at the end of the day: it is
+// defined as 00:00:00 on the following date and goes through exactly the
+// same nonexistent/ambiguous handling as that 00:00:00 (so a transition at
+// midnight — Santiago springing forward, Havana falling back — is handled
+// as PostgreSQL handles the following midnight, not as Go's time.Date
+// normalises it).
+//
+// Nonexistent (spring-forward) and ambiguous (fall-back) wall times follow
+// PostgreSQL, which differs from Go's time.Date: a nonexistent time shifts
+// forward past the gap (2024-03-10 02:30 in America/New_York is 03:30 -04:00,
+// where time.Date gives 01:30 -05:00), and an ambiguous time resolves to the
+// second, standard-time occurrence (01:30 -05:00, where time.Date gives the
+// first -04:00). Infinite dates have no such instant; the zero Time is
+// returned, as Date.In does.
+//
+// The probing behind that handling looks at most 3 hours either side of the
+// wall time, in 15-minute steps. Transitions longer than 3 hours (dateline
+// skips, e.g. Pacific/Apia skipping 2011-12-30) and shifts that are not
+// multiples of 15 minutes (some historical offsets) are therefore not
+// specially handled: Go's time.Date normalisation applies instead. Apia's
+// skipped day is the sharp case — 24:00:00 on 2011-12-29 still resolves
+// correctly, as 00:00:00 on 2011-12-31 +14:00, but a midday time on
+// 2011-12-30 itself does not (a known limitation).
 func (t TimeOfDay) On(d Date, loc *time.Location) time.Time {
+	if d.IsInfinite() {
+		return time.Time{}
+	}
+	if t.Duration() == 24*time.Hour { // exactly 24:00:00
+		// Route through 00:00:00 of the next day so it gets the full
+		// PostgreSQL gap/ambiguous handling below, rather than Go's
+		// time.Date normalisation for a nonexistent or ambiguous midnight.
+		return TimeOfDay(0).On(d.AddDays(1), loc)
+	}
 	b := d.Time()
-	return time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, loc).Add(t.Duration())
+	y, mo, day := b.Year(), b.Month(), b.Day()
+	dur := t.Duration()
+	hour := int(dur / time.Hour)
+	rem := dur % time.Hour
+	min := int(rem / time.Minute)
+	rem %= time.Minute
+	sec := int(rem / time.Second)
+	nsec := int(rem % time.Second)
+	matches := func(x time.Time) bool {
+		return x.Year() == y && x.Month() == mo && x.Day() == day &&
+			x.Hour() == hour && x.Minute() == min && x.Second() == sec &&
+			x.Nanosecond() == nsec
+	}
+	instGo := time.Date(y, mo, day, hour, min, sec, nsec, loc)
+	if !matches(instGo) {
+		// Nonexistent wall time. PostgreSQL prefers the "before"
+		// interpretation: the naive wall time minus the pre-transition
+		// offset. Go usually returns the pre-transition instant for a gap
+		// (so its offset is the pre-transition one), but for some zones
+		// (Lord Howe's 30-minute shift) it returns the post-transition
+		// instant instead; probe backwards for the offset change to find
+		// the pre-transition offset either way.
+		_, offset := instGo.Zone()
+		before := offset
+		for step := 15 * time.Minute; step <= 3*time.Hour; step += 15 * time.Minute {
+			if _, poff := instGo.Add(-step).Zone(); poff != offset {
+				before = poff
+				break
+			}
+		}
+		naive := time.Date(y, mo, day, hour, min, sec, nsec, time.UTC)
+		return naive.Add(-time.Duration(before) * time.Second).In(loc)
+	}
+	// Ambiguous wall time: PostgreSQL prefers the second occurrence. Probe
+	// forward in 15-minute steps (covering 30-minute DST shifts such as
+	// Lord Howe) for an instant showing the same wall components.
+	for step := 15 * time.Minute; step <= 3*time.Hour; step += 15 * time.Minute {
+		if probe := instGo.Add(step); matches(probe) {
+			return probe
+		}
+	}
+	return instGo
 }
 
 // String is HH:MM:SS with fractional seconds only when present.
@@ -354,6 +486,18 @@ func parseClockOfDay(s string) (TimeOfDay, string, error) {
 			rest = rest[i:]
 		}
 	}
+	// PostgreSQL judges the total, not the parts: a leap second (sec == 60)
+	// is accepted with any fraction as long as the total does not pass
+	// 24:00:00 (12:00:60.5 is 12:01:00.5, 23:59:60 is 24:00:00), and rejected
+	// when it does (23:59:60.000001). TimeOfDayOf saturates, so it must not
+	// be allowed to mask an over-large total as 24:00:00; compute the total
+	// here instead. The components are parser-bounded (h and m are two
+	// digits, sec two digits capped at 60 above, us at most six digits), so
+	// this int64 total cannot overflow: at most 99h + 59m + 60s + 999999us.
+	total := int64(h)*3600_000_000 + int64(m)*60_000_000 + int64(sec)*1_000_000 + int64(us)
+	if total > microsPerDay {
+		return 0, "", bad
+	}
 	v := TimeOfDayOf(h, m, sec, us)
 	if v < 0 || v > microsPerDay {
 		return 0, "", bad
@@ -398,6 +542,11 @@ func (t *TimeOfDay) Scan(src any) error {
 	case time.Time:
 		*t = TimeOfDayFromTime(v)
 	case int64:
+		// The integer form is microseconds since midnight; a driver handing
+		// over anything outside the domain would produce a malformed String.
+		if v < 0 || v > microsPerDay {
+			return fmt.Errorf("qt: time of day out of range %d", v)
+		}
 		*t = TimeOfDay(v)
 	default:
 		return fmt.Errorf("qt: cannot scan %T into TimeOfDay", src)

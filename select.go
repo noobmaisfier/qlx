@@ -50,7 +50,7 @@ func Select(items ...Selectable) SelectQuery { return SelectQuery{items: slices.
 // SelectExists builds SELECT EXISTS (SELECT 1 FROM from WHERE ...). It returns
 // a single bool column and binds no parameter for the literal 1.
 func SelectExists(from FromItem, where ...Pred) SelectQuery {
-	if from == nil {
+	if isTypedNil(from) {
 		return Select(Expr[bool]{failNode{fmt.Errorf("%w: SelectExists requires a FROM item", ErrShape)}})
 	}
 	sub := Select(Expr[int64]{kwNode("1")}).From(from)
@@ -66,7 +66,7 @@ func (SelectQuery) cteBody()   {}
 func (q SelectQuery) outNames() []string {
 	out := make([]string, len(q.items))
 	for i, it := range q.items {
-		if it != nil {
+		if !isTypedNil(it) {
 			out[i] = it.selectNode().name()
 		}
 	}
@@ -82,7 +82,7 @@ func (q SelectQuery) OutputNames() []string { return q.outNames() }
 // of the i-th selected item when it is a column reference (with or without
 // As), or empty strings for an expression or out-of-range index.
 func (q SelectQuery) OutputColumn(i int) (schema, table, col string) {
-	if i < 0 || i >= len(q.items) || q.items[i] == nil {
+	if i < 0 || i >= len(q.items) || isTypedNil(q.items[i]) {
 		return "", "", ""
 	}
 	return colRefSource(q.items[i].selectNode().n)
@@ -186,7 +186,7 @@ func (q SelectQuery) withLock(f func(*lockClause)) SelectQuery {
 func (q SelectQuery) Of(ts ...Table) SelectQuery {
 	return q.withLock(func(l *lockClause) {
 		for _, t := range ts {
-			if t == nil {
+			if isTypedNil(t) {
 				l.of = app(l.of, TableRef{})
 				continue
 			}
@@ -219,7 +219,7 @@ func (q SelectQuery) render(b *builder) {
 		b.fail(fmt.Errorf("%w: SELECT needs at least one item", ErrShape))
 		return
 	}
-	if q.from == nil && len(q.joins) > 0 {
+	if isTypedNil(q.from) && len(q.joins) > 0 {
 		b.fail(fmt.Errorf("%w: JOIN without FROM", ErrShape))
 		return
 	}
@@ -246,13 +246,25 @@ func (q SelectQuery) render(b *builder) {
 	}
 	renderWith(b, q.ctes)
 
+	if q.from != nil && isTypedNil(q.from) {
+		b.fail(fmt.Errorf("%w: nil item in FROM", ErrShape))
+		return
+	}
+	if d, ok := q.from.(Derived); ok && isTypedNil(d.q) {
+		b.fail(fmt.Errorf("%w: subquery has nil query", ErrShape))
+		return
+	}
 	keys := make([]string, 0, len(q.joins)+1)
-	if q.from != nil {
+	if !isTypedNil(q.from) {
 		keys = append(keys, q.from.scopeKey())
 	}
 	for _, j := range q.joins {
-		if j.item == nil {
+		if isTypedNil(j.item) {
 			b.fail(fmt.Errorf("%w: %s has a nil join target", ErrShape, j.kind))
+			return
+		}
+		if d, ok := j.item.(Derived); ok && isTypedNil(d.q) {
+			b.fail(fmt.Errorf("%w: subquery has nil query", ErrShape))
 			return
 		}
 		keys = append(keys, j.item.scopeKey())
@@ -282,14 +294,14 @@ func (q SelectQuery) render(b *builder) {
 		b.write(") ")
 	}
 	joinParts(b, len(q.items), func(i int) {
-		if q.items[i] == nil {
+		if isTypedNil(q.items[i]) {
 			b.fail(fmt.Errorf("%w: nil item in SELECT", ErrShape))
 			return
 		}
 		q.items[i].selectNode().render(b)
 	})
 
-	if q.from != nil {
+	if !isTypedNil(q.from) {
 		b.write(" FROM ")
 		b.renderFromItem(q.from, nil) // a LATERAL first item sees nothing of this FROM
 		for ji, j := range q.joins {
@@ -322,7 +334,11 @@ func (q SelectQuery) render(b *builder) {
 		if h == nil {
 			continue
 		}
-		if n := h.havingNode(); n != nil {
+		if isTypedNil(h) {
+			b.fail(fmt.Errorf("%w: nil HAVING condition", ErrShape))
+			continue
+		}
+		if n := h.havingNode(); !isTypedNil(n) {
 			hv = append(hv, n)
 		}
 	}
@@ -409,13 +425,19 @@ func (q SelectQuery) checkGrouping(b *builder) {
 	}
 	var exprs []node
 	for _, it := range q.items {
+		if isTypedNil(it) {
+			continue
+		}
 		exprs = append(exprs, it.selectNode())
 	}
 	for _, d := range q.distinctOn {
-		exprs = append(exprs, d.valueNode())
+		exprs = append(exprs, valNode(d))
 	}
 	for _, h := range q.having {
-		if n := h.havingNode(); n != nil {
+		if isTypedNil(h) {
+			continue
+		}
+		if n := h.havingNode(); !isTypedNil(n) {
 			exprs = append(exprs, n)
 		}
 	}
@@ -437,7 +459,7 @@ func (q SelectQuery) checkGrouping(b *builder) {
 	}
 	grouped := map[string]bool{}
 	for _, g := range q.group {
-		c, ok := g.valueNode().(colRef)
+		c, ok := valNode(g).(colRef)
 		if !ok {
 			return // expression or grouping sets: do not guess
 		}

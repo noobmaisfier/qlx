@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -180,8 +181,13 @@ func genRows(dir string) ([]byte, int, error) {
 						return nil, 0, fmt.Errorf("%s: %s has an embedded field; list its columns explicitly", fset.Position(f.Pos()), ts.Name.Name)
 					}
 					if f.Tag != nil {
-						tag := reflect.StructTag(strings.Trim(f.Tag.Value, "`"))
-						if tag.Get("qlx") == "-" {
+						// A tag may be a raw string (`qlx:"-"`) or an
+						// interpreted one ("qlx:\"-\""); Unquote handles both.
+						tagStr, err := strconv.Unquote(f.Tag.Value)
+						if err != nil {
+							tagStr = strings.Trim(f.Tag.Value, "`")
+						}
+						if reflect.StructTag(tagStr).Get("qlx") == "-" {
 							continue
 						}
 					}

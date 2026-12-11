@@ -183,7 +183,7 @@ type ClusterStmt struct {
 
 // Cluster is CLUSTER t USING index.
 func Cluster(t Table, index string) ClusterStmt {
-	if t == nil {
+	if isTypedNil(t) {
 		return ClusterStmt{index: index}
 	}
 	return ClusterStmt{t: t.tableRef(), index: index}

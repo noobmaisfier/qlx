@@ -20,7 +20,7 @@ const MaxBindParams = 65535
 // Every statement but the last has the same number of rows; the last may be
 // shorter, which is one more shape in the cache.
 func (q InsertQuery) Chunks(rows []RowAssigner, maxParams int) ([]InsertQuery, error) {
-	if len(q.rows) > 0 || q.source != nil || q.defaults {
+	if len(q.rows) > 0 || q.source != nil || q.defaults { // a typed-nil source is non-nil here and rightly refused
 		return nil, fmt.Errorf("%w: Chunks needs an insert without rows, source or DEFAULT VALUES", ErrShape)
 	}
 	if len(rows) == 0 {
@@ -29,7 +29,7 @@ func (q InsertQuery) Chunks(rows []RowAssigner, maxParams int) ([]InsertQuery, e
 	if maxParams <= 0 {
 		maxParams = MaxBindParams
 	}
-	if rows[0] == nil {
+	if isTypedNil(rows[0]) {
 		return nil, fmt.Errorf("%w: row 0 is nil", ErrShape)
 	}
 	live0 := live(rows[0].Assignments())
@@ -46,7 +46,7 @@ func (q InsertQuery) Chunks(rows []RowAssigner, maxParams int) ([]InsertQuery, e
 		c := q
 		c.rows = nil
 		for i, r := range rows[start:end] {
-			if r == nil {
+			if isTypedNil(r) {
 				return nil, fmt.Errorf("%w: row %d is nil", ErrShape, start+i)
 			}
 			as := live(r.Assignments())

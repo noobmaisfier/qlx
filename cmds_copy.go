@@ -178,7 +178,7 @@ func WithForceNull(t Table, cols ...ColumnRef) CopyOption {
 func colListOption(dir copyDir, name string, t Table, cols []ColumnRef) CopyOption {
 	cols = slices.Clone(cols)
 	return CopyOption{dir: dir, what: name, f: func(b *builder) {
-		if t == nil {
+		if isTypedNil(t) {
 			b.fail(fmt.Errorf("%w: %s needs a table", ErrShape, name))
 			return
 		}
@@ -244,7 +244,7 @@ type CopyFromStdin struct {
 }
 
 func CopyIn(t Table, cols ...ColumnRef) CopyFromStdin {
-	if t == nil {
+	if isTypedNil(t) {
 		return CopyFromStdin{cols: slices.Clone(cols)}
 	}
 	return CopyFromStdin{t: t.tableRef(), cols: slices.Clone(cols)}
@@ -303,7 +303,7 @@ func CopyQueryOut(q Query) CopyOut { return CopyOut{q: q} }
 // CopyTableOut copies a table (or some of its columns) out. Tables can be
 // partitioned (PostgreSQL 19) or materialized views (PostgreSQL 18).
 func CopyTableOut(t Table, cols ...ColumnRef) CopyOut {
-	if t == nil {
+	if isTypedNil(t) {
 		return CopyOut{cols: slices.Clone(cols)}
 	}
 	tr := t.tableRef()
@@ -321,6 +321,9 @@ func (c CopyOut) InlineArgs() CopyOut { c.inline = true; return c }
 func (c CopyOut) render(b *builder) {
 	b.write("COPY ")
 	switch {
+	case c.q != nil && isTypedNil(c.q):
+		b.fail(fmt.Errorf("%w: COPY has nil query", ErrShape))
+		return
 	case c.q != nil:
 		b.write("(")
 		b.noParams(c.inline, "COPY (query)", func() { c.q.render(b) })
@@ -353,7 +356,7 @@ type MaintTarget struct {
 
 // Target names a table for VACUUM or ANALYZE.
 func Target(t Table, cols ...ColumnRef) MaintTarget {
-	if t == nil {
+	if isTypedNil(t) {
 		return MaintTarget{cols: slices.Clone(cols)}
 	}
 	return MaintTarget{t: t.tableRef(), cols: slices.Clone(cols)}
@@ -470,6 +473,7 @@ var (
 //
 // Requires PostgreSQL 19.
 func Repack(opts []RepackOption, t Table, usingIndex string) Command {
+	opts = slices.Clone(opts)
 	return cmd(func(b *builder) {
 		b.need(PG19, "REPACK")
 		b.write("REPACK")
@@ -486,6 +490,10 @@ func Repack(opts []RepackOption, t Table, usingIndex string) Command {
 				b.write(o.kw)
 			}
 			b.write(")")
+		}
+		if isTypedNil(t) {
+			b.fail(fmt.Errorf("%w: REPACK received a nil table", ErrShape))
+			return
 		}
 		if t != nil {
 			b.write(" ")
@@ -511,6 +519,7 @@ var (
 //
 // UNVERIFIED: option names follow the 19 RC1 release notes; confirm on a 19 server.
 func Checkpoint(opts ...CheckpointOption) Command {
+	opts = slices.Clone(opts)
 	return cmd(func(b *builder) {
 		b.write("CHECKPOINT")
 		if len(opts) == 0 {
@@ -545,7 +554,7 @@ type TruncateStmt struct {
 func Truncate(ts ...Table) TruncateStmt {
 	s := TruncateStmt{}
 	for _, t := range ts {
-		if t == nil {
+		if isTypedNil(t) {
 			s.hasNil = true
 			continue
 		}
@@ -604,7 +613,7 @@ func LockTable(mode LockMode, noWait bool, ts ...Table) Command {
 			return
 		}
 		for _, t := range ts {
-			if t == nil {
+			if isTypedNil(t) {
 				b.fail(fmt.Errorf("%w: LOCK TABLE received a nil table", ErrShape))
 				return
 			}
@@ -679,7 +688,7 @@ func Revoke(privs ...Privilege) GrantStmt { return GrantStmt{revoke: true, privs
 
 func (g GrantStmt) OnTables(ts ...Table) GrantStmt {
 	for _, t := range ts {
-		if t == nil {
+		if isTypedNil(t) {
 			g.hasNilTable = true
 			continue
 		}
@@ -843,7 +852,7 @@ func (c CopyFromStdin) Target() (schema, table string, cols []string, err error)
 		return "", "", nil, fmt.Errorf("%w: COPY needs a table", ErrShape)
 	}
 	for _, col := range c.cols {
-		if col == nil {
+		if isTypedNil(col) {
 			return "", "", nil, fmt.Errorf("%w: COPY has a nil column reference", ErrShape)
 		}
 		r := col.columnRef()

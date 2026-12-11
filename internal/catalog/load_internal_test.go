@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -20,11 +22,139 @@ func TestTextArrayNamesVariablesInsteadOfBuildingLiterals(t *testing.T) {
 	}
 }
 
-func TestTextArrayRejectsNamesThatCouldBreakOut(t *testing.T) {
-	for _, s := range []string{"public'; DROP TABLE x; --", "", "a b", `a"b`, "a.b"} {
-		if expr, _, err := textArray([]string{s}); err == nil {
-			t.Errorf("textArray(%q) = %q, want an error", s, expr)
+// Any name PostgreSQL accepts is accepted here: names travel to psql as
+// -v variables and psql quotes them (:'name'), so dashes, spaces, quotes
+// and unicode cannot break out. Only empty/NUL names are refused.
+func TestTextArrayAcceptsNamesThatCouldBreakOut(t *testing.T) {
+	for _, s := range []string{"my-schema", "my schema", "schéma-ü", "public'; DROP TABLE x; --", "a b", `a"b`, "a.b", "a\nb", " lead"} {
+		expr, vars, err := textArray([]string{s})
+		if err != nil {
+			t.Errorf("textArray(%q): unexpected error %v", s, err)
+			continue
 		}
+		if vars["schema_0"] != s || expr != "ARRAY[:'schema_0']::text[]" {
+			t.Errorf("textArray(%q) = %q, %v; want the name carried as a psql variable", s, expr, vars)
+		}
+	}
+	for _, s := range []string{"", "a\x00b"} {
+		if expr, _, err := textArray([]string{s}); err == nil {
+			t.Errorf("textArray(%q) = %q, want an error for empty/NUL names", s, expr)
+		}
+	}
+}
+
+// parseFingerprints reassembles rows whose tbl contains newlines, '|'
+// or leading/trailing spaces, using the |<32hex> row terminator.
+func TestParseFingerprintsWithHostileNames(t *testing.T) {
+	h1 := strings.Repeat("a", 32)
+	h2 := strings.Repeat("0123456789abcdef", 2)
+	h3 := strings.Repeat("f", 32)
+	out := "public.pipe|tbl|" + h1 + "\n" +
+		"nl-test.a\nb|" + h2 + "\n" +
+		"nl-test. spaced |" + h3 + "\n"
+	got, err := parseFingerprints([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"public.pipe|tbl":  h1,
+		"nl-test.a\nb":     h2,
+		"nl-test. spaced ": h3,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseFingerprints = %q, want %q", got, want)
+	}
+}
+
+// A duplicate reassembled key means a crafted tbl contained a fake
+// terminator and the batch was mis-split: the parser must refuse (so Load
+// falls back to per-table lookups for ALL tables) rather than silently keep
+// whichever row came last.
+func TestParseFingerprintsDuplicateKeyIsAnError(t *testing.T) {
+	h1 := strings.Repeat("a", 32)
+	h2 := strings.Repeat("b", 32)
+	out := "public.t|" + h1 + "\n" + "public.t|" + h2 + "\n"
+	got, err := parseFingerprints([]byte(out))
+	if !errors.Is(err, errDuplicateFingerprintRow) {
+		t.Errorf("parseFingerprints err = %v, want errDuplicateFingerprintRow (got %v)", err, got)
+	}
+	// A fake terminator inside one name splits it into a spurious row plus a
+	// remainder row; when the spurious key collides with a real earlier row
+	// the same duplicate fires.
+	fake := strings.Repeat("c", 32)
+	out = "public.a|" + h1 + "\n" + "public." + "x|" + fake + "\n" + "y|" + h2 + "\n"
+	// "public.x" and "y" are distinct keys here: no duplicate, parses fine.
+	if _, err := parseFingerprints([]byte(out)); err != nil {
+		t.Errorf("distinct keys: unexpected error %v", err)
+	}
+}
+
+// A pre-versioning lock (no fingerprint_version field, version 0) must still
+// verify: Lock() omits the zero field, so the canonical body — and hash —
+// recompute identically to the old lock. ParseLock marks it legacy (1) only
+// after the hash validates. A live (version 2) lock round-trips as 2.
+func TestParseLockLegacyVersionZeroStillVerifies(t *testing.T) {
+	old := &Schema{Version: 180000, Schemas: []string{"public"}}
+	lock, err := old.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(lock), "fingerprint_version") {
+		t.Fatalf("version-0 lock must omit fingerprint_version:\n%s", lock)
+	}
+	got, err := ParseLock(lock)
+	if err != nil {
+		t.Fatalf("old-format lock failed to parse: %v", err)
+	}
+	if got.FingerprintVersion != 1 {
+		t.Errorf("legacy lock marked version %d, want 1", got.FingerprintVersion)
+	}
+
+	live := &Schema{Version: 180000, Schemas: []string{"public"}, FingerprintVersion: FingerprintVersionCurrent}
+	lock2, sealed, err := Seal(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sealed.FingerprintVersion != FingerprintVersionCurrent {
+		t.Errorf("sealed live schema version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
+	}
+	if !strings.Contains(string(lock2), `"fingerprint_version": 2`) {
+		t.Errorf("live lock must carry fingerprint_version 2:\n%s", lock2)
+	}
+	again, err := ParseLock(lock2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.FingerprintVersion != FingerprintVersionCurrent {
+		t.Errorf("re-parsed live lock version = %d, want %d", again.FingerprintVersion, FingerprintVersionCurrent)
+	}
+}
+
+// Seal on a hand-built version-0 schema must stamp the current version (on
+// a copy, without mutating the caller's schema): sealing it as-is produced
+// a lock ParseLock marks legacy v1, which codegen refuses, even though the
+// original in-memory v0 schema generates fine.
+func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
+	hand := &Schema{Version: 180000, Schemas: []string{"public"}}
+	lock, sealed, err := Seal(hand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hand.FingerprintVersion != 0 {
+		t.Errorf("Seal mutated the caller's schema: version = %d, want 0", hand.FingerprintVersion)
+	}
+	if sealed.FingerprintVersion != FingerprintVersionCurrent {
+		t.Errorf("sealed version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
+	}
+	if !strings.Contains(string(lock), `"fingerprint_version": 2`) {
+		t.Errorf("sealed lock must carry fingerprint_version 2:\n%s", lock)
+	}
+	back, err := ParseLock(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.FingerprintVersion != FingerprintVersionCurrent {
+		t.Errorf("ParseLock round-trip version = %d, want %d", back.FingerprintVersion, FingerprintVersionCurrent)
 	}
 }
 

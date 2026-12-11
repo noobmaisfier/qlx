@@ -617,3 +617,205 @@ func TestQPageFixes(t *testing.T) {
 type typedNilTargetRow struct{ ID int64 }
 
 func (r *typedNilTargetRow) ScanTargets() []any { return []any{(*int64)(nil)} }
+
+func TestNonFiniteFloatKeysRoundTrip(t *testing.T) {
+	setup(t)
+	type floatRow struct {
+		Score float64 `db:"balance"`
+		ID    int64   `db:"id"`
+	}
+	scoreCol := q.NewCol[float64](Users.TableRef, "balance")
+	for _, special := range []float64{math.Inf(1), math.Inf(-1), math.NaN()} {
+		//qlx:ignore test without tiebreak
+		s := Sorts[floatRow](Sort("score", Desc(scoreCol)), Tiebreak(Desc(Users.ID)))
+		rows := []floatRow{{Score: special, ID: 2}, {Score: 1.5, ID: 1}}
+		w, err := s.Window(Request{Size: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.Page(w, rows)
+		if err != nil {
+			t.Fatalf("Page with %v key: %v", special, err)
+		}
+		if p.Next == "" {
+			t.Fatalf("Page with %v key: no next cursor", special)
+		}
+		w2, err := s.Window(Request{Cursor: p.Next, Size: 1})
+		if err != nil {
+			t.Fatalf("Window decoding %v cursor: %v", special, err)
+		}
+		sel, err := w2.Apply(q.Select(scoreCol, Users.ID).From(Users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := q.Render(q.Dialect{Version: q.PG18}, sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, err := st.Args()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := args[0].(float64)
+		if !ok {
+			t.Fatalf("args[0] is %T, want float64", args[0])
+		}
+		if math.IsInf(special, 1) && !math.IsInf(got, 1) {
+			t.Errorf("key round trip: got %v, want +Inf", got)
+		}
+		if math.IsInf(special, -1) && !math.IsInf(got, -1) {
+			t.Errorf("key round trip: got %v, want -Inf", got)
+		}
+		if special == special { // not NaN
+			if got != special {
+				t.Errorf("key round trip: got %v, want %v", got, special)
+			}
+		} else if got == got {
+			t.Errorf("key round trip: got %v, want NaN", got)
+		}
+	}
+	// Finite floats keep plain number encoding (no string sentinel).
+	b, err := marshalKeyValue(1.5)
+	if err != nil || string(b) != "1.5" {
+		t.Errorf("finite float encoding: %s %v", b, err)
+	}
+	// float32 non-finite keys round trip too.
+	type float32Row struct {
+		Score float32 `db:"balance"`
+		ID    int64   `db:"id"`
+	}
+	score32Col := q.NewCol[float32](Users.TableRef, "balance")
+	//qlx:ignore test without tiebreak
+	s32 := Sorts[float32Row](Sort("score", Desc(score32Col)), Tiebreak(Desc(Users.ID)))
+	w, _ := s32.Window(Request{Size: 1})
+	p, err := s32.Page(w, []float32Row{{Score: float32(math.Inf(1)), ID: 2}, {Score: 1, ID: 1}})
+	if err != nil || p.Next == "" {
+		t.Fatalf("float32 +Inf Page: %+v %v", p, err)
+	}
+	w2, err := s32.Window(Request{Cursor: p.Next})
+	if err != nil {
+		t.Fatalf("float32 +Inf cursor decode: %v", err)
+	}
+	sel, err := w2.Apply(q.Select(score32Col, Users.ID).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := q.Render(q.Dialect{Version: q.PG18}, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := st.Args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got32, ok := args[0].(float32)
+	if !ok {
+		t.Fatalf("float32 key decoded as %T, want float32", args[0])
+	}
+	if !math.IsInf(float64(got32), 1) {
+		t.Errorf("float32 key round trip: got %v, want +Inf", got32)
+	}
+}
+
+func TestOptKeyRejectedAndNilReceivers(t *testing.T) {
+	setup(t)
+	type optRow struct {
+		Nick qt.Opt[string] `db:"nickname"`
+		ID   int64          `db:"id"`
+	}
+	if _, err := newSorts[optRow]([]Option{Sort("n", Asc(q.NewCol[qt.Opt[string]](Users.TableRef, "nickname")), Asc(Users.ID))}); err == nil {
+		t.Error("qt.Opt key must be rejected at construction")
+	}
+	if !isNullKeyValue(qt.Opt[string]{}) {
+		t.Error("unset qt.Opt must count as null")
+	}
+	if isNullKeyValue(qt.Of("x")) {
+		t.Error("set qt.Opt must not count as null")
+	}
+	var nilSet *SortSet[row]
+	if _, err := nilSet.Page(Window{}, nil); err == nil {
+		t.Error("nil SortSet.Page must return error, not panic")
+	}
+	var nilWindow *Window
+	if _, err := nilWindow.Apply(selectRows()); err == nil {
+		t.Error("nil *Window.Apply must return error, not panic")
+	}
+	if _, err := newSorts[row]([]Option{nil}); err == nil {
+		t.Error("nil Option must return error from newSorts")
+	}
+}
+
+// nilOptFunc is a func-based Option; a nil value of it wrapped in an Option
+// interface is a typed nil, not a nil interface.
+type nilOptFunc func(*decl)
+
+func (f nilOptFunc) apply(d *decl) { f(d) }
+
+func TestTypedNilOptionRejected(t *testing.T) {
+	setup(t)
+	var m nilOptFunc
+	if _, err := newSorts[row]([]Option{m}); err == nil || !strings.Contains(err.Error(), "nil Option") {
+		t.Errorf("typed-nil Option: newSorts err = %v, want a nil Option error", err)
+	}
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Error("Sorts with a typed-nil Option must panic")
+			return
+		}
+		err, ok := r.(error)
+		if !ok || !strings.Contains(err.Error(), "nil Option") {
+			t.Errorf("Sorts panic = %v (%T), want the nil Option error, not a nil dereference", r, r)
+		}
+	}()
+	//qlx:ignore test without tiebreak
+	Sorts[row](Sort("id", Asc(Users.ID)), m)
+}
+
+type posFloatRow struct {
+	Score float32
+	ID    int64
+}
+
+func (r *posFloatRow) ScanTargets() []any { return []any{&r.Score, &r.ID} }
+
+func TestNonFiniteFloatKeyByPosition(t *testing.T) {
+	setup(t)
+	scoreCol := q.NewCol[float32](Users.TableRef, "balance")
+	//qlx:ignore test without tiebreak
+	s := Sorts[posFloatRow](Sort("score", Desc(scoreCol)), Tiebreak(Desc(Users.ID)))
+	w, err := s.Window(Request{Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Apply(q.Select(scoreCol, Users.ID).From(Users)); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Page(w, []posFloatRow{{Score: float32(math.Inf(1)), ID: 2}, {Score: 1, ID: 1}})
+	if err != nil || p.Next == "" {
+		t.Fatalf("positional float32 +Inf Page: %+v %v", p, err)
+	}
+	w2, err := s.Window(Request{Cursor: p.Next})
+	if err != nil {
+		t.Fatalf("positional float32 +Inf cursor decode: %v", err)
+	}
+	sel, err := w2.Apply(q.Select(scoreCol, Users.ID).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := q.Render(q.Dialect{Version: q.PG18}, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := st.Args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := args[0].(float32)
+	if !ok {
+		t.Fatalf("positional float32 key decoded as %T, want float32", args[0])
+	}
+	if !math.IsInf(float64(got), 1) {
+		t.Errorf("positional float32 key round trip: got %v, want +Inf", got)
+	}
+}

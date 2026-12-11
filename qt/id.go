@@ -36,7 +36,9 @@ type ID[S IDSpace] struct{ n int64 }
 // encodes differently in different tables.
 type IDSpace interface{ IDSpace() string }
 
-// IDOf wraps an integer. It does not check the domain; encoding does.
+// IDOf wraps an integer. It does not check the domain; Value, Scan and the
+// text encoding do (QLXArg and Int64 return the integer unchecked — their
+// callers carry the domain precondition, see QLXArg).
 func IDOf[S IDSpace](n int64) ID[S] { return ID[S]{n: n} }
 
 // Int64 is the integer stored in the database.
@@ -97,40 +99,114 @@ func (i *ID[S]) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Value implements driver.Valuer: the integer.
-func (i ID[S]) Value() (driver.Value, error) { return i.n, nil }
+// Value implements driver.Valuer: the integer. An integer outside the domain
+// (0 <= n < 2^48) is ErrIDRange; unlike QLXArg it has an error channel.
+func (i ID[S]) Value() (driver.Value, error) {
+	if i.n < 0 || i.n >= idMax {
+		return nil, ErrIDRange
+	}
+	return i.n, nil
+}
 
-// QLXArg is the argument form pgx sees: the integer.
+// QLXArg is the argument form pgx sees: the integer. It has no error channel
+// (it is used in render paths that must not fail), so it returns the integer
+// unchecked: the caller carries the precondition 0 <= n < 2^48. Use Value
+// where that check is wanted.
 func (i ID[S]) QLXArg() any { return i.n }
 
-// Scan implements sql.Scanner for the integer the database returns.
+// idScanPreview quotes a scanned string/[]byte for an error message like
+// rawJSONPreview does: short inputs in full, long ones as their first 80
+// bytes plus the total length, so a huge malformed input cannot produce an
+// unbounded error string. Only the previewed slice is converted, never the
+// whole input.
+func idScanPreviewString(s string) string {
+	const maxPreview = 80
+	if len(s) <= maxPreview {
+		return fmt.Sprintf("%q", s)
+	}
+	return fmt.Sprintf("%q... (truncated, %d bytes total)", s[:maxPreview], len(s))
+}
+
+func idScanPreviewBytes(b []byte) string {
+	const maxPreview = 80
+	if len(b) <= maxPreview {
+		return fmt.Sprintf("%q", string(b))
+	}
+	return fmt.Sprintf("%q... (truncated, %d bytes total)", string(b[:maxPreview]), len(b))
+}
+
+// idBoundedParseErr bounds a strconv.ParseInt error for wrapping: its
+// *NumError quotes the whole input in its message, so replace Num with the
+// truncated preview. Short inputs are untouched, and errors.As/Is behaviour
+// (a *NumError wrapping ErrSyntax) is preserved.
+func idBoundedParseErr(err error, num string) error {
+	var numErr *strconv.NumError
+	if errors.As(err, &numErr) {
+		clone := *numErr
+		clone.Num = num
+		return &clone
+	}
+	return err
+}
+
+func idTruncatedString(s string) string {
+	const maxPreview = 80
+	if len(s) <= maxPreview {
+		return s
+	}
+	return s[:maxPreview]
+}
+
+func idTruncatedBytes(b []byte) string {
+	const maxPreview = 80
+	if len(b) <= maxPreview {
+		return string(b)
+	}
+	return string(b[:maxPreview])
+}
+
+// Scan implements sql.Scanner for the integer the database returns. Integers
+// and integer strings outside the domain (0 <= n < 2^48) are ErrIDRange.
 func (i *ID[S]) Scan(src any) error {
+	var n int64
 	switch v := src.(type) {
 	case int64:
-		i.n = v
+		n = v
 	case int32:
-		i.n = int64(v)
+		n = int64(v)
 	case int16:
-		i.n = int64(v)
+		n = int64(v)
 	case int:
-		i.n = int64(v)
+		n = int64(v)
 	case []byte:
-		n, err := strconv.ParseInt(string(v), 10, 64)
+		var err error
+		n, err = strconv.ParseInt(string(v), 10, 64)
 		if err != nil {
-			return fmt.Errorf("qt: cannot scan %q into ID: %w", v, err)
+			preview := idScanPreviewBytes(v)
+			if errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("qt: cannot scan %s into ID: %w", preview, ErrIDRange)
+			}
+			return fmt.Errorf("qt: cannot scan %s into ID: %w", preview, idBoundedParseErr(err, idTruncatedBytes(v)))
 		}
-		i.n = n
 	case string:
-		n, err := strconv.ParseInt(v, 10, 64)
+		var err error
+		n, err = strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return fmt.Errorf("qt: cannot scan %q into ID: %w", v, err)
+			preview := idScanPreviewString(v)
+			if errors.Is(err, strconv.ErrRange) {
+				return fmt.Errorf("qt: cannot scan %s into ID: %w", preview, ErrIDRange)
+			}
+			return fmt.Errorf("qt: cannot scan %s into ID: %w", preview, idBoundedParseErr(err, idTruncatedString(v)))
 		}
-		i.n = n
 	case nil:
 		return errors.New("qt: NULL into ID (use Null[ID])")
 	default:
 		return fmt.Errorf("qt: cannot scan %T into ID", src)
 	}
+	if n < 0 || n >= idMax {
+		return ErrIDRange
+	}
+	i.n = n
 	return nil
 }
 

@@ -12,7 +12,13 @@ import (
 // Statement like any query, so Render and SQL work on it.
 type Command struct{ f func(b *builder) }
 
-func (c Command) render(b *builder) { c.f(b) }
+func (c Command) render(b *builder) {
+	if c.f == nil {
+		b.fail(fmt.Errorf("%w: empty command", ErrShape))
+		return
+	}
+	c.f(b)
+}
 
 func cmd(f func(b *builder)) Command { return Command{f} }
 
@@ -39,7 +45,7 @@ func (b *builder) identList(names []string) {
 func colNamesOf(t TableRef, cols []ColumnRef, b *builder) []string {
 	out := make([]string, len(cols))
 	for i, c := range cols {
-		if c == nil {
+		if isTypedNil(c) {
 			b.fail(fmt.Errorf("%w: nil column reference", ErrShape))
 			return nil
 		}
@@ -89,6 +95,7 @@ var (
 
 // Explain wraps any statement in EXPLAIN.
 func Explain(s Statement, opts ...ExplainOption) Command {
+	opts = slices.Clone(opts)
 	return cmd(func(b *builder) {
 		analyze := false
 		for _, o := range opts {
@@ -119,7 +126,7 @@ func Explain(s Statement, opts ...ExplainOption) Command {
 			b.write(")")
 		}
 		b.write(" ")
-		if s == nil {
+		if isTypedNil(s) {
 			b.fail(fmt.Errorf("%w: nil statement", ErrShape))
 			return
 		}
@@ -153,7 +160,7 @@ func Declare[T any](p Param[T], t PgType[T]) ParamDecl { return ParamDecl{p.id, 
 func Prepare(name string, s Statement, decls ...ParamDecl) Command {
 	decls = slices.Clone(decls)
 	return cmd(func(b *builder) {
-		if s == nil {
+		if isTypedNil(s) {
 			b.fail(fmt.Errorf("%w: nil statement", ErrShape))
 			return
 		}
@@ -287,7 +294,7 @@ func (d DeclareStmt) WithHold() DeclareStmt { d.hold = true; return d }
 func (d DeclareStmt) Binary() DeclareStmt   { d.binary = true; return d }
 
 func (d DeclareStmt) render(b *builder) {
-	if d.q == nil {
+	if isTypedNil(d.q) {
 		b.fail(fmt.Errorf("%w: DECLARE CURSOR requires a query", ErrShape))
 		return
 	}
@@ -431,7 +438,7 @@ func Call(p Procedure, args ...Value) Command {
 		}
 		b.ident(p.Name)
 		b.write("(")
-		joinParts(b, len(args), func(i int) { args[i].valueNode().render(b) })
+		joinParts(b, len(args), func(i int) { valNode(args[i]).render(b) })
 		b.write(")")
 	})
 }

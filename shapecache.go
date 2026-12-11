@@ -159,7 +159,7 @@ var hashBuilders = sync.Pool{New: func() any { return &builder{hash: true, slots
 // shape only the first time it is seen. binds supply the values of typed
 // parameters. A Stmt that was rendered by hand is passed through unchanged.
 func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, []any, error) {
-	if s == nil {
+	if isTypedNil(s) {
 		return "", nil, fmt.Errorf("%w: nil statement", ErrShape)
 	}
 	if st, ok := s.(Stmt); ok {
@@ -286,13 +286,16 @@ func argsFrom(slots []slot, binds []Binding) ([]any, error) {
 	out := make([]any, len(slots))
 	for i, sl := range slots {
 		if sl.param == 0 {
-			out[i] = sl.value
+			out[i] = cloneArg(sl.value)
 			continue
 		}
 		found := false
 		for k := range binds {
 			if binds[k].id == sl.param {
-				out[i] = normalizeArg(binds[k].value)
+				if err := domainErr(binds[k].value); err != nil {
+					return nil, err
+				}
+				out[i] = cloneArg(normalizeArg(binds[k].value))
 				found = true
 				break
 			}

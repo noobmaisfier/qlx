@@ -51,7 +51,7 @@ func (t TableFunc) As(alias string, cols ...NameRef) TableFunc {
 	t.alias = alias
 	t.cols = nil
 	for _, c := range cols {
-		if c == nil {
+		if isTypedNil(c) {
 			if t.err == nil {
 				t.err = fmt.Errorf("%w: nil column in TableFunc.As", ErrShape)
 			}
@@ -105,7 +105,7 @@ func (t TableFunc) renderFrom(b *builder) {
 	}
 	b.ident(t.name)
 	b.write("(")
-	joinParts(b, len(t.args), func(i int) { t.args[i].render(b) })
+	joinParts(b, len(t.args), func(i int) { reqNode(t.args[i], t.name+"()").render(b) })
 	b.write(")")
 	if t.ord != "" {
 		b.write(" WITH ORDINALITY")

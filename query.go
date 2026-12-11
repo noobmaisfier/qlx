@@ -64,8 +64,11 @@ func (n qualNode) render(b *builder) {
 }
 
 func refNode[T any](src FromItem, n typedName[T]) node {
+	if isTypedNil(src) || isTypedNil(n) {
+		return failNode{fmt.Errorf("%w: Ref requires a source and a column", ErrShape)}
+	}
 	var cols []string
-	if sc, ok := src.(sourceCols); ok {
+	if sc, ok := src.(sourceCols); ok && !isTypedNil(sc) {
 		cols = sc.colNames()
 		if cols == nil {
 			cols = []string{}
@@ -132,13 +135,13 @@ func Lateral(q Query, alias string) Derived { return Derived{q: q, alias: alias,
 
 func (d Derived) scopeKey() string { return d.alias }
 func (d Derived) colNames() []string {
-	if d.q == nil {
+	if isTypedNil(d.q) {
 		return nil
 	}
 	return d.q.outNames()
 }
 func (d Derived) renderFrom(b *builder) {
-	if d.q == nil {
+	if isTypedNil(d.q) {
 		b.fail(fmt.Errorf("%w: subquery has nil query", ErrShape))
 		return
 	}
@@ -171,7 +174,7 @@ type SetQuery struct {
 func (SetQuery) queryNode() {}
 func (SetQuery) cteBody()   {}
 func (s SetQuery) outNames() []string {
-	if s.l == nil {
+	if isTypedNil(s.l) {
 		return nil
 	}
 	return s.l.outNames()
@@ -198,6 +201,10 @@ func (s SetQuery) Except(r Query) SetQuery       { return Except(s, r) }
 func (s SetQuery) ExceptAll(r Query) SetQuery    { return ExceptAll(s, r) }
 
 func renderOperand(b *builder, q Query) {
+	if isTypedNil(q) {
+		b.fail(fmt.Errorf("%w: set operation has a nil query", ErrShape))
+		return
+	}
 	if q.needsParens() {
 		b.write("(")
 		q.render(b)
@@ -208,7 +215,7 @@ func renderOperand(b *builder, q Query) {
 }
 
 func (s SetQuery) render(b *builder) {
-	if s.l == nil || s.r == nil {
+	if isTypedNil(s.l) || isTypedNil(s.r) {
 		b.fail(fmt.Errorf("%w: %s requires two queries", ErrShape, s.op))
 		return
 	}
@@ -258,7 +265,7 @@ func (n outColNode) render(b *builder) {
 // ByName orders a set operation by one of its output columns. It exists
 // because ORDER BY on a UNION may only name output columns, not expressions.
 func (s SetQuery) ByName(n NameRef) OrderTerm {
-	if n == nil {
+	if isTypedNil(n) {
 		return OrderTerm{n: failNode{fmt.Errorf("%w: ByName requires a non-nil column or Named item", ErrShape)}}
 	}
 	return OrderTerm{n: outColNode{name: n.outName(), cols: s.outNames()}}
@@ -312,11 +319,11 @@ func NewCTE(name string, body CTEBody) CTE { return CTE{name: name, body: body} 
 // anchor needs a name (an alias, or a plain column).
 func Recursive(name string, anchor Query, step func(self CTE) Query) CTE {
 	self := CTE{name: name, recursive: true, anchor: anchor, unionAll: true}
-	if anchor != nil {
+	if !isTypedNil(anchor) {
 		self.cols = anchor.outNames()
 	}
 	if step != nil {
-		self.step = step(self)
+		self.step = step(self) // a typed-nil step is reported by renderDef
 	}
 	return self
 }
@@ -337,7 +344,7 @@ func (c CTE) As(alias string) CTE { c.alias = alias; return c }
 func names(ns []NameRef) []string {
 	out := make([]string, len(ns))
 	for i, n := range ns {
-		if n != nil {
+		if !isTypedNil(n) {
 			out[i] = n.outName()
 		}
 	}
@@ -397,7 +404,7 @@ func (c CTE) colNames() []string {
 	switch {
 	case c.recursive:
 		cols = slices.Clone(c.cols)
-	case c.body != nil:
+	case !isTypedNil(c.body):
 		cols = slices.Clone(c.body.outNames())
 	}
 	if c.search != nil {
@@ -436,7 +443,7 @@ func (c CTE) renderDef(b *builder) {
 	}
 	b.write("(")
 	if c.recursive {
-		if c.anchor == nil || c.step == nil {
+		if isTypedNil(c.anchor) || isTypedNil(c.step) {
 			b.fail(fmt.Errorf("%w: recursive CTE %q needs both an anchor and a step query", ErrShape, c.name))
 			return
 		}
@@ -448,7 +455,7 @@ func (c CTE) renderDef(b *builder) {
 		}
 		renderOperand(b, c.step)
 	} else {
-		if c.body == nil {
+		if isTypedNil(c.body) {
 			b.fail(fmt.Errorf("%w: CTE %q has no body", ErrShape, c.name))
 			return
 		}
@@ -565,7 +572,7 @@ type Row4[A, B, C, D any] struct {
 func Values1[A any](alias string, a Field[A], rows ...A) ValuesTable {
 	v := ValuesTable{alias: alias, cols: []string{a.name}}
 	for _, r := range rows {
-		v.rows = append(v.rows, []any{r})
+		v.rows = append(v.rows, []any{cloneArg(r)})
 	}
 	return v
 }
@@ -573,7 +580,7 @@ func Values1[A any](alias string, a Field[A], rows ...A) ValuesTable {
 func Values2[A, B any](alias string, a Field[A], b Field[B], rows ...Row2[A, B]) ValuesTable {
 	v := ValuesTable{alias: alias, cols: []string{a.name, b.name}}
 	for _, r := range rows {
-		v.rows = append(v.rows, []any{r.A, r.B})
+		v.rows = append(v.rows, []any{cloneArg(r.A), cloneArg(r.B)})
 	}
 	return v
 }
@@ -581,7 +588,7 @@ func Values2[A, B any](alias string, a Field[A], b Field[B], rows ...Row2[A, B])
 func Values3[A, B, C any](alias string, a Field[A], b Field[B], c Field[C], rows ...Row3[A, B, C]) ValuesTable {
 	v := ValuesTable{alias: alias, cols: []string{a.name, b.name, c.name}}
 	for _, r := range rows {
-		v.rows = append(v.rows, []any{r.A, r.B, r.C})
+		v.rows = append(v.rows, []any{cloneArg(r.A), cloneArg(r.B), cloneArg(r.C)})
 	}
 	return v
 }
@@ -589,7 +596,7 @@ func Values3[A, B, C any](alias string, a Field[A], b Field[B], c Field[C], rows
 func Values4[A, B, C, D any](alias string, a Field[A], b Field[B], c Field[C], d Field[D], rows ...Row4[A, B, C, D]) ValuesTable {
 	v := ValuesTable{alias: alias, cols: []string{a.name, b.name, c.name, d.name}}
 	for _, r := range rows {
-		v.rows = append(v.rows, []any{r.A, r.B, r.C, r.D})
+		v.rows = append(v.rows, []any{cloneArg(r.A), cloneArg(r.B), cloneArg(r.C), cloneArg(r.D)})
 	}
 	return v
 }
@@ -690,7 +697,7 @@ func (s SampledTable) renderFrom(b *builder) {
 // ---------------------------------------------------------------------------
 
 func checkSingleColSubquery(b *builder, q Query, name, what string) bool {
-	if q == nil {
+	if isTypedNil(q) {
 		b.fail(fmt.Errorf("%w: %s has nil query", ErrShape, what))
 		return false
 	}
@@ -719,10 +726,16 @@ func (n scalarNode) render(b *builder) {
 // Scalar is a subquery used as a value. It yields NULL when it returns no
 // row, so the type is nullable; col names the single selected column.
 func Scalar[T any](q Query, col typedName[T]) Expr[qt.Null[T]] {
+	if isTypedNil(col) {
+		return Expr[qt.Null[T]]{failNode{fmt.Errorf("%w: Scalar requires a column", ErrShape)}}
+	}
 	return Expr[qt.Null[T]]{scalarNode{q, col.outName()}}
 }
 
 // ScalarN is Scalar for a column that is already nullable.
 func ScalarN[T any](q Query, col typedName[qt.Null[T]]) Expr[qt.Null[T]] {
+	if isTypedNil(col) {
+		return Expr[qt.Null[T]]{failNode{fmt.Errorf("%w: ScalarN requires a column", ErrShape)}}
+	}
 	return Expr[qt.Null[T]]{scalarNode{q, col.outName()}}
 }

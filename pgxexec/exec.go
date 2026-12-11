@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -287,6 +288,9 @@ func (b *Batch) Send(ctx context.Context, db BatchSender) (pgx.BatchResults, err
 func BatchAllScan[T any, PT Scannable[T]](res pgx.BatchResults) ([]T, error) {
 	rows, err := res.Query()
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) {
@@ -301,6 +305,9 @@ func BatchOneScan[T any, PT Scannable[T]](res pgx.BatchResults) (T, error) {
 	var zero T
 	rows, err := res.Query()
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return zero, err
 	}
 	return pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (T, error) {
@@ -316,6 +323,9 @@ func BatchOneScan[T any, PT Scannable[T]](res pgx.BatchResults) (T, error) {
 func BatchAll[R any](res pgx.BatchResults) ([]R, error) {
 	rows, err := res.Query()
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByName[R])
@@ -327,6 +337,9 @@ func BatchOne[R any](res pgx.BatchResults) (R, error) {
 	var zero R
 	rows, err := res.Query()
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return zero, err
 	}
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[R])
@@ -379,6 +392,22 @@ type Notification struct {
 // connection must not be shared: use pool.Acquire and pass conn.Conn().
 // Channel names are quoted by the renderer, not concatenated here.
 func Listen(ctx context.Context, conn *pgx.Conn, handle func(Notification) error, channels ...string) error {
+	// Install cleanup before subscribing: a channel_n that fails after
+	// earlier LISTENs must not leave partial subscriptions on the
+	// connection. But only UNLISTEN when at least one LISTEN succeeded:
+	// with zero channels, or a render/Exec failure before the first
+	// subscription, the round trip would just stall for up to 2s on a
+	// wedged connection for nothing. If the connection is broken the
+	// cleanup error is ignored.
+	subscribed := false
+	defer func() {
+		if !subscribed {
+			return
+		}
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(cctx, "UNLISTEN *")
+	}()
 	for _, ch := range channels {
 		sql, _, err := qlx.SQL(qlx.Dialect{Version: qlx.PG18}, qlx.Listen(ch))
 		if err != nil {
@@ -387,12 +416,8 @@ func Listen(ctx context.Context, conn *pgx.Conn, handle func(Notification) error
 		if _, err := conn.Exec(ctx, sql); err != nil {
 			return err
 		}
+		subscribed = true
 	}
-	defer func() {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		_, _ = conn.Exec(cctx, "UNLISTEN *")
-	}()
 	for {
 		n, err := conn.WaitForNotification(ctx)
 		if err != nil {
@@ -418,6 +443,9 @@ func Listen(ctx context.Context, conn *pgx.Conn, handle func(Notification) error
 func VerifySchema(ctx context.Context, db Querier, spec qlx.SchemaSpec, tables ...string) error {
 	rows, err := db.Query(ctx, spec.FingerprintSQL, spec.Schemas)
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return err
 	}
 	defer rows.Close()
@@ -545,13 +573,12 @@ type observedBatchResults struct {
 	ctx   context.Context
 	obs   Observer
 	start time.Time
-	fin   bool
+	fin   atomic.Bool
 }
 
 func (r *observedBatchResults) Close() error {
 	err := r.BatchResults.Close()
-	if !r.fin {
-		r.fin = true
+	if r.fin.CompareAndSwap(false, true) {
 		r.obs(r.ctx, "/* qlx: batch */", time.Since(r.start), err)
 	}
 	return err
@@ -561,7 +588,16 @@ func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 	start := time.Now()
 	rows, err := o.Querier.Query(ctx, sql, args...)
 	o.obs(ctx, sql, time.Since(start), err)
-	return rows, err
+	if err != nil {
+		// Mirror traced.Query: pgx returns nil rows on error, but a
+		// non-pgx Querier may return rows alongside it; we drop them for
+		// the caller, so close them here rather than leak the connection.
+		if rows != nil {
+			rows.Close()
+		}
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (o observed) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -582,6 +618,9 @@ func (o observed) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 func DetectDialect(ctx context.Context, db Querier) (qlx.Dialect, error) {
 	rows, err := db.Query(ctx, "SHOW server_version_num")
 	if err != nil {
+		if rows != nil {
+			rows.Close()
+		}
 		return qlx.Dialect{}, err
 	}
 	defer rows.Close()

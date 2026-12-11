@@ -708,7 +708,7 @@ func (c *checker) declaredInside(v types.Object, root *ast.CallExpr) bool {
 
 var aggregates = map[string]bool{
 	"CountAll": true, "Count": true, "CountDistinct": true, "Sum": true, "SumBig": true, "SumFloat": true,
-	"Avg": true, "AvgFloat": true, "Max": true, "Min": true, "BoolAnd": true, "BoolOr": true,
+	"Avg": true, "AvgFloat": true, "Max": true, "Min": true, "MaxN": true, "MinN": true, "BoolAnd": true, "BoolOr": true,
 	"ArrayAgg": true, "StringAgg": true, "JSONObjectAgg": true, "JSONArrayAgg": true,
 }
 

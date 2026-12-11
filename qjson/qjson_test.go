@@ -3,6 +3,7 @@ package qjson_test
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -274,5 +275,32 @@ func TestJSONNameDashComma(t *testing.T) {
 	}
 	if got := qjson.ValidatorName(rt.Field(1)); got != "-" {
 		t.Errorf(`json:"-," ValidatorName = %q, want "-"`, got)
+	}
+}
+
+func TestDecodeMaxBytesMaxInt64AndInvalidUTF8(t *testing.T) {
+	var v body
+	if err := qjson.DecodeInto(&v, strings.NewReader(`{"email":"a@b.c","age":3}`), qjson.MaxBytes(math.MaxInt64)); err != nil {
+		t.Fatalf("MaxBytes(math.MaxInt64) must not overflow: %v", err)
+	}
+	if v.Email != "a@b.c" {
+		t.Fatalf("decoded %+v", v)
+	}
+	err := qjson.DecodeInto(&v, strings.NewReader("{\"email\":\"\xff\xfe\"}"))
+	var de *qjson.Error
+	if !errors.As(err, &de) || de.Code != qjson.CodeInvalidJSON {
+		t.Fatalf("invalid UTF-8: want invalid_json, got %v", err)
+	}
+}
+
+func TestDecodeRequestRejectsEmptyAndWildcardSubtypes(t *testing.T) {
+	for _, ct := range []string{"application/+json", "application/*+json"} {
+		r, _ := http.NewRequest(http.MethodPost, "/", strings.NewReader(`{"email":"a@b.c"}`))
+		r.Header.Set("Content-Type", ct)
+		_, err := qjson.DecodeRequest[body](r)
+		var de *qjson.Error
+		if !errors.As(err, &de) || de.Code != qjson.CodeUnsupportedMediaType {
+			t.Errorf("%q: want unsupported_media_type, got %v", ct, err)
+		}
 	}
 }

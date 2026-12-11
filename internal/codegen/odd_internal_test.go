@@ -74,7 +74,6 @@ func TestCodegenRegressionFixes(t *testing.T) {
 					{Name: "t", Type: "u", Columns: []string{"id"}},
 					{Name: "t_", Type: "u", Columns: []string{"meta"}},
 					{Name: "fk_parent", Type: "f", Columns: []string{"parent_id"}, RefSchema: "public", RefTable: "items", RefColumns: []string{"id"}},
-					{Name: "fk__parent", Type: "f", Columns: []string{"parent_id"}, RefSchema: "public", RefTable: "items", RefColumns: []string{"id"}},
 				},
 			},
 			{
@@ -97,7 +96,7 @@ func TestCodegenRegressionFixes(t *testing.T) {
 	if strings.Contains(itemsSrc, `"encoding/json"`) {
 		t.Fatalf("items.go imported unused encoding/json:\n%s", itemsSrc)
 	}
-	// Duplicate FK method names must not emit duplicate declarations; duplicate constraint var names must disambiguate.
+	// The single FK method is emitted exactly once; duplicate constraint var names must disambiguate.
 	fset := token.NewFileSet()
 	for name, src := range res.Files {
 		af, err := parser.ParseFile(fset, name, src, 0)
@@ -118,7 +117,10 @@ func TestCodegenRegressionFixes(t *testing.T) {
 	}
 
 	// Names must agree with Generate when enum names collide with StatusType/StatusValues.
-	names := Names(s, cfg)
+	names, err := Names(s, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	enumsSrc := string(res.Files["enums.go"])
 	svSrc := string(res.Files["status_values.go"])
 	for _, tn := range names {

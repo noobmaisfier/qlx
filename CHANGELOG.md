@@ -3,6 +3,69 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## Unreleased
+
+### Breaking
+
+- **Schema fingerprints now cover constraints (`schema.lock` fingerprint format v2)**:
+  table fingerprints now include primary keys, unique and foreign-key constraints
+  (with delete/match actions), the relation kind (table/view/materialized view),
+  and view column updatability, so `qlx verify` and `pgxexec.VerifySchema` catch
+  constraint-only changes the old column-only fingerprint missed. Regenerate once
+  with `qlx gen` against your database or migrations: locks in the old format
+  carry no `fingerprint_version` and are refused by `gen`/`check`/`verify`/`doctor`
+  with an explicit upgrade message instead of being silently mis-verified
+  (`gen -from-lock` on an old lock is refused for the same reason; already-generated
+  binaries are unaffected). Generation also refuses a lock whose fingerprint format
+  is newer than the generator.
+
+### Added
+
+- **`qlx.MinN` / `qlx.MaxN`**: `min`/`max` aggregates over an
+  `Operand[qt.Null[T]]` (for example a nullable column), returning
+  `AggExpr[qt.Null[T]]` instead of the double-wrapped type `Min`/`Max` would infer.
+
+### Changed
+
+- **`qlx gen` is transactional**: the new `schema.lock` is written only after the
+  generated package is fully written, and a failed run restores the previous
+  package contents and permissions instead of leaving it half-updated.
+- **Renderer hardening**: typed-nil and zero-value expressions, operands and
+  statements now fail with `ErrShape` at render time instead of panicking, and
+  built statements snapshot slice/map/pointer arguments (including `qt.Range`
+  bounds, `qt.RawJSON` and `qt.Hstore` contents) at construction, so mutating a
+  caller's values afterwards can no longer change a built statement. Re-running
+  `qlx gen` output is unaffected.
+- **`qt` semantics aligned with PostgreSQL**: `TimeOfDay.On` follows PostgreSQL
+  for DST gaps (pushed forward) and repeated hours (second occurrence);
+  `timestamptz` parsing accepts zone offsets with seconds; year `0000` is
+  rejected; ISO interval fractions round like PostgreSQL's (`AdjustFractMicroseconds`
+  ties) while clock fractions keep ties-to-even; `Date.AddMonths` saturates
+  instead of wrapping on overflow; `qt.ID` values outside `0 <= n < 2^48` are
+  rejected on the render path as well as in `Value`/`Scan`; `Range` JSON no
+  longer marshals a state it cannot read back.
+- **`qpage`**: non-finite float sort keys (`±Inf`, `NaN`) round-trip through
+  cursors; `qt.Opt[T]` columns are rejected as sort keys; nil `SortSet`/`Window`/
+  `Option` values return errors instead of panicking. Cursor format for finite
+  keys is unchanged.
+- **`qjson`**: `MaxBytes(math.MaxInt64)` no longer overflows to an empty-body
+  error; bodies that are not valid UTF-8 are rejected as invalid JSON;
+  `json:"-,"` names a query field `-`; `application/+json` and
+  `application/*+json` content types are rejected.
+- **`qlx sql2go`**: integer literals beyond int32, leading-zero literals,
+  schema-qualified column and star references, and nullable `min`/`max`
+  (now `q.MinN`/`q.MaxN`) convert correctly; `NULL` assignments work for
+  nullable slice/map/bytea columns. `qlx.yaml`/`qlx.json` loading is strict at
+  every level: unknown or wrong-case keys are rejected wherever they appear,
+  as are duplicate JSON keys and trailing data.
+- **Code generation**: user-defined types that merely share a built-in's name
+  (for example a composite `public.int4`) no longer resolve to the built-in Go
+  type; foreign keys whose method name would collide with a field or another
+  foreign key now fail generation with an explanation instead of being silently
+  dropped; table names that cannot produce importable file names on some
+  platforms are handled for every GOOS/GOARCH suffix; schema and table names
+  with spaces, dashes or newlines load with correct fingerprints.
+
 ## v1.7.1 - 2026-12-11
 
 ### Changed

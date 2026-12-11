@@ -79,7 +79,16 @@ func reserveEnums(s *catalog.Schema, m *mapper, nm *namer) ([]catalog.Type, map[
 // Names replays the naming decisions of Generate (enums first, then tables in
 // lock order) without producing source, so that tools which emit code against
 // the generated package (sql2go) agree with it symbol for symbol.
-func Names(s *catalog.Schema, cfg Config) []TableName {
+//
+// When Generate would refuse (a cross-schema table-name conflict leaves
+// namer.err set), Names returns that error: the names it disambiguated to
+// would not exist in any generated package. Names applies the same
+// fingerprint version gate as Generate, so a legacy (v1), invalid (negative)
+// or too-new lock is refused here too rather than silently replayed.
+func Names(s *catalog.Schema, cfg Config) ([]TableName, error) {
+	if err := checkFingerprintVersion(s); err != nil {
+		return nil, err
+	}
 	m := newMapper(s, cfg, func(string) {})
 	nm := newNamer(cfg)
 	exclude := m.exclude
@@ -100,5 +109,8 @@ func Names(s *catalog.Schema, cfg Config) []TableName {
 		}
 		out = append(out, tn)
 	}
-	return out
+	if nm.err != nil {
+		return nil, nm.err
+	}
+	return out, nil
 }

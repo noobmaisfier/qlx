@@ -2,6 +2,7 @@ package qlx
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -22,7 +23,8 @@ type SchemaSpec struct {
 // tables checks only those, which is how an application verifies just what
 // it uses. Every difference is reported at once.
 func (s SchemaSpec) Check(live map[string]string, tables ...string) error {
-	names := tables
+	// Clone before sorting: the caller's slice must not be reordered.
+	names := slices.Clone(tables)
 	if len(names) == 0 {
 		for k := range s.Fingerprints {
 			names = append(names, k)

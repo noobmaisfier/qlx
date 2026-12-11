@@ -1,7 +1,6 @@
 package textsearch_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -59,13 +58,27 @@ func TestSearchIfIsAbsentWhenBlank(t *testing.T) {
 	}
 }
 
-func TestWeightedNilOperandReturnsErrShape(t *testing.T) {
+func TestWeightedNilOperandRendersAsEmpty(t *testing.T) {
+	// A nil operand counts as empty text, like a NULL coalesced to "".
 	for name, p := range map[string]textsearch.Part{
 		"nil string":      textsearch.Weighted[string](textsearch.A, nil),
 		"nil null string": textsearch.Weighted[qt.Null[string]](textsearch.B, nil),
+		"qt none":         textsearch.Weighted(textsearch.A, qlx.Val(qt.None[string]())),
+		"zero part":       {},
 	} {
-		if _, err := qlx.Render(qlx.Dialect{Version: qlx.PG18}, qlx.Select(textsearch.Document("english", p))); !errors.Is(err, qlx.ErrShape) {
-			t.Errorf("%s: want ErrShape, got %v", name, err)
+		sql, err := func() (string, error) {
+			st, err := qlx.Render(qlx.Dialect{Version: qlx.PG18}, qlx.Select(textsearch.Document("english", p)))
+			if err != nil {
+				return "", err
+			}
+			return st.SQL, nil
+		}()
+		if err != nil {
+			t.Errorf("%s: want a rendered document, got %v", name, err)
+			continue
+		}
+		if !strings.Contains(sql, `"to_tsvector"(`) {
+			t.Errorf("%s: rendered %q lacks to_tsvector", name, sql)
 		}
 	}
 }

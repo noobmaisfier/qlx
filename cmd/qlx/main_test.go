@@ -5,13 +5,76 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/noobmaisfier/qlx/internal/catalog"
 	"github.com/noobmaisfier/qlx/internal/pgtool"
 )
+
+// checkFingerprintVersion: a v1 legacy lock (and invalid/too-new versions)
+// is refused with a regenerate message; v0 and the current version proceed.
+// No database is involved.
+func TestCheckFingerprintVersion(t *testing.T) {
+	for _, v := range []int{0, catalog.FingerprintVersionCurrent} {
+		if err := checkFingerprintVersion(&catalog.Schema{FingerprintVersion: v}); err != nil {
+			t.Errorf("version %d: %v, want nil", v, err)
+		}
+	}
+	cases := []struct {
+		v    int
+		want string
+	}{
+		{1, "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v2 (verify cannot compare across formats)"},
+		{3, "v3 is newer than this verify"},
+		{-1, "v-1 is invalid"},
+	}
+	for _, tc := range cases {
+		err := checkFingerprintVersion(&catalog.Schema{FingerprintVersion: tc.v})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("version %d: error = %v, want containing %q", tc.v, err, tc.want)
+		}
+	}
+}
+
+// cmdVerify on a legacy v1 lock must fail with the format message before
+// any database work — not report every table as changed. The lock is a
+// hand-built v0 schema marshaled by Lock() (no fingerprint_version field),
+// which ParseLock marks v1; the database URL is deliberately unreachable,
+// so reaching it would produce a connection error instead.
+func TestVerifyRefusesV1LockWithoutDB(t *testing.T) {
+	dir := t.TempDir()
+	legacy := &catalog.Schema{
+		Version: 180000,
+		Schemas: []string{"public"},
+		Tables: []catalog.Table{{
+			Schema: "public", Name: "t", Kind: "r",
+			Columns:    []catalog.Column{{Num: 1, Name: "id", TypeOID: 23, NotNull: true}},
+			PrimaryKey: []string{"id"},
+		}},
+	}
+	lock, err := legacy.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(lock), "fingerprint_version") {
+		t.Fatalf("fixture lock should be pre-versioning (no fingerprint_version):\n%s", lock)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "schema.lock"), lock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := File{Lock: "schema.lock", DatabaseURL: "postgres://127.0.0.1:1/nonexistent"}
+	t.Setenv("DATABASE_URL", f.DatabaseURL)
+	var out bytes.Buffer
+	err = cmdVerify(f, dir, &out)
+	want := "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v2 (verify cannot compare across formats)"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("cmdVerify error = %v, want containing %q", err, want)
+	}
+}
 
 func TestGenCheckCycle(t *testing.T) {
 	if _, err := pgtool.FindBin(); err != nil {
@@ -245,6 +308,209 @@ func TestInitAndRowsFlagsUseErrWriterAndExit2(t *testing.T) {
 	}
 }
 
+func TestLoadConfigStrictJSON(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		ok   bool
+	}{
+		{"valid", `{"package":"db"}`, true},
+		{"valid trailing whitespace", "{\"package\":\"db\"}\n\n", true},
+		{"null", `null`, false},
+		{"second value", `{"package":"db"} {"package":"x"}`, false},
+		{"trailing garbage", `{"package":"db"} garbage`, false},
+		{"wrong-case key", `{"Package":"db"}`, false},
+		{"upper-case key", `{"PACKAGE":"db"}`, false},
+		{"unknown key", `{"pakage":"db"}`, false},
+		{"nested wrong-case key", `{"overrides":{"numeric":{"Type":"x.Y"}}}`, false},
+		{"nested unknown key", `{"overrides":{"numeric":{"bogus":1}}}`, false},
+		{"nested valid", `{"package":"db","overrides":{"numeric":{"type":"x.Y","family":"num"}}}`, true},
+		{"map keys are data", `{"package":"db","json_types":{"users.settings":"model.Settings"}}`, true},
+		{"duplicate top-level key", `{"package":"db","package":"x"}`, false},
+		{"duplicate nested key", `{"overrides":{"numeric":{"type":"a","type":"b"}}}`, false},
+	}
+	for _, c := range cases {
+		p := filepath.Join(t.TempDir(), "qlx.json")
+		if err := os.WriteFile(p, []byte(c.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f, err := loadConfig(p)
+		if c.ok && err != nil {
+			t.Errorf("%s: rejected a valid config: %v", c.name, err)
+		}
+		if c.ok && err == nil && f.Package != "db" {
+			t.Errorf("%s: package = %q, want db", c.name, f.Package)
+		}
+		if !c.ok && err == nil {
+			t.Errorf("%s: accepted %q, want an error", c.name, c.body)
+		}
+	}
+}
+
+func TestLoadConfigNestedStrictAndDuplicates(t *testing.T) {
+	load := func(name, body string) (File, error) {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(p)
+	}
+	f, err := load("qlx.json", `{"package":"db","overrides":{"numeric":{"type":"x.Y","family":"num"}}}`)
+	if err != nil {
+		t.Fatalf("valid nested config: %v", err)
+	}
+	if got := f.Overrides["numeric"]; got.Type != "x.Y" || got.Family != "num" {
+		t.Fatalf("overrides not applied: %+v", got)
+	}
+	for _, c := range []struct{ body, want string }{
+		{`{"overrides":{"numeric":{"Type":"x.Y"}}}`, "overrides.numeric.Type"},
+		{`{"overrides":{"numeric":{"bogus":1}}}`, "overrides.numeric.bogus"},
+		{`{"overrides":{"numeric":{"type":"a","type":"b"}}}`, "duplicate"},
+		{`{"package":"db","package":"x"}`, "duplicate"},
+	} {
+		if _, err := load("qlx.json", c.body); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want an error containing %q", c.body, err, c.want)
+		}
+	}
+	// The YAML path is validated by the same walk over the converted JSON.
+	if _, err := load("qlx.yaml", "package: db\noverrides:\n  numeric:\n    Type: x.Y\n"); err == nil || !strings.Contains(err.Error(), "overrides.numeric.Type") {
+		t.Errorf("yaml nested wrong-case: got %v, want overrides.numeric.Type", err)
+	}
+	f, err = load("qlx.yaml", "package: db\noverrides:\n  numeric:\n    type: x.Y\n    family: num\n")
+	if err != nil {
+		t.Fatalf("valid yaml: %v", err)
+	}
+	if got := f.Overrides["numeric"]; got.Type != "x.Y" || got.Family != "num" {
+		t.Fatalf("yaml overrides not applied: %+v", got)
+	}
+}
+
+type validatorInner struct {
+	Inner string `json:"inner_field"`
+}
+
+type validatorTaggedEmbed struct {
+	validatorInner `json:"inner"`
+	Name           string `json:"name"`
+}
+
+type validatorIgnoredEmbed struct {
+	validatorInner `json:"-"`
+	Name           string `json:"name"`
+}
+
+type validatorDashEmbed struct {
+	validatorInner `json:"-,"`
+	Name           string `json:"name"`
+}
+
+type validatorFlatEmbed struct {
+	validatorInner
+	Name string `json:"name"`
+}
+
+type validatorDashField struct {
+	Dash    string `json:"-,"`
+	Ignored string `json:"-"`
+	Name    string `json:"name"`
+}
+
+type validatorSelfEmbed struct {
+	*validatorSelfEmbed
+	Name string `json:"name"`
+}
+
+func TestConfigJSONFieldTypesEmbeddedTagsAndSelfEmbed(t *testing.T) {
+	cases := []struct {
+		name  string
+		typ   reflect.Type
+		want  []string
+		unwat []string
+	}{
+		{"tagged embed is named, not flattened", reflect.TypeOf(validatorTaggedEmbed{}), []string{"inner", "name"}, []string{"inner_field"}},
+		{"dash embed ignored", reflect.TypeOf(validatorIgnoredEmbed{}), []string{"name"}, []string{"inner_field", "-"}},
+		{"dash-comma embed names dash", reflect.TypeOf(validatorDashEmbed{}), []string{"-", "name"}, []string{"inner_field"}},
+		{"untagged embed flattened", reflect.TypeOf(validatorFlatEmbed{}), []string{"inner_field", "name"}, nil},
+		{"dash-comma field names dash, dash ignores", reflect.TypeOf(validatorDashField{}), []string{"-", "name"}, []string{"Ignored"}},
+		{"self embed terminates", reflect.TypeOf(validatorSelfEmbed{}), []string{"name"}, nil},
+	}
+	for _, c := range cases {
+		fields := configJSONFieldTypes(c.typ)
+		for _, k := range c.want {
+			if _, ok := fields[k]; !ok {
+				t.Errorf("%s: missing field %q in %v", c.name, k, fields)
+			}
+		}
+		for _, k := range c.unwat {
+			if _, ok := fields[k]; ok {
+				t.Errorf("%s: unwanted field %q in %v", c.name, k, fields)
+			}
+		}
+	}
+	// A tagged embed validates as a named field, not by its promoted keys.
+	good := map[string]any{"inner": map[string]any{"inner_field": "x"}}
+	if err := validateConfigJSONKeys(good, reflect.TypeOf(validatorTaggedEmbed{}), "", 0); err != nil {
+		t.Errorf("tagged embed valid: %v", err)
+	}
+	bad := map[string]any{"inner_field": "x"}
+	if err := validateConfigJSONKeys(bad, reflect.TypeOf(validatorTaggedEmbed{}), "", 0); err == nil {
+		t.Error("tagged embed flattened key accepted, want unknown field")
+	}
+}
+
+func TestConfigJSONTooDeeplyNested(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "qlx.json")
+	body := strings.Repeat("[", 200) + strings.Repeat("]", 200)
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(p); err == nil || !strings.Contains(err.Error(), "config nested too deeply") {
+		t.Errorf("deep config: got %v, want config nested too deeply", err)
+	}
+	// Validate recurses by type (interfaces are not recursed into), so use
+	// nested slice types: each level descends one slice element type.
+	var v any = "leaf"
+	deepType := reflect.TypeOf("")
+	for i := 0; i < 150; i++ {
+		v = []any{v}
+		deepType = reflect.SliceOf(deepType)
+	}
+	if err := validateConfigJSONKeys(v, deepType, "", 0); err == nil || !strings.Contains(err.Error(), "config nested too deeply") {
+		t.Errorf("deep validate: got %v, want config nested too deeply", err)
+	}
+	// Current configs are unaffected: a valid nested config still loads.
+	p = filepath.Join(t.TempDir(), "qlx.json")
+	if err := os.WriteFile(p, []byte(`{"package":"db","overrides":{"numeric":{"type":"x.Y"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(p); err != nil {
+		t.Errorf("valid nested config: %v", err)
+	}
+}
+
+func TestInitStatErrorSurfaces(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission-denied stat does not apply to root")
+	}
+	dir := t.TempDir()
+	mig := filepath.Join(dir, "migrations")
+	if err := os.MkdirAll(mig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(mig, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(mig, 0o755) })
+	var out, errb bytes.Buffer
+	if err := runInit([]string{"-dir", dir}, &out, &errb); err == nil {
+		t.Fatal("init with an unstattable 001_init.sql must fail, not print success")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "qlx.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("config must not be written on the stat failure (err=%v)", err)
+	}
+}
+
 func TestDoctorRespectsPGBin(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "pgbin")
@@ -264,5 +530,291 @@ func TestDoctorRespectsPGBin(t *testing.T) {
 	_ = cmdDoctor(f, dir, &out)
 	if !strings.Contains(out.String(), "ok   server binaries in "+bin) {
 		t.Fatalf("expected pg_bin success in:\n%s", out.String())
+	}
+}
+
+// A failed gen must not advance schema.lock nor leave a half-written
+// package: the lock is the commit marker and is written last.
+func TestFailedGenLeavesLockAndPackageUntouched(t *testing.T) {
+	if _, err := pgtool.FindBin(); err != nil {
+		t.Skipf("no PostgreSQL server binaries: %v", err)
+	}
+	dir := t.TempDir()
+	mig := filepath.Join(dir, "migrations")
+	if err := os.MkdirAll(mig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "qlx.json")
+	writeCfg := func(extra string) {
+		t.Helper()
+		cfg := `{"package":"db","out":"db","migrations":"migrations"` + extra + `}`
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCfg("")
+	if err := os.WriteFile(filepath.Join(mig, "001.sql"),
+		[]byte("CREATE TABLE t (id int PRIMARY KEY);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"gen", "-config", cfgPath}, &out, &errb); code != 0 {
+		t.Fatalf("first gen failed (%d): %s", code, errb.String())
+	}
+	lockPath := filepath.Join(dir, "schema.lock")
+	lock1, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() map[string][]byte {
+		t.Helper()
+		ents, err := os.ReadDir(filepath.Join(dir, "db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string][]byte{}
+		for _, e := range ents {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "db", e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m[e.Name()] = data
+		}
+		return m
+	}
+	pkg1 := snapshot()
+	unchanged := func(what string) {
+		t.Helper()
+		lockNow, err := os.ReadFile(lockPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(lockNow) != string(lock1) {
+			t.Fatalf("%s advanced schema.lock", what)
+		}
+		pkgNow := snapshot()
+		if len(pkgNow) != len(pkg1) {
+			t.Fatalf("%s changed the set of generated files", what)
+		}
+		for name, data := range pkg1 {
+			if string(pkgNow[name]) != string(data) {
+				t.Fatalf("%s changed generated file %s", what, name)
+			}
+		}
+	}
+
+	// The schema changes, then generation is made to fail: the lock must
+	// not move to the new schema.
+	if err := os.WriteFile(filepath.Join(mig, "001.sql"),
+		[]byte("CREATE TABLE t (id int PRIMARY KEY, extra text);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeCfg(`,"not_null":["missing.id"]`)
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"gen", "-config", cfgPath}, &out, &errb); code == 0 {
+		t.Fatal("gen with a bogus not_null entry must fail")
+	}
+	unchanged("failed gen")
+
+	// Unwritable output directory: the write fails mid-package; lock and
+	// package must both be as they were. (Root ignores the read-only bit.)
+	writeCfg("")
+	if os.Geteuid() != 0 {
+		dbDir := filepath.Join(dir, "db")
+		if err := os.Chmod(dbDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(dbDir, 0o755)
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"gen", "-config", cfgPath}, &out, &errb); code == 0 {
+			t.Fatal("gen into a read-only package dir must fail")
+		}
+		os.Chmod(dbDir, 0o755)
+		unchanged("unwritable gen")
+	}
+
+	// A clean run still works and advances the lock exactly once.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"gen", "-config", cfgPath}, &out, &errb); code != 0 {
+		t.Fatalf("clean gen failed (%d): %s", code, errb.String())
+	}
+	lock2, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(lock2) == string(lock1) {
+		t.Fatal("clean gen did not advance schema.lock")
+	}
+}
+
+func TestRestoreGeneratedSnapshotRoundTrip(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name, data string, perm os.FileMode) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("a.go", "package db // orig\n", 0o600)
+	put("foreign.go.tmp", "foreign", 0o640)
+	snap, err := snapshotGenerated(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failed run's effects: a.go rewritten (new content, new mode), the
+	// foreign .tmp removed, and this run's own files left behind.
+	put("a.go", "package db // changed\n", 0o644)
+	if err := os.Remove(filepath.Join(dir, "foreign.go.tmp")); err != nil {
+		t.Fatal(err)
+	}
+	put("ours.go", "package db // ours\n", 0o644)
+	put("ours.go.tmp", "partial", 0o644)
+	if err := restoreGenerated(dir, snap); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, want string, perm os.FileMode) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != want || info.Mode().Perm() != perm {
+			t.Errorf("%s = %q perm %v, want %q perm %v", name, data, info.Mode().Perm(), want, perm)
+		}
+	}
+	check("a.go", "package db // orig\n", 0o600)
+	check("foreign.go.tmp", "foreign", 0o640)
+	for _, gone := range []string{"ours.go", "ours.go.tmp"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !os.IsNotExist(err) {
+			t.Errorf("%s should have been removed by restore (err=%v)", gone, err)
+		}
+	}
+	// A dir deleted mid-run is recreated by restore, not an abort.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreGenerated(dir, snap); err != nil {
+		t.Fatalf("restore into a deleted dir: %v", err)
+	}
+	check("a.go", "package db // orig\n", 0o600)
+	check("foreign.go.tmp", "foreign", 0o640)
+	// A dir that did not exist before the run is removed again when empty.
+	dir2 := filepath.Join(t.TempDir(), "fresh")
+	snap2, err := snapshotGenerated(dir2) // dir2 does not exist yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreGenerated(dir2, snap2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir2); !os.IsNotExist(err) {
+		t.Errorf("fresh dir should be removed by restore (err=%v)", err)
+	}
+}
+
+// The lock write fails last (its path is a directory, so the rename onto it
+// fails after the package was rewritten): rollback must restore the
+// package (content and modes), leave no schema.lock.tmp, and not touch a
+// foreign *.go.tmp it did not create.
+func TestFailedGenLockWriteRollback(t *testing.T) {
+	if _, err := pgtool.FindBin(); err != nil {
+		t.Skipf("no PostgreSQL server binaries: %v", err)
+	}
+	dir := t.TempDir()
+	mig := filepath.Join(dir, "migrations")
+	if err := os.MkdirAll(mig, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "qlx.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"package":"db","out":"db","migrations":"migrations"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mig, "001.sql"), []byte("CREATE TABLE t (id int PRIMARY KEY);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"gen", "-config", cfgPath}, &out, &errb); code != 0 {
+		t.Fatalf("first gen failed (%d): %s", code, errb.String())
+	}
+	dbDir := filepath.Join(dir, "db")
+	ents, err := os.ReadDir(dbDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var genFile string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
+			genFile = e.Name()
+			break
+		}
+	}
+	if genFile == "" {
+		t.Fatal("no generated .go file to track")
+	}
+	genPath := filepath.Join(dbDir, genFile)
+	orig, err := os.ReadFile(genPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(genPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(dbDir, "foreign.go.tmp")
+	if err := os.WriteFile(foreign, []byte("foreign"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// Change the schema so the package is rewritten, then make the lock
+	// write fail by putting a directory at the lock path.
+	if err := os.WriteFile(filepath.Join(mig, "001.sql"), []byte("CREATE TABLE t (id int PRIMARY KEY, extra text);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "schema.lock")
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lockPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"gen", "-config", cfgPath}, &out, &errb); code == 0 {
+		t.Fatal("gen with a directory at the lock path must fail")
+	}
+	if _, err := os.Stat(lockPath + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("lock .tmp residue left behind (err=%v)", err)
+	}
+	if info, err := os.Stat(lockPath); err != nil || !info.IsDir() {
+		t.Errorf("lock path should still be the directory (err=%v)", err)
+	}
+	if data, err := os.ReadFile(foreign); err != nil || string(data) != "foreign" {
+		t.Errorf("foreign .go.tmp = %q, %v; want it untouched", data, err)
+	}
+	data, err := os.ReadFile(genPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(orig) {
+		t.Errorf("%s was not restored to its pre-gen content", genFile)
+	}
+	if info, err := os.Stat(genPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%s perm = %v, %v; want the recorded 0600", genFile, info, err)
 	}
 }

@@ -151,8 +151,26 @@ func (i *Interval) UnmarshalText(b []byte) error {
 
 // MarshalJSON writes {"empty":true}, null for an SQL NULL, or the bounds. The
 // field names are part of the public contract (snake_case, unlike the Go
-// fields of Range).
+// fields of Range). An inclusive bound on an unbounded side is an error, as
+// UnmarshalJSON rejects it: marshaling must not produce unreadable output.
 func (r Range[T]) MarshalJSON() ([]byte, error) {
+	// Checked for every state, including Null and Empty, whose early
+	// returns below would otherwise silently drop the flags while
+	// UnmarshalJSON rejects the same combination.
+	if r.Lower == nil && r.LowerInc {
+		return nil, fmt.Errorf("qt: range lower bound is inclusive but unbounded")
+	}
+	if r.Upper == nil && r.UpperInc {
+		return nil, fmt.Errorf("qt: range upper bound is inclusive but unbounded")
+	}
+	// A Null or Empty range must not carry bounds: the forms below would drop
+	// them silently, while UnmarshalJSON rejects bounds on an empty range.
+	if (r.Null || r.Empty) && (r.Lower != nil || r.Upper != nil) {
+		if r.Null {
+			return nil, fmt.Errorf("qt: range is null but has bounds")
+		}
+		return nil, fmt.Errorf("qt: range is empty but has bounds")
+	}
 	switch {
 	case r.Null:
 		return []byte("null"), nil
@@ -187,15 +205,20 @@ func (r *Range[T]) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
-	if v.Empty {
-		*r = Range[T]{Empty: true}
-		return nil
-	}
+	// Checked before the empty case: {"empty":true,"lower_inc":true} with no
+	// lower bound is still the contradictory state UnmarshalJSON rejects.
 	if v.Lower == nil && v.LowerInc {
 		return fmt.Errorf("qt: range lower bound is inclusive but unbounded")
 	}
 	if v.Upper == nil && v.UpperInc {
 		return fmt.Errorf("qt: range upper bound is inclusive but unbounded")
+	}
+	if v.Empty {
+		if v.Lower != nil || v.Upper != nil {
+			return fmt.Errorf("qt: range is empty but has bounds")
+		}
+		*r = Range[T]{Empty: true}
+		return nil
 	}
 	*r = Range[T]{Lower: v.Lower, Upper: v.Upper, LowerInc: v.LowerInc, UpperInc: v.UpperInc}
 	return nil

@@ -95,6 +95,10 @@ func (c *Cache) Render(d Dialect, shape any, build func() Statement) (Stmt, erro
 		close(f.done)
 	}()
 	f.err = fmt.Errorf("%w: cache build did not finish", ErrShape) // replaced below unless build panics
+	if build == nil {
+		f.err = fmt.Errorf("%w: nil cache build function", ErrShape)
+		return Stmt{}, f.err
+	}
 	st, err := Render(d, build())
 	if err != nil {
 		f.err = err
@@ -150,7 +154,7 @@ func (n namedStmt) render(b *builder) {
 		b.fail(fmt.Errorf("%w: query name %q", ErrInvalidIdent, n.name))
 		return
 	}
-	if n.s == nil {
+	if isTypedNil(n.s) {
 		b.fail(fmt.Errorf("%w: nil statement", ErrShape))
 		return
 	}

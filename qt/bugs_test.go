@@ -1,0 +1,698 @@
+package qt
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
+	"testing"
+	"time"
+	_ "time/tzdata"
+)
+
+func ip(v int) *int { return &v }
+
+// 1. TimeOfDay.On must place wall-clock components, not add a duration to
+// midnight (which shifts across a DST transition).
+func TestTimeOfDayOnDST(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2024-03-10 springs forward 02:00 -> 03:00.
+	got := TimeOfDayOf(4, 30, 15, 123000).On(DateOf(2024, time.March, 10), loc)
+	if got.Hour() != 4 || got.Minute() != 30 || got.Second() != 15 || got.Nanosecond() != 123000000 {
+		t.Fatalf("On across spring-forward = %v, want 04:30:15.123", got)
+	}
+	// 24:00:00 normalises to the next midnight.
+	end := TimeOfDayOf(24, 0, 0, 0).On(DateOf(2024, time.March, 10), loc)
+	want := time.Date(2024, time.March, 11, 0, 0, 0, 0, loc)
+	if !end.Equal(want) || end.Day() != 11 || end.Hour() != 0 {
+		t.Fatalf("24:00 On = %v, want %v", end, want)
+	}
+	// Fall-back day likewise keeps the wall clock.
+	got = TimeOfDayOf(4, 30, 0, 0).On(DateOf(2024, time.November, 3), loc)
+	if got.Hour() != 4 || got.Minute() != 30 {
+		t.Fatalf("On across fall-back = %v, want 04:30", got)
+	}
+}
+
+// 1b. TimeOfDay.On follows PostgreSQL for nonexistent and ambiguous wall
+// times, where Go's time.Date diverges.
+func TestTimeOfDayOnPGDSTSemantics(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spring-forward gap: 02:30 does not exist on 2024-03-10; PostgreSQL
+	// shifts it forward past the gap to 03:30 -04:00 (Go gives 01:30 -05:00).
+	gap := TimeOfDayOf(2, 30, 0, 0).On(DateOf(2024, time.March, 10), loc)
+	if gap.Hour() != 3 || gap.Minute() != 30 {
+		t.Fatalf("gap 02:30 On = %v, want 03:30", gap)
+	}
+	if _, off := gap.Zone(); off != -4*3600 {
+		t.Fatalf("gap 02:30 offset = %d, want -14400 (-04:00)", off)
+	}
+	if want := time.Date(2024, time.March, 10, 7, 30, 0, 0, time.UTC); !gap.Equal(want) {
+		t.Fatalf("gap 02:30 instant = %v, want %v", gap, want)
+	}
+	// Fall-back ambiguity: 01:30 occurs twice on 2024-11-03; PostgreSQL
+	// chooses the second (standard) occurrence, 01:30 -05:00 (Go gives -04:00).
+	amb := TimeOfDayOf(1, 30, 0, 0).On(DateOf(2024, time.November, 3), loc)
+	if amb.Hour() != 1 || amb.Minute() != 30 {
+		t.Fatalf("ambiguous 01:30 On = %v, want 01:30", amb)
+	}
+	if _, off := amb.Zone(); off != -5*3600 {
+		t.Fatalf("ambiguous 01:30 offset = %d, want -18000 (-05:00, second occurrence)", off)
+	}
+	if want := time.Date(2024, time.November, 3, 6, 30, 0, 0, time.UTC); !amb.Equal(want) {
+		t.Fatalf("ambiguous 01:30 instant = %v, want %v", amb, want)
+	}
+	// Unambiguous times are unchanged.
+	if got := TimeOfDayOf(4, 30, 0, 0).On(DateOf(2024, time.March, 10), loc); got.Hour() != 4 || got.Minute() != 30 {
+		t.Fatalf("unambiguous 04:30 On = %v, want 04:30", got)
+	}
+	if got := TimeOfDayOf(4, 30, 0, 0).On(DateOf(2024, time.November, 3), loc); got.Hour() != 4 || got.Minute() != 30 {
+		t.Fatalf("unambiguous fall 04:30 On = %v, want 04:30", got)
+	}
+	// Lord Howe: 30-minute DST shifts.
+	lh, err := time.LoadLocation("Australia/Lord_Howe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Spring forward 2024-10-06 02:00 -> 02:30; 02:15 shifts to 02:45 +11:00.
+	gapLH := TimeOfDayOf(2, 15, 0, 0).On(DateOf(2024, time.October, 6), lh)
+	if gapLH.Hour() != 2 || gapLH.Minute() != 45 {
+		t.Fatalf("Lord Howe gap 02:15 On = %v, want 02:45", gapLH)
+	}
+	if _, off := gapLH.Zone(); off != 11*3600 {
+		t.Fatalf("Lord Howe gap offset = %d, want 39600 (+11:00)", off)
+	}
+	// Fall back 2024-04-07 02:00 -> 01:30; 01:45 is ambiguous and resolves
+	// to the second occurrence at +10:30.
+	ambLH := TimeOfDayOf(1, 45, 0, 0).On(DateOf(2024, time.April, 7), lh)
+	if ambLH.Hour() != 1 || ambLH.Minute() != 45 {
+		t.Fatalf("Lord Howe ambiguous 01:45 On = %v, want 01:45", ambLH)
+	}
+	if _, off := ambLH.Zone(); off != 10*3600+1800 {
+		t.Fatalf("Lord Howe ambiguous offset = %d, want 37800 (+10:30, second occurrence)", off)
+	}
+	// Infinite dates have no instant.
+	if got := TimeOfDayOf(1, 0, 0, 0).On(DateInfinity, loc); !got.IsZero() {
+		t.Errorf("On(DateInfinity) = %v, want zero time", got)
+	}
+	if got := TimeOfDayOf(1, 0, 0, 0).On(DateNegInfinity, loc); !got.IsZero() {
+		t.Errorf("On(DateNegInfinity) = %v, want zero time", got)
+	}
+}
+
+// 1c. 24:00:00 is 00:00:00 of the next day through the same PostgreSQL
+// gap/ambiguous logic, not Go's time.Date normalisation of the following
+// midnight (which disagrees at transitions that fall exactly on midnight).
+func TestTimeOfDayOn24MidnightTransitions(t *testing.T) {
+	cases := []struct {
+		locName string
+		day     Date
+		next    Date
+		wantUTC time.Time // the PostgreSQL result for 00:00:00 on next
+	}{
+		// Santiago springs forward at midnight: 00:00-01:00 on Sep 3 does
+		// not exist, so PG shifts it forward past the gap to 01:00 -03:00.
+		{"America/Santiago", DateOf(2023, time.September, 2), DateOf(2023, time.September, 3),
+			time.Date(2023, time.September, 3, 4, 0, 0, 0, time.UTC)},
+		// Havana falls back at midnight: 00:00 on Nov 5 occurs twice, and
+		// PG chooses the second, standard-time occurrence (-05:00).
+		{"America/Havana", DateOf(2023, time.November, 4), DateOf(2023, time.November, 5),
+			time.Date(2023, time.November, 5, 5, 0, 0, 0, time.UTC)},
+		// Apia skipped 2011-12-30 entirely (-10:00 -> +14:00): 24:00 on
+		// Dec 29 is 00:00 on Dec 31 +14:00.
+		{"Pacific/Apia", DateOf(2011, time.December, 29), DateOf(2011, time.December, 30),
+			time.Date(2011, time.December, 30, 10, 0, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		loc, err := time.LoadLocation(c.locName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := TimeOfDay(microsPerDay).On(c.day, loc)
+		if ref := TimeOfDay(0).On(c.next, loc); !got.Equal(ref) {
+			t.Errorf("%s: 24:00 On(%v) = %v, want 00:00 On(%v) = %v", c.locName, c.day, got, c.next, ref)
+		}
+		if !got.Equal(c.wantUTC) {
+			t.Errorf("%s: 24:00 On(%v) = %v (%v), want instant %v", c.locName, c.day, got, got.Format("2006-01-02 15:04:05 -0700 MST"), c.wantUTC)
+		}
+		if got.Location() != loc {
+			t.Errorf("%s: 24:00 On(%v) location = %v, want %v", c.locName, c.day, got.Location(), loc)
+		}
+	}
+	// The ordinary (non-transition) case is still the next midnight.
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := TimeOfDay(microsPerDay).On(DateOf(2024, time.March, 10), loc)
+	if want := time.Date(2024, time.March, 11, 0, 0, 0, 0, loc); !got.Equal(want) {
+		t.Errorf("ordinary 24:00 On = %v, want %v", got, want)
+	}
+	// Infinite dates stay infinite through the 24:00 route.
+	if got := TimeOfDay(microsPerDay).On(DateInfinity, loc); !got.IsZero() {
+		t.Errorf("24:00 On(DateInfinity) = %v, want zero time", got)
+	}
+}
+
+// 2. PostgreSQL emits zone offsets with seconds, e.g. -04:56:02.
+func TestTimestamptzOffsetWithSeconds(t *testing.T) {
+	want := time.Date(2024, 1, 1, 4, 56, 2, 0, time.UTC)
+	for _, in := range []string{
+		"2024-01-01 00:00:00-04:56:02",
+		"2024-01-01T00:00:00-04:56:02",
+	} {
+		var x Timestamptz
+		if err := x.Scan(in); err != nil {
+			t.Fatalf("Scan(%q): %v", in, err)
+		}
+		if !x.Time().Equal(want) {
+			t.Fatalf("Scan(%q) = %v, want %v", in, x.Time(), want)
+		}
+		var y Timestamptz
+		if err := y.UnmarshalText([]byte(in)); err != nil || !y.Time().Equal(want) {
+			t.Fatalf("UnmarshalText(%q) = %v %v", in, y, err)
+		}
+		var b Timestamptz
+		if err := b.Scan([]byte(in)); err != nil || !b.Time().Equal(want) {
+			t.Fatalf("Scan([]byte(%q)) = %v %v", in, b, err)
+		}
+	}
+	var x Timestamptz
+	if err := x.Scan("2024-01-01 12:00:00.123456789+05:30:15"); err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2024, 1, 1, 6, 29, 45, 123456789, time.UTC); !x.Time().Equal(want) {
+		t.Fatalf("fractional offset-seconds = %v, want %v", x.Time(), want)
+	}
+}
+
+// 3. PostgreSQL has no year 0, AD or BC.
+func TestYearZeroRejected(t *testing.T) {
+	for _, in := range []string{"0000-01-01", "0000-01-01 BC"} {
+		if _, err := ParseDate(in); err == nil {
+			t.Errorf("ParseDate(%q) accepted", in)
+		}
+	}
+	var lt LocalTime
+	for _, in := range []string{"0000-01-01 00:00:00", "0000-01-01T00:00:00 BC"} {
+		if err := lt.Scan(in); err == nil {
+			t.Errorf("LocalTime.Scan(%q) accepted", in)
+		}
+		if err := lt.UnmarshalText([]byte(in)); err == nil {
+			t.Errorf("LocalTime.UnmarshalText(%q) accepted", in)
+		}
+	}
+	var ts Timestamptz
+	for _, in := range []string{"0000-01-01 00:00:00+00", "0000-01-01 00:00:00+00 BC"} {
+		if err := ts.Scan(in); err == nil {
+			t.Errorf("Timestamptz.Scan(%q) accepted", in)
+		}
+		if err := ts.UnmarshalText([]byte(in)); err == nil {
+			t.Errorf("Timestamptz.UnmarshalText(%q) accepted", in)
+		}
+	}
+	// 1 BC is a real PostgreSQL date and still parses.
+	if _, err := ParseDate("0001-01-01 BC"); err != nil {
+		t.Errorf("ParseDate(0001 BC): %v", err)
+	}
+}
+
+// 4. Range JSON: marshaling must not emit what unmarshaling rejects, and the
+// inclusive-unbounded check runs before the empty early return.
+func TestRangeJSONInclusiveUnbounded(t *testing.T) {
+	for name, r := range map[string]Range[int]{
+		"lower":                {LowerInc: true},
+		"upper":                {UpperInc: true},
+		"empty lower":          {Empty: true, LowerInc: true},
+		"empty upper":          {Empty: true, UpperInc: true},
+		"null lower":           {Null: true, LowerInc: true},
+		"null upper":           {Null: true, UpperInc: true},
+		"null and empty lower": {Null: true, Empty: true, LowerInc: true},
+		// Bounds on a Null/Empty range must not be silently dropped either:
+		// {"empty":true} cannot carry them back.
+		"empty with lower":        {Empty: true, Lower: ip(1)},
+		"empty with upper":        {Empty: true, Upper: ip(5)},
+		"empty with both bounds":  {Empty: true, Lower: ip(1), Upper: ip(5)},
+		"null with lower":         {Null: true, Lower: ip(1)},
+		"null with upper":         {Null: true, Upper: ip(5)},
+		"null with both bounds":   {Null: true, Lower: ip(1), Upper: ip(5)},
+		"null and empty w/ lower": {Null: true, Empty: true, Lower: ip(1)},
+	} {
+		if _, err := json.Marshal(r); err == nil {
+			t.Errorf("%s: MarshalJSON of inclusive unbounded bound accepted", name)
+		}
+	}
+	// The same states via a multirange element are errors too.
+	mBad := Multirange[int]{{Empty: true, Lower: ip(1)}}
+	if _, err := json.Marshal(mBad); err == nil {
+		t.Error("Multirange MarshalJSON with empty-with-bounds element accepted")
+	}
+	// And plain (boundless) Null/Empty still marshal as before.
+	if b, err := json.Marshal(Range[int]{Empty: true}); err != nil || string(b) != `{"empty":true}` {
+		t.Errorf("empty MarshalJSON = %s %v", b, err)
+	}
+	if b, err := json.Marshal(Range[int]{Null: true}); err != nil || string(b) != `null` {
+		t.Errorf("null MarshalJSON = %s %v", b, err)
+	}
+	m := Multirange[int]{{Lower: ip(1), Upper: ip(2), LowerInc: true}, {LowerInc: true}}
+	if _, err := json.Marshal(m); err == nil {
+		t.Error("Multirange MarshalJSON with bad element accepted")
+	}
+	for _, in := range []string{
+		`{"empty":true,"lower_inc":true}`,
+		`{"empty":true,"upper_inc":true}`,
+		`{"empty":true,"lower":1}`,
+		`{"empty":true,"upper":5}`,
+		`{"empty":true,"lower":1,"upper":5,"lower_inc":true}`,
+		`{"empty":true,"lower":null,"upper":5}`,
+		`[{"empty":true,"lower_inc":true}]`,
+		`[{"empty":true,"lower":1}]`,
+	} {
+		var r Range[int]
+		if err := json.Unmarshal([]byte(in), &r); err == nil {
+			t.Errorf("%s accepted as Range", in)
+		}
+		var mm Multirange[int]
+		if err := json.Unmarshal([]byte(in), &mm); err == nil && in[0] == '[' {
+			t.Errorf("%s accepted as Multirange", in)
+		}
+	}
+	// Valid forms still round-trip.
+	r := Range[int]{Lower: ip(1), Upper: ip(5), LowerInc: true}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Range[int]
+	if err := json.Unmarshal(b, &back); err != nil || *back.Lower != 1 || *back.Upper != 5 || !back.LowerInc {
+		t.Fatalf("round trip: %s %+v %v", b, back, err)
+	}
+	var empty Range[int]
+	if err := json.Unmarshal([]byte(`{"empty":true}`), &empty); err != nil || !empty.Empty {
+		t.Fatalf("empty: %+v %v", empty, err)
+	}
+}
+
+// 5. A NULL element inside a multirange has no text form; Range.Value gives
+// Null precedence over Empty, and Multirange.Value follows it.
+func TestMultirangeValueNullElement(t *testing.T) {
+	good := Range[int]{Lower: ip(1), Upper: ip(2), LowerInc: true}
+	for name, m := range map[string]Multirange[int]{
+		"null element":           {good, {Null: true}},
+		"null and empty element": {good, {Null: true, Empty: true}},
+		"only null and empty":    {{Null: true, Empty: true}},
+	} {
+		if v, err := m.Value(); err == nil {
+			t.Errorf("%s: Value() = %v, want error", name, v)
+		}
+	}
+	// Range.Value itself: Null wins over Empty exactly as before.
+	if v, err := (Range[int]{Null: true, Empty: true}).Value(); err != nil || v != nil {
+		t.Fatalf("Range Null+Empty Value = %v %v, want nil,nil", v, err)
+	}
+	if s := (Range[int]{Null: true, Empty: true}).String(); s != "NULL" {
+		t.Fatalf("Range Null+Empty String = %q, want NULL", s)
+	}
+	// Ordinary elements (including an empty one) still encode.
+	v, err := Multirange[int]{good, {Empty: true}}.Value()
+	if err != nil || v == nil {
+		t.Fatalf("valid multirange Value = %v %v", v, err)
+	}
+	if s, _ := v.(string); s == "{(,)}" || s == "" {
+		t.Fatalf("valid multirange Value = %q", s)
+	}
+}
+
+// 6. RawJSON: invalid documents are rejected by Value and Scan; the zero
+// (nil) RawMessage keeps its JSON-null meaning.
+func TestRawJSONValidation(t *testing.T) {
+	for _, bad := range []string{`{`, `{"a":}`, `not json`, `{"a":1} trailing`} {
+		if _, err := (RawJSON{V: json.RawMessage(bad)}).Value(); err == nil {
+			t.Errorf("Value(%q) accepted", bad)
+		}
+		var r RawJSON
+		if err := r.Scan(bad); err == nil {
+			t.Errorf("Scan(string %q) accepted", bad)
+		}
+		if err := r.Scan([]byte(bad)); err == nil {
+			t.Errorf("Scan([]byte %q) accepted", bad)
+		}
+	}
+	// Empty wire data is not a JSON document either.
+	var r RawJSON
+	if err := r.Scan(""); err == nil {
+		t.Error("Scan(empty string) accepted")
+	}
+	if err := r.Scan([]byte{}); err == nil {
+		t.Error("Scan(empty []byte) accepted")
+	}
+	// Nil / zero keeps JSON-null semantics in Value and zero in Scan (SQL NULL).
+	if v, err := (RawJSON{}).Value(); err != nil || v != "null" {
+		t.Fatalf("zero RawJSON Value = %v %v, want \"null\"", v, err)
+	}
+	if v, err := (RawJSON{V: json.RawMessage{}}).Value(); err != nil || v != "null" {
+		t.Fatalf("empty RawJSON Value = %v %v, want \"null\" (zero-value semantics)", v, err)
+	}
+	r = RawJSON{V: json.RawMessage(`{"a":1}`)}
+	if err := r.Scan(nil); err != nil || r.V != nil {
+		t.Fatalf("Scan(nil) = %+v %v, want zero", r, err)
+	}
+	// Error quoting is truncated for long documents: a multi-megabyte
+	// invalid input must not produce a multi-megabyte error. (json.Valid
+	// still scans the whole document.)
+	longBad := strings.Repeat("x", 1<<20)
+	if _, err := (RawJSON{V: json.RawMessage(longBad)}).Value(); err == nil || len(err.Error()) > 200 || !strings.Contains(err.Error(), "truncated") || !strings.Contains(err.Error(), "1048576") {
+		t.Errorf("Value(long invalid) error not truncated: %v", err)
+	}
+	var rl RawJSON
+	if err := rl.Scan(longBad); err == nil || len(err.Error()) > 200 || !strings.Contains(err.Error(), "truncated") {
+		t.Errorf("Scan(long invalid) error not truncated: %v", err)
+	}
+	if err := rl.Scan([]byte(longBad)); err == nil || len(err.Error()) > 200 {
+		t.Errorf("Scan([]byte long invalid) error not truncated: %v", err)
+	}
+	// Valid documents pass through unchanged, spacing included.
+	var ok RawJSON
+	if err := ok.Scan(`{ "a" : 1 }`); err != nil || string(ok.V) != `{ "a" : 1 }` {
+		t.Fatalf("Scan valid = %q %v", ok.V, err)
+	}
+	if v, err := ok.Value(); err != nil || v != `{ "a" : 1 }` {
+		t.Fatalf("Value valid = %v %v", v, err)
+	}
+	// Non-raw JSONB[T] still validates through encoding/json.
+	var typed JSONB[map[string]int]
+	if err := typed.Scan(`{bad`); err == nil {
+		t.Error("JSONB[map] Scan(invalid) accepted")
+	}
+}
+
+// 7. Interval rounding is ties-to-even (PostgreSQL's rint), and fractional
+// years round x12 to whole months with no spillover.
+func TestIntervalTiesToEvenAndFractionalYears(t *testing.T) {
+	// The PostgreSQL-style clock path rounds fractional seconds with rint
+	// (ties-to-even), on the fraction alone.
+	for in, want := range map[string]int64{ // microseconds past the hour / total
+		"01:00:00.0000005":  3600_000_000,
+		"01:00:00.0000015":  3600_000_000 + 2,
+		"01:00:00.0000025":  3600_000_000 + 2,
+		"00:00:01.0000015":  1_000_002,
+		"-00:00:00.0000005": 0,
+		"-00:00:00.0000015": -2,
+	} {
+		got, err := ParseInterval(in)
+		if err != nil || got.Micros != want {
+			t.Errorf("ParseInterval(%q) = %+v %v, want %d micros", in, got, err, want)
+		}
+	}
+	// The ISO 8601 path differs (verified against PostgreSQL): it splits
+	// integer/fraction, truncates the scaled fraction toward zero and only
+	// rounds up past 0.5, so an exact half microsecond stays down:
+	// 1.5->1, 3.5->3, 5.5->5, 7.5->7, 9.5->9 (even halves agree with rint).
+	for in, want := range map[string]int64{
+		"PT0.0000005S":  0,
+		"PT0.0000015S":  1,
+		"PT0.0000025S":  2,
+		"PT0.0000035S":  3,
+		"PT0.0000045S":  4,
+		"PT0.0000055S":  5,
+		"PT0.0000075S":  7,
+		"PT0.0000095S":  9,
+		"PT1.0000015S":  1_000_001,
+		"PT2.0000015S":  2_000_002,
+		"PT-0.0000015S": -1,
+		"PT-0.0000025S": -2,
+	} {
+		got, err := ParseInterval(in)
+		if err != nil || got.Micros != want {
+			t.Errorf("ParseInterval(%q) = %+v %v, want %d micros", in, got, err, want)
+		}
+	}
+	for in, want := range map[string]Interval{
+		"P0.05Y":                {Months: 1},  // 0.6 months rounds up
+		"P0.04Y":                {},           // 0.48 rounds down
+		"P0.55Y":                {Months: 7},  // 6.6 -> 7, no day spillover
+		"P0.533333333333333Y":   {Months: 6},  // 6.4 -> 6, no spillover
+		"P1.05Y":                {Months: 13}, // 12.6 -> 13
+		"P-0.05Y":               {Months: -1},
+		"P0.5416666666666666Y":  {Months: 6}, // exactly 6.5 -> even 6
+		"P0.4583333333333333Y":  {Months: 6}, // exactly 5.5 -> even 6
+		"P-0.5416666666666666Y": {Months: -6},
+		// Fractional months keep spilling into days, as before.
+		"P0.05M": {Days: 1, Micros: 12 * 3600_000_000},
+		"P1.5M":  {Months: 1, Days: 15},
+		"P0.5M":  {Days: 15},
+		// Fractional days (and week/month spillover through the same path)
+		// use AdjustFractDays' trunc-then-round-past-0.5 rule, not rint:
+		// the crafted tie below is exactly 1.5µs, so PG gives 1µs where
+		// ties-to-even would give 2µs. Exact fractions are unchanged.
+		"P0.000000000017361111111111111111D":  {Micros: 1},
+		"P-0.000000000017361111111111111111D": {Micros: -1},
+		"P1.5D":                               {Days: 1, Micros: 12 * 3600_000_000},
+		"P0.5D":                               {Micros: 12 * 3600_000_000},
+		"P-0.5D":                              {Micros: -12 * 3600_000_000},
+		"P1.5W":                               {Days: 10, Micros: 12 * 3600_000_000},
+	} {
+		got, err := ParseInterval(in)
+		if err != nil || got != want {
+			t.Errorf("ParseInterval(%q) = %+v %v, want %+v", in, got, err, want)
+		}
+	}
+}
+
+// 8. AddMonths saturates by sign for extreme shifts instead of overflowing
+// inside time.AddDate.
+func TestDateAddMonthsSaturation(t *testing.T) {
+	d := DateOf(2024, time.January, 15)
+	if got := d.AddMonths(math.MaxInt); got != DateInfinity {
+		t.Fatalf("AddMonths(MaxInt) = %v, want infinity", got)
+	}
+	if got := d.AddMonths(math.MinInt); got != DateNegInfinity {
+		t.Fatalf("AddMonths(MinInt) = %v, want -infinity", got)
+	}
+	if got := d.AddMonths(200_000_001); got != DateInfinity {
+		t.Fatalf("AddMonths(200M+1) = %v", got)
+	}
+	if got := d.AddMonths(-200_000_001); got != DateNegInfinity {
+		t.Fatalf("AddMonths(-200M-1) = %v", got)
+	}
+	if DateInfinity.AddMonths(math.MinInt) != DateInfinity || DateNegInfinity.AddMonths(math.MaxInt) != DateNegInfinity {
+		t.Fatal("infinite dates must stay infinite")
+	}
+	if got := d.AddMonths(14); got.String() != "2025-03-15" {
+		t.Fatalf("ordinary AddMonths = %v", got)
+	}
+}
+
+// 9. TimeOfDay.Scan(int64) rejects out-of-domain values; the constructor
+// saturates (and the parser still rejects, rather than saturating).
+func TestTimeOfDayScanInt64AndConstructor(t *testing.T) {
+	var tod TimeOfDay
+	for _, ok := range []int64{0, 1, 7 * 3600_000_000, microsPerDay} {
+		if err := tod.Scan(ok); err != nil || int64(tod) != ok {
+			t.Fatalf("Scan(%d) = %v %v", ok, tod, err)
+		}
+	}
+	tod = TimeOfDayOf(1, 2, 3, 0)
+	for _, bad := range []int64{-1, -3600_000_000, microsPerDay + 1, math.MaxInt64, math.MinInt64} {
+		if err := tod.Scan(bad); err == nil {
+			t.Errorf("Scan(%d) accepted", bad)
+		}
+		if tod != TimeOfDayOf(1, 2, 3, 0) {
+			t.Errorf("Scan(%d) mutated receiver to %v", bad, tod)
+		}
+	}
+	if got := TimeOfDayOf(25, 0, 0, 0); got != TimeOfDay(microsPerDay) {
+		t.Errorf("TimeOfDayOf(25h) = %v, want saturated 24:00:00", got)
+	}
+	if got := TimeOfDayOf(-1, 0, 0, 0); got != 0 {
+		t.Errorf("TimeOfDayOf(-1h) = %v, want saturated 00:00:00", got)
+	}
+	if got := TimeOfDayOf(math.MaxInt, 0, 0, 0); got != TimeOfDay(microsPerDay) {
+		t.Errorf("TimeOfDayOf(MaxInt h) = %v, want saturated max", got)
+	}
+	if got := TimeOfDayOf(math.MinInt, 0, 0, 0); got != 0 {
+		t.Errorf("TimeOfDayOf(MinInt h) = %v, want saturated 0", got)
+	}
+	// Mixed-sign extremes cancel exactly before saturating: per-term
+	// clamping would return 00:00:00 for the first of these (true total
+	// ~6e16 microseconds, past the end of the day).
+	if got := TimeOfDayOf(3000000000, -179000000000, 0, 0); got != TimeOfDay(microsPerDay) {
+		t.Errorf("TimeOfDayOf(3e9, -179e9, 0, 0) = %v, want saturated 24:00:00", got)
+	}
+	if got := TimeOfDayOf(-3000000000, 179000000000, 0, 0); got != 0 {
+		t.Errorf("TimeOfDayOf(-3e9, 179e9, 0, 0) = %v, want saturated 00:00:00", got)
+	}
+	// Exact cancellation to an ordinary time of day.
+	if got := TimeOfDayOf(1_000_000_000, -59_999_999_940, 0, 0); got != TimeOfDayOf(1, 0, 0, 0) {
+		t.Errorf("TimeOfDayOf exact cancellation = %v, want 01:00:00", got)
+	}
+	// Fast path (all components within ±1e7): exact and allocation-free, and
+	// the boundary values saturate exactly as the big.Int path does. The
+	// mixed-sign extremes above exceed 1e7 and exercise the big.Int path.
+	if a := testing.AllocsPerRun(1000, func() { _ = TimeOfDayOf(12, 34, 56, 789012) }); a != 0 {
+		t.Errorf("TimeOfDayOf ordinary input allocates %v times per run, want 0 (fast path)", a)
+	}
+	if got := TimeOfDayOf(9_999_999, 0, 0, 0); got != TimeOfDay(microsPerDay) {
+		t.Errorf("TimeOfDayOf(9999999h) = %v, want saturated 24:00:00", got)
+	}
+	if got := TimeOfDayOf(-9_999_999, 0, 0, 0); got != 0 {
+		t.Errorf("TimeOfDayOf(-9999999h) = %v, want saturated 00:00:00", got)
+	}
+	for _, bad := range []string{"25:00:00", "99:00:00", "24:00:01", "24:01:00", "24:00:00.000001", "23:59:60.000001", "23:59:60.5", "23:59:60.1", "23:59:61"} {
+		if _, err := ParseTimeOfDay(bad); err == nil {
+			t.Errorf("ParseTimeOfDay(%q) accepted (saturation must not mask it)", bad)
+		}
+	}
+	if v, err := ParseTimeOfDay("24:00:00"); err != nil || v != TimeOfDay(microsPerDay) {
+		t.Errorf("ParseTimeOfDay(24:00:00) = %v %v", v, err)
+	}
+	// A leap second is accepted whenever the total stays within the day:
+	// PostgreSQL normalises 12:00:60.5 to 12:01:00.5 (it rejects only totals
+	// past 24:00:00, tested above), and 23:59:60 with a zero fraction is
+	// exactly 24:00:00.
+	for in, want := range map[string]TimeOfDay{
+		"23:59:60":        TimeOfDay(microsPerDay),
+		"23:59:60.000000": TimeOfDay(microsPerDay),
+		"12:00:60.5":      TimeOfDayOf(12, 1, 0, 500_000),
+		"12:00:60":        TimeOfDayOf(12, 1, 0, 0),
+		"00:00:60.000001": TimeOfDayOf(0, 1, 0, 1),
+		"00:00:60.000000": TimeOfDayOf(0, 1, 0, 0),
+		"01:02:60.123456": TimeOfDayOf(1, 3, 0, 123_456),
+		"12:00:60.000001": TimeOfDayOf(12, 1, 0, 1),
+		"23:58:60.999999": TimeOfDayOf(23, 59, 0, 999_999),
+	} {
+		if v, err := ParseTimeOfDay(in); err != nil || v != want {
+			t.Errorf("ParseTimeOfDay(%q) = %v %v, want %v", in, v, err, want)
+		}
+	}
+	if v, err := ParseTimeOfDay("12:00:60.5"); err != nil || v.String() != "12:01:00.5" {
+		t.Errorf("ParseTimeOfDay(12:00:60.5) = %v %v, want 12:01:00.5", v, err)
+	}
+	if v, err := ParseTimeOfDay("00:00:60.000001"); err != nil || v.String() != "00:01:00.000001" {
+		t.Errorf("ParseTimeOfDay(00:00:60.000001) = %v %v, want 00:01:00.000001", v, err)
+	}
+}
+
+// 10. ID domain 0 <= n < 2^48 is enforced by Value and Scan (ints and integer
+// strings); QLXArg stays unchecked by design.
+func TestIDDomainEnforced(t *testing.T) {
+	const maxID = int64(1) << 48
+	for _, n := range []int64{-1, -100, maxID, maxID + 1, math.MaxInt64, math.MinInt64} {
+		if _, err := IDOf[spaceA](n).Value(); !errors.Is(err, ErrIDRange) {
+			t.Errorf("IDOf(%d).Value error = %v, want ErrIDRange", n, err)
+		}
+		id := IDOf[spaceA](7)
+		if err := id.Scan(n); !errors.Is(err, ErrIDRange) {
+			t.Errorf("Scan(int64 %d) error = %v, want ErrIDRange", n, err)
+		}
+		if id.Int64() != 7 {
+			t.Errorf("Scan(int64 %d) mutated receiver to %d", n, id.Int64())
+		}
+	}
+	for _, n := range []int64{0, 1, maxID - 1} {
+		if v, err := IDOf[spaceA](n).Value(); err != nil || v != n {
+			t.Errorf("IDOf(%d).Value = %v %v", n, v, err)
+		}
+	}
+	var id ID[spaceA]
+	if err := id.Scan(int32(-1)); !errors.Is(err, ErrIDRange) {
+		t.Errorf("Scan(int32 -1) = %v, want ErrIDRange", err)
+	}
+	if err := id.Scan(int(42)); err != nil || id.Int64() != 42 {
+		t.Errorf("Scan(int 42) = %v %v", id, err)
+	}
+	// "999999999999999999" fits int64 but exceeds the domain;
+	// "99999999999999999999" overflows int64 entirely and must still be
+	// ErrIDRange, not a wrapped strconv range error.
+	for _, s := range []string{"-1", "281474976710656", "999999999999999999", "99999999999999999999", "-99999999999999999999", "9223372036854775807", "9223372036854775808"} {
+		if err := id.Scan(s); !errors.Is(err, ErrIDRange) {
+			t.Errorf("Scan(%q) = %v, want ErrIDRange", s, err)
+		}
+		if err := id.Scan([]byte(s)); !errors.Is(err, ErrIDRange) {
+			t.Errorf("Scan([]byte %q) = %v, want ErrIDRange", s, err)
+		}
+	}
+	// A long malformed numeric string must not produce an unbounded %q error:
+	// the preview is truncated (first 80 bytes plus total length) while still
+	// wrapping ErrIDRange, for both string and []byte sources.
+	longNumeric := strings.Repeat("9", 10000)
+	for name, src := range map[string]any{"string": longNumeric, "[]byte": []byte(longNumeric)} {
+		id = IDOf[spaceA](7)
+		err := id.Scan(src)
+		if !errors.Is(err, ErrIDRange) {
+			t.Errorf("Scan(long numeric %s) = %v, want ErrIDRange", name, err)
+		}
+		if err != nil && (len(err.Error()) > 200 || !strings.Contains(err.Error(), "truncated") || !strings.Contains(err.Error(), "10000")) {
+			t.Errorf("Scan(long numeric %s) error not truncated/bounded: %q...", name, err.Error()[:min(60, len(err.Error()))])
+		}
+		if id.Int64() != 7 {
+			t.Errorf("Scan(long numeric %s) mutated receiver to %d", name, id.Int64())
+		}
+	}
+	// The syntax-error branch truncates too (its wrapped strconv error is
+	// bounded as well, so the total stays well under 500 bytes for a
+	// 10000-byte input).
+	id = IDOf[spaceA](7)
+	if err := id.Scan(strings.Repeat("x", 10000)); err == nil || len(err.Error()) > 500 || !strings.Contains(err.Error(), "truncated") {
+		t.Errorf("Scan(long non-numeric) error not truncated/bounded (len %d): %v", len(err.Error()), err)
+	}
+	if err := id.Scan("42"); err != nil || id.Int64() != 42 {
+		t.Errorf("Scan(\"42\") = %v %v", id, err)
+	}
+	if err := id.Scan([]byte("43")); err != nil || id.Int64() != 43 {
+		t.Errorf("Scan([]byte \"43\") = %v %v", id, err)
+	}
+	// QLXArg has no error channel: unchecked, and must not panic.
+	if got := IDOf[spaceA](-5).QLXArg(); got != int64(-5) {
+		t.Errorf("QLXArg out-of-domain = %v, want raw -5", got)
+	}
+	// Null[ID].Value propagates the range error.
+	if _, err := Some(IDOf[spaceA](maxID)).Value(); !errors.Is(err, ErrIDRange) {
+		t.Errorf("Null[ID].Value out-of-domain = %v, want ErrIDRange", err)
+	}
+}
+
+// 11. LocalTime.Value keeps nanoseconds (9 digits) so it agrees with String.
+func TestLocalTimeValueNanoseconds(t *testing.T) {
+	lt := LocalTime(time.Date(2024, time.February, 29, 1, 2, 3, 123456789, time.UTC))
+	v, err := lt.Value()
+	if err != nil || v != "2024-02-29 01:02:03.123456789" {
+		t.Fatalf("Value = %v %v", v, err)
+	}
+	var back LocalTime
+	if err := back.Scan(v.(string)); err != nil || back != lt {
+		t.Fatalf("Value round trip: %v %v (was %v)", back, err, lt)
+	}
+	// Microsecond-exact values still trim to 6 digits via the .999 form;
+	// no existing test asserted the old truncation itself (see
+	// localtime_inf_test.go, whose input is microsecond-exact).
+	lt6 := LocalTime(time.Date(2024, time.February, 29, 23, 59, 59, 999999000, time.UTC))
+	if v, _ := lt6.Value(); v != "2024-02-29 23:59:59.999999" {
+		t.Fatalf("micro Value = %v", v)
+	}
+}
+
+// 12. Infinite dates have no instant in any location.
+func TestDateInInfinite(t *testing.T) {
+	loc := time.FixedZone("x", -5*3600)
+	if got := DateInfinity.In(loc); !got.IsZero() {
+		t.Errorf("DateInfinity.In = %v, want zero time", got)
+	}
+	if got := DateNegInfinity.In(loc); !got.IsZero() {
+		t.Errorf("DateNegInfinity.In = %v, want zero time", got)
+	}
+	if DateInfinity.Time().IsZero() != true || DateNegInfinity.Time().IsZero() != true {
+		t.Error("Time() of infinities must stay zero (unchanged)")
+	}
+	d := DateOf(2024, time.March, 10)
+	got := d.In(loc)
+	if got.Day() != 10 || got.Hour() != 0 || got.Location() != loc {
+		t.Fatalf("finite In = %v", got)
+	}
+}

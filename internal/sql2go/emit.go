@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/noobmaisfier/qlx/internal/codegen"
 )
@@ -196,7 +197,11 @@ func (c *conv) varName(alias string) string {
 		}
 	}
 	n := b.String()
-	if n == "" || unicode.IsDigit(rune(n[0])) {
+	// Test the first rune, not the first byte: an alias starting with a
+	// multi-byte digit (e.g. Arabic-Indic U+0660) is no more a Go identifier
+	// start than an ASCII digit is.
+	first, _ := utf8.DecodeRuneInString(n)
+	if n == "" || unicode.IsDigit(first) {
 		n = "t" + n
 	}
 	for goKeywords[n] || c.used[n] {
@@ -281,20 +286,25 @@ func colVal(b binding, col codegen.ColumnName) val {
 }
 
 func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error) {
-	var qual, col string
+	var schema, qual, col string
 	switch len(fields) {
 	case 1:
 		col = fields[0]
 	case 2:
 		qual, col = fields[0], fields[1]
 	case 3:
-		qual, col = fields[1], fields[2]
+		// schema.table.column: the schema disambiguates same-named tables
+		// in different schemas, which PostgreSQL accepts.
+		schema, qual, col = fields[0], fields[1], fields[2]
 	default:
 		return val{}, c.unsupported(n, "column reference "+strings.Join(fields, "."), "")
 	}
 	for s := sc; s != nil; s = s.parent {
 		var found []val
 		for _, b := range s.b {
+			if schema != "" && b.tbl.Schema != schema {
+				continue
+			}
 			if qual != "" && b.qual != qual {
 				continue
 			}
@@ -322,7 +332,18 @@ func (c *conv) constant(f map[string]any) (*litv, error) {
 		return &litv{kind: "int", text: strconv.FormatInt(int64(x), 10)}, nil
 	}
 	if v, ok := f["fval"].(map[string]any); ok {
-		return &litv{kind: "float", text: str(v, "fval")}, nil
+		t := str(v, "fval")
+		// pg_query spells integers beyond int32 (no ival) as an fval, but
+		// the token is still an integer: "2147483648" is not fractional.
+		if isIntegerToken(t) {
+			if n, err := strconv.ParseInt(t, 10, 64); err == nil {
+				// Canonicalise: "010" verbatim would be Go octal, and
+				// "02147483648" is a decimal on the PostgreSQL side.
+				return &litv{kind: "int", text: strconv.FormatInt(n, 10)}, nil
+			}
+			// Beyond int64 PostgreSQL makes it numeric; keep the float path.
+		}
+		return &litv{kind: "float", text: t}, nil
 	}
 	if v, ok := f["sval"].(map[string]any); ok {
 		return &litv{kind: "str", text: str(v, "sval")}, nil
@@ -337,7 +358,13 @@ func (c *conv) constant(f map[string]any) (*litv, error) {
 			x, _ := v["ival"].(float64)
 			return &litv{kind: "int", text: strconv.FormatInt(int64(x), 10)}, nil
 		case "Float":
-			return &litv{kind: "float", text: str(v, "fval")}, nil
+			t := str(v, "fval")
+			if isIntegerToken(t) {
+				if n, err := strconv.ParseInt(t, 10, 64); err == nil {
+					return &litv{kind: "int", text: strconv.FormatInt(n, 10)}, nil
+				}
+			}
+			return &litv{kind: "float", text: t}, nil
 		case "String":
 			return &litv{kind: "str", text: str(v, "sval")}, nil
 		case "Null":
@@ -345,6 +372,27 @@ func (c *conv) constant(f map[string]any) (*litv, error) {
 		}
 	}
 	return nil, c.unsupported(f, "constant", "")
+}
+
+// isIntegerToken reports whether s is a plain integer token: an optional
+// minus followed by one or more ASCII digits.
+func isIntegerToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[0] == '-' {
+		i++
+	}
+	if i == len(s) {
+		return false
+	}
+	for ; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 var nonStringGo = func(t string) bool {

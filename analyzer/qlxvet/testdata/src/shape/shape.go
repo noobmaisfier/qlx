@@ -131,6 +131,8 @@ func locks() {
 	use(q.Select(Users.Email).From(Users).GroupBy(Users.Email).ForShare())                                    // want `V028 FOR SHARE is not allowed with GROUP BY clause`
 	use(q.Select(Users.Email).From(Users).GroupBy(Users.Email).Having(q.CountAll().Gt(1)).ForNoKeyUpdate())   // want `V028 FOR NO KEY UPDATE is not allowed with GROUP BY clause`
 	use(q.Select(q.CountAll()).From(Users).ForUpdate())                                                       // want `V028 FOR UPDATE is not allowed with aggregate functions`
+	use(q.Select(q.MaxN(Users.Nickname)).From(Users).ForUpdate())                                             // want `V028 FOR UPDATE is not allowed with aggregate functions`
+	use(q.Select(q.MinN(Users.Nickname)).From(Users).ForUpdate())                                             // want `V028 FOR UPDATE is not allowed with aggregate functions`
 	use(q.Select(Users.ID, q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))).From(Users).ForKeyShare()) // want `V028 FOR KEY SHARE is not allowed with window functions`
 	use(q.Select(Users.ID).From(Users).Where(Users.ID.In(1, 2)).ForUpdate().SkipLocked())                     // fine
 }

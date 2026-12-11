@@ -504,6 +504,13 @@ func (c *conv) funcCall(f map[string]any) (val, error) {
 		return val{}, c.unsupported(f, name+" of a "+a.goT+" column", "use qlx.Sum* / Avg* by hand")
 	case "min", "max":
 		fnm := map[string]string{"min": "Min", "max": "Max"}[name]
+		if _, nullable := inner(a.goT); nullable {
+			// q.Min/q.Max over an Operand[qt.Null[T]] would infer
+			// AggExpr[qt.Null[qt.Null[T]]]; MinN/MaxN take the
+			// already-nullable operand and keep qt.Null[T]. SQL
+			// min/max ignore NULL inputs, so semantics match.
+			fnm += "N"
+		}
 		return agg(fnm, "qt.Null["+in+"]", a.fam)
 	case "lower", "upper":
 		if a.fam != "text" {

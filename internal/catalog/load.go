@@ -1,23 +1,53 @@
 package catalog
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/noobmaisfier/qlx/internal/pgtool"
 )
 
-var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*$`)
+// FingerprintVersionCurrent is the fingerprint algorithm version written by
+// Load into every freshly read schema. A lock written before versioning
+// existed (no field in the file, marked 1 by ParseLock) holds fingerprints
+// from the old algorithm: codegen refuses it outright (forcing a clean live
+// regeneration to the current version) rather than emitting a Spec whose
+// embedded SQL could never reproduce those fingerprints. A version newer
+// than this is likewise refused.
+const FingerprintVersionCurrent = 2
 
 // FingerprintSQL returns one row (table, hash) per relation in the schemas
 // passed as $1::text[]. The hash covers every column's name, type,
-// nullability, default, identity and generation, so any change that could
-// break a generated query changes it. The same text is embedded in generated
-// code, which is how VerifySchema compares only the tables an application
-// uses. $1 must be bound as a text[] parameter.
+// nullability, default, identity, generation and (for views) updatability,
+// plus the relation kind, the view's updatability and every primary-key,
+// unique, foreign-key and exclusion constraint (name, validated/deferrable
+// state, ON DELETE / ON MATCH actions (confdeltype/confmatchtype), columns
+// and, for foreign keys, the referenced schema, table and columns), so any
+// change that could break a generated query changes it. The same text is
+// embedded in generated code, which is how VerifySchema compares only the
+// tables an application uses. $1 must be bound as a text[] parameter. The
+// (tbl, fp) two-column shape is the contract pgxexec.VerifySchema scans, so
+// it is kept unchanged.
+//
+// Version 2 of the hash input separates fields with chr(31) (unit
+// separator) and records (columns, constraints, top-level segments) with
+// chr(30) (record separator) instead of punctuation that identifiers can
+// commonly contain. That makes accidental collisions practically
+// impossible, but it is not a proof: quoted identifiers can contain
+// control bytes, so a crafted identifier containing chr(30) or chr(31)
+// could shift a field boundary and collide with a different schema.
+// Function calls are pg_catalog-qualified so a search_path cannot shadow
+// them.
+//
+// Deliberately NOT hashed: the ON UPDATE action (confupdtype), exclusion
+// operators and opclasses, and NULLS NOT DISTINCT
+// (pg_index.indnullsnotdistinct). The generated code does not rely on any
+// of them, so a change to one of them alone does not — and need not —
+// change the fingerprint.
 //
 // Types are named by their schema and typname, not by format_type: format_type
 // leaves out the schema of a type visible on the search_path, so the same
@@ -25,9 +55,24 @@ var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*$`)
 // application whose search_path does not include (say) the schema that holds
 // citext or an enum.
 const FingerprintSQL = `SELECT n.nspname || '.' || c.relname AS tbl,
-       COALESCE(md5(string_agg(a.attname || ':' || tn.nspname || '.' || t.typname || '(' || a.atttypmod || ')' || ':' ||
-           (a.attnotnull AND COALESCE(nn.convalidated, true))::text || ':' || a.atthasdef::text || ':' || a.attidentity::text || ':' ||
-           a.attgenerated::text, ',' ORDER BY a.attnum) FILTER (WHERE a.attnum IS NOT NULL)), md5('')) AS fp
+       pg_catalog.md5(c.relkind::text || pg_catalog.chr(30) ||
+           (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_relation_is_updatable(c.oid, true)::text ELSE '0' END) || pg_catalog.chr(30) ||
+           COALESCE(pg_catalog.string_agg(a.attname || pg_catalog.chr(31) || tn.nspname || pg_catalog.chr(31) || t.typname || pg_catalog.chr(31) || a.atttypmod::text || pg_catalog.chr(31) ||
+            (a.attnotnull AND COALESCE(nn.convalidated, true))::text || pg_catalog.chr(31) || a.atthasdef::text || pg_catalog.chr(31) || a.attidentity::text || pg_catalog.chr(31) ||
+            a.attgenerated::text || pg_catalog.chr(31) ||
+            (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, true) ELSE false END)::text, pg_catalog.chr(30) ORDER BY a.attnum) FILTER (WHERE a.attnum IS NOT NULL), '') || pg_catalog.chr(30) ||
+           COALESCE((SELECT pg_catalog.string_agg(co.conname || pg_catalog.chr(31) || co.contype::text || pg_catalog.chr(31) || co.convalidated::text || pg_catalog.chr(31) ||
+                    co.condeferrable::text || pg_catalog.chr(31) || co.condeferred::text || pg_catalog.chr(31) || co.confdeltype::text || pg_catalog.chr(31) || co.confmatchtype::text || pg_catalog.chr(31) ||
+                    COALESCE((SELECT pg_catalog.string_agg(a2.attname, pg_catalog.chr(31) ORDER BY u.ord)
+                              FROM pg_catalog.unnest(co.conkey) WITH ORDINALITY u(attnum, ord)
+                              JOIN pg_attribute a2 ON a2.attrelid = co.conrelid AND a2.attnum = u.attnum), '') || pg_catalog.chr(31) ||
+                    COALESCE((SELECT n2.nspname || pg_catalog.chr(31) || c2.relname
+                              FROM pg_class c2 JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
+                              WHERE c2.oid = co.confrelid), '') || pg_catalog.chr(31) ||
+                    COALESCE((SELECT pg_catalog.string_agg(a3.attname, pg_catalog.chr(31) ORDER BY u2.ord)
+                              FROM pg_catalog.unnest(co.confkey) WITH ORDINALITY u2(attnum, ord)
+                              JOIN pg_attribute a3 ON a3.attrelid = co.confrelid AND a3.attnum = u2.attnum), ''), pg_catalog.chr(30) ORDER BY co.conname, co.oid)
+             FROM pg_constraint co WHERE co.conrelid = c.oid AND co.contype IN ('p', 'u', 'f', 'x')), '')) AS fp
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
@@ -40,12 +85,16 @@ LEFT JOIN LATERAL (
     ORDER BY cnn.oid LIMIT 1
 ) nn ON true
 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname = ANY($1::text[]) AND NOT c.relispartition
-GROUP BY 1 ORDER BY 1`
+GROUP BY 1, c.oid, c.relkind ORDER BY 1`
 
 // textArray renders the schema list as an SQL text[] expression and the psql
 // variables that carry the names. The expression only names variables; psql
-// quotes their values, so no schema name is ever concatenated into a string
-// literal here. identRe still restricts what the config may contain.
+// quotes their values (:'name') as string literals, so no schema name is
+// ever concatenated into SQL text here and any name PostgreSQL accepts —
+// dashes, spaces, quotes, unicode — is safe. Names reach psql as separate
+// exec arguments (-v name=value, no shell), so the only names refused are
+// the empty name and names containing a NUL byte, which an exec argument
+// cannot carry.
 func textArray(schemas []string) (string, map[string]string, error) {
 	if len(schemas) == 0 {
 		return "ARRAY[]::text[]", nil, nil
@@ -53,8 +102,8 @@ func textArray(schemas []string) (string, map[string]string, error) {
 	parts := make([]string, len(schemas))
 	vars := make(map[string]string, len(schemas))
 	for i, s := range schemas {
-		if !identRe.MatchString(s) {
-			return "", nil, fmt.Errorf("schema name %q: only letters, digits, _ and $ are supported in the config", s)
+		if s == "" || strings.ContainsRune(s, '\x00') {
+			return "", nil, fmt.Errorf("schema name %q: empty or containing a NUL byte is not supported", s)
 		}
 		name := fmt.Sprintf("schema_%d", i)
 		vars[name] = s
@@ -166,8 +215,11 @@ const AllSchemas = "*"
 // schemas (pg_*, information_schema) and schemas that belong to an extension
 // (PostGIS's topology, for one) are left out. An empty schema is left out too:
 // it would add nothing, and a second schema changes how every name is built.
+// resolveSQL emits each schema name hex-encoded (UTF-8): the output is
+// parsed line by line, and a name containing a newline, or leading or
+// trailing spaces, would otherwise be mangled or split in two.
 const resolveSQL = `
-SELECT n.nspname FROM pg_namespace n
+SELECT encode(convert_to(n.nspname, 'UTF8'), 'hex') FROM pg_namespace n
 WHERE left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
   AND NOT EXISTS (SELECT 1 FROM pg_depend d
                   WHERE d.classid = 'pg_namespace'::regclass AND d.objid = n.oid AND d.deptype = 'e')
@@ -206,7 +258,15 @@ func ResolveSchemas(c pgtool.Conn, schemas, exclude []string) ([]string, error) 
 	}
 	var got []string
 	for _, line := range strings.Split(string(out), "\n") {
-		if name := strings.TrimSpace(line); name != "" && !skip[name] {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		raw, err := hex.DecodeString(line)
+		if err != nil {
+			return nil, fmt.Errorf("listing schemas: undecodable schema name %q", line)
+		}
+		if name := string(raw); name != "" && !skip[name] {
 			got = append(got, name)
 		}
 	}
@@ -241,22 +301,119 @@ func Load(c pgtool.Conn, schemas []string) (*Schema, error) {
 	if err := json.Unmarshal(out, &s); err != nil {
 		return nil, fmt.Errorf("introspection returned unexpected JSON: %w", err)
 	}
+	s.FingerprintVersion = FingerprintVersionCurrent
 	fp, err := c.QueryVars(strings.ReplaceAll(FingerprintSQL, "$1::text[]", arr), vars)
 	if err != nil {
 		return nil, fmt.Errorf("fingerprint query failed: %w", err)
 	}
-	fps := map[string]string{}
-	for _, line := range strings.Split(string(fp), "\n") {
-		line = strings.TrimSpace(line)
-		if i := strings.LastIndexByte(line, '|'); i >= 0 {
-			fps[line[:i]] = line[i+1:]
-		}
+	fps, perr := parseFingerprints(fp)
+	if perr != nil {
+		// A duplicate reassembled key means a table name contained a fake
+		// row terminator and the batch output was mis-split: trust none of
+		// it, and look every table up individually below.
+		fps = nil
 	}
 	for i := range s.Tables {
 		t := &s.Tables[i]
-		t.Fingerprint = fps[t.Schema+"."+t.Name]
+		key := t.Schema + "." + t.Name
+		if v, ok := fps[key]; ok {
+			t.Fingerprint = v
+			continue
+		}
+		// The multi-row psql output is line-oriented, so a table (or
+		// schema) name containing a newline — or leading/trailing
+		// spaces that the connection's overall TrimSpace eats — cannot
+		// be reassembled reliably from it. Those tables are looked up
+		// one at a time, comparing the exact name in SQL instead. A
+		// failure here is loud, not a silently empty fingerprint: an
+		// empty fingerprint would make VerifySchema fail mysteriously
+		// (or, worse, be skipped) instead of telling the user now.
+		v, err := fingerprintOf(c, arr, vars, key)
+		if err != nil {
+			return nil, fmt.Errorf("fingerprint for %s: %w", key, err)
+		}
+		if v == "" {
+			return nil, fmt.Errorf("fingerprint for %s: empty result", key)
+		}
+		t.Fingerprint = v
 	}
-	applyViewNullability(c, &s)
+	if err := applyViewNullability(c, &s); err != nil {
+		return nil, err
+	}
 	s.Normalize()
 	return &s, nil
+}
+
+// errDuplicateFingerprintRow reports that reassembly produced the same tbl
+// key twice, which the SQL (one row per relation) cannot legitimately do:
+// a table name contained a fake terminator ("|<32hex>\n") and the batch
+// output was mis-split. Load then trusts none of the batch rows and falls
+// back to a per-table lookup (see fingerprintOf) for every table.
+var errDuplicateFingerprintRow = errors.New("catalog: duplicate fingerprint row")
+
+// parseFingerprints reads the (tbl|fp) rows of FingerprintSQL from psql's
+// unaligned output. A row is terminated by '|' + the 32-hex md5 + '\n', so
+// a tbl containing newlines or '|' (e.g. "pipe|tbl") is reassembled whole
+// instead of being split per line and TrimSpace-mangled. The SQL shape
+// itself is unchanged — pgxexec.VerifySchema scans the same two columns
+// through a driver, where newlines are no problem — only this text
+// transport is tolerant. A tbl that itself contains a fake terminator
+// ("|<32hex>\n") is mis-split here; that shows up either as a duplicate key
+// (errDuplicateFingerprintRow) or as a missing exact key, and Load falls
+// back to per-table lookups in both cases (see fingerprintOf).
+func parseFingerprints(out []byte) (map[string]string, error) {
+	fps := map[string]string{}
+	s := string(out)
+	start := 0
+	for i := 0; i+33 <= len(s); i++ {
+		if s[i] != '|' || !isMD5Hex(s[i+1:i+33]) {
+			continue
+		}
+		if i+33 < len(s) && s[i+33] != '\n' {
+			continue
+		}
+		key := s[start:i]
+		if _, dup := fps[key]; dup {
+			return nil, errDuplicateFingerprintRow
+		}
+		fps[key] = s[i+1 : i+33]
+		if i+33 < len(s) {
+			start = i + 34
+			i = start - 1
+		} else {
+			break
+		}
+	}
+	return fps, nil
+}
+
+func isMD5Hex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return len(s) == 32
+}
+
+// fingerprintOf returns one table's fingerprint by exact name match. The
+// name travels as a psql variable (quoted by psql), so newlines, spaces
+// and quotes in it are safe.
+func fingerprintOf(c pgtool.Conn, arr string, vars map[string]string, tbl string) (string, error) {
+	qvars := make(map[string]string, len(vars)+1)
+	for k, v := range vars {
+		qvars[k] = v
+	}
+	qvars["fp_table"] = tbl
+	sql := "SELECT fp FROM (" + strings.ReplaceAll(FingerprintSQL, "$1::text[]", arr) + ") fpq WHERE tbl = :'fp_table'"
+	out, err := c.QueryVars(sql, qvars)
+	if err != nil {
+		return "", err
+	}
+	line := strings.TrimSpace(string(out))
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	return line, nil
 }

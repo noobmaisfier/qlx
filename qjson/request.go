@@ -43,5 +43,13 @@ func isJSONMediaType(v string) bool {
 	if err != nil {
 		return false
 	}
-	return mt == "application/json" || (strings.HasPrefix(mt, "application/") && strings.HasSuffix(mt, "+json"))
+	if mt == "application/json" {
+		return true
+	}
+	subtype, ok := strings.CutPrefix(mt, "application/")
+	if !ok || !strings.HasSuffix(subtype, "+json") {
+		return false
+	}
+	prefix := strings.TrimSuffix(subtype, "+json")
+	return prefix != "" && prefix != "*"
 }

@@ -2,9 +2,12 @@ package catalog
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/noobmaisfier/qlx/internal/pgtool"
 )
 
 // The stored query tree of
@@ -132,6 +135,41 @@ func TestInferSkipsResjunkTargets(t *testing.T) {
 	bad := strings.Replace(tree, ":resjunk true", ":resjunk maybe", 1)
 	if res := inferViewNotNull(viewFacts{Views: []viewDef{{OID: 1, Name: "v", Tree: bad}}, Attrs: nn(10, 1)}); len(res) != 0 {
 		t.Fatalf("expected invalid resjunk value to bail out, got %v", res)
+	}
+}
+
+// A failed viewNull query must be loud: the same query carries view
+// updatability, so silently continuing would generate every view as
+// read-only. With no views there is nothing to read and no error.
+func TestApplyViewNullabilityFailureIsAnError(t *testing.T) {
+	bad := pgtool.Conn{URL: "postgres://127.0.0.1:1/postgres?connect_timeout=2"}
+	withView := &Schema{Tables: []Table{{Schema: "s", Name: "v", Kind: "v", Columns: []Column{{Name: "id", Num: 1}}}}}
+	if err := applyViewNullability(bad, withView); err == nil {
+		t.Error("viewNull query failure with a view present: want an error, got nil (views would silently become read-only)")
+	}
+	noView := &Schema{Tables: []Table{{Schema: "s", Name: "t", Kind: "r", Columns: []Column{{Name: "id", Num: 1}}}}}
+	if err := applyViewNullability(bad, noView); err != nil {
+		t.Errorf("no views: want nil error, got %v", err)
+	}
+	// A materialized-view-only schema gains nothing from the query (matviews
+	// are read-only regardless; their nullability is in pg_attribute), so it
+	// is skipped entirely and cannot fail the load.
+	onlyMat := &Schema{Tables: []Table{{Schema: "s", Name: "m", Kind: "m", Columns: []Column{{Name: "id", Num: 1}}}}}
+	if err := applyViewNullability(bad, onlyMat); err != nil {
+		t.Errorf("matview-only: want nil error (query skipped), got %v", err)
+	}
+}
+
+// The wrapped error must keep the underlying sentinel reachable: callers
+// distinguish "psql missing" (ErrNoPsql, offering -from-lock) from a server
+// failure with errors.Is.
+func TestApplyViewNullabilityWrapsErrNoPsql(t *testing.T) {
+	t.Setenv("PATH", "")
+	bad := pgtool.Conn{URL: "postgres://127.0.0.1:1/postgres?connect_timeout=2"}
+	withView := &Schema{Tables: []Table{{Schema: "s", Name: "v", Kind: "v", Columns: []Column{{Name: "id", Num: 1}}}}}
+	err := applyViewNullability(bad, withView)
+	if !errors.Is(err, pgtool.ErrNoPsql) {
+		t.Errorf("applyViewNullability error = %v, want errors.Is(err, pgtool.ErrNoPsql)", err)
 	}
 }
 

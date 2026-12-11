@@ -2,6 +2,7 @@ package qt
 
 import (
 	"database/sql/driver"
+	"fmt"
 	"strings"
 
 	"github.com/noobmaisfier/qlx/internal/pgtext"
@@ -114,6 +115,11 @@ func (m Multirange[T]) Value() (driver.Value, error) {
 	}
 	parts := make([]string, len(m))
 	for i, r := range m {
+		// A NULL element (Range.Value returns SQL NULL for it, taking
+		// precedence over Empty) has no text form inside a multirange.
+		if r.Null {
+			return nil, fmt.Errorf("qt: multirange element %d is NULL", i)
+		}
 		s, err := pgtext.RangeLiteral(r.Empty, boundAny(r.Lower), boundAny(r.Upper), r.LowerInc, r.UpperInc)
 		if err != nil {
 			return nil, err

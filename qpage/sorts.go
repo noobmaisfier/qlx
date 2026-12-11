@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 
 	q "github.com/noobmaisfier/qlx"
@@ -54,12 +55,49 @@ func newKey[T any](kc q.KeyCol[T], desc bool) Key {
 		typ: reflect.TypeFor[T](), def: kc,
 		decode: func(raw json.RawMessage) (q.Key, error) {
 			var v T
+			// Non-finite floats are encoded as a JSON string sentinel
+			// ("+Inf"/"-Inf"/"NaN") because they are not valid JSON numbers.
+			if isFloatKind(reflect.TypeFor[T]().Kind()) && len(raw) > 0 && raw[0] == '"' {
+				var s string
+				if err := json.Unmarshal(raw, &s); err != nil {
+					return q.Key{}, err
+				}
+				f, err := strconv.ParseFloat(s, floatBitSize(reflect.TypeFor[T]().Kind()))
+				if err != nil {
+					return q.Key{}, err
+				}
+				reflect.ValueOf(&v).Elem().SetFloat(f)
+				return kc.After(v), nil
+			}
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return q.Key{}, err
 			}
 			return kc.After(v), nil
 		},
 	}
+}
+
+func isFloatKind(k reflect.Kind) bool { return k == reflect.Float32 || k == reflect.Float64 }
+
+func floatBitSize(k reflect.Kind) int {
+	if k == reflect.Float32 {
+		return 32
+	}
+	return 64
+}
+
+// marshalKeyValue encodes a cursor key value. Non-finite floats (±Inf, NaN),
+// which PostgreSQL accepts but encoding/json refuses, are encoded as a JSON
+// string sentinel via strconv.FormatFloat; finite floats keep plain numbers.
+func marshalKeyValue(v any) ([]byte, error) {
+	rv := reflect.ValueOf(v)
+	if rv.IsValid() && isFloatKind(rv.Kind()) {
+		f := rv.Float()
+		if math.IsInf(f, 0) || math.IsNaN(f) {
+			return json.Marshal(strconv.FormatFloat(f, 'g', -1, floatBitSize(rv.Kind())))
+		}
+	}
+	return json.Marshal(v)
 }
 
 // Option declares a sort, a tiebreak or the sizes.
@@ -127,9 +165,27 @@ func Sorts[R any](opts ...Option) *SortSet[R] {
 	return s
 }
 
+// isNilOption reports whether o is nil, including a typed nil (a nil func,
+// pointer, map, slice or chan wrapped in the Option interface), which an
+// o == nil check misses and whose apply would panic with a nil dereference.
+func isNilOption(o Option) bool {
+	if o == nil {
+		return true
+	}
+	v := reflect.ValueOf(o)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+		return v.IsNil()
+	}
+	return false
+}
+
 func newSorts[R any](opts []Option) (*SortSet[R], error) {
 	var d decl
 	for _, o := range opts {
+		if isNilOption(o) {
+			return nil, errors.New("qpage: a nil Option was passed to Sorts")
+		}
 		o.apply(&d)
 	}
 	if len(d.sorts) == 0 {
@@ -270,7 +326,7 @@ func isNullType(t reflect.Type) bool {
 		return true
 	}
 	pkg, name := t.PkgPath(), t.Name()
-	if pkg == "github.com/noobmaisfier/qlx/qt" && strings.HasPrefix(name, "Null[") {
+	if pkg == "github.com/noobmaisfier/qlx/qt" && (strings.HasPrefix(name, "Null[") || strings.HasPrefix(name, "Opt[")) {
 		return true
 	}
 	if pkg == "database/sql" && strings.HasPrefix(name, "Null") {
@@ -326,6 +382,9 @@ func rowFields(rt reflect.Type) (map[string][]int, error) {
 
 // Names lists the sorts a client may ask for, the default first.
 func (s *SortSet[R]) Names() []string {
+	if s == nil {
+		return nil
+	}
 	out := make([]string, len(s.sorts))
 	for i, sd := range s.sorts {
 		out[i] = sd.name
@@ -388,6 +447,9 @@ func (s *SortSet[R]) Window(req Request) (Window, error) {
 // Page cuts the rows the query returned (at most Window.Limit of them) into
 // the items of the page and the next cursor.
 func (s *SortSet[R]) Page(w Window, rows []R) (Page[R], error) {
+	if s == nil || len(s.sorts) == 0 {
+		return Page[R]{}, errors.New("qpage: SortSet has no sorts (build one with Sorts)")
+	}
 	if w.sort == nil || s.byName[w.sort.name] != w.sort {
 		return Page[R]{}, errors.New("qpage: Window not made by this SortSet")
 	}
@@ -422,7 +484,7 @@ func (s *SortSet[R]) Page(w Window, rows []R) (Page[R], error) {
 		if isNullKeyValue(v) {
 			return Page[R]{}, fmt.Errorf("qpage: key %s is NULL; a key must be NOT NULL", w.sort.keys[i].col)
 		}
-		b, err := json.Marshal(v)
+		b, err := marshalKeyValue(v)
 		if err != nil {
 			return Page[R]{}, fmt.Errorf("qpage: key %s is not encodable: %w", w.sort.keys[i].col, err)
 		}
@@ -437,6 +499,9 @@ func (s *SortSet[R]) Page(w Window, rows []R) (Page[R], error) {
 
 func isNullKeyValue(v any) bool {
 	if v == nil {
+		return true
+	}
+	if o, ok := v.(interface{ IsSet() bool }); ok && !o.IsSet() {
 		return true
 	}
 	switch x := v.(type) {
