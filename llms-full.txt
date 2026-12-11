@@ -19,7 +19,7 @@
    - `qlxvet` analyzer catches logical errors at build time (`V001`–`V033`, with `V027` retired): e.g. `Update` or `DeleteFrom` without `.Where(...)` or `.All()` (`V002`); `ToNull()` on a non-nullable column (`V030`); `qt.Opt[qt.Null[T]]` struct fields without `omitzero` in their `json` tag (`V031`); `OrderBy`/`Limit` on `Page` queries (`V032`); `qpage.Sorts` without `Tiebreak` (`V033`); result mapping mismatches (`V018`).
 6. **Zero-Reflection Row Scanning**:
    - Use `//qlx:row` above custom result structs and run `qlx rows ./...`.
-   - Generates a `ScanTargets()` method for positional scanning directly into memory pointers with zero reflection overhead.
+   - Generates a `ScanTargets()` method for positional scanning directly into memory pointers with no per-row reflection.
 
 ---
 
@@ -29,7 +29,7 @@
 
 ```bash
 qlx init     # Write starter qlx.yaml and migrations/001_init.sql (flags: -package, -out, -dir)
-qlx gen      # Read schema, write schema.lock and generated Go package (flags: -config, -from-lock)
+qlx gen      # Read schema, write generated Go package then schema.lock last (flags: -config, -from-lock); transactional: a failed gen leaves both untouched
 qlx check    # CI check: fails if generated package or schema.lock is out of sync (flags: -config)
 qlx verify   # Fails if a live database ($DATABASE_URL or database_url) drifted from schema.lock
 qlx doctor   # Checks lock validity, config, and database_url or PostgreSQL server binaries
@@ -40,6 +40,7 @@ qlx sql2go   # Converts SQL text to QLX Go code (-e "SQL", -q, -pkg; requires -t
 qlx regress  # Maintainer tool: translates PostgreSQL regression SQL and tracks outcomes (-tags sql2go)
 ```
 > Note: `qlx vet` was removed (exits with code 2). Run `qlxvet` directly via `go vet -vettool=$(which qlxvet) ./...`.
+> Schema locks carry a fingerprint format version (current: v2, covering columns, primary/unique/foreign-key and exclusion constraints including actions, NULLS NOT DISTINCT, relation kind and view updatability). Old-format (v1) locks are refused by `gen`/`check`/`verify`/`doctor` with an explicit upgrade message: regenerate once with a plain `qlx gen` against your database or migrations (`-from-lock` cannot upgrade a lock). Already-generated binaries keep working with their embedded fingerprints until regenerated. `qlx sql2go` emits `q.MinN`/`q.MaxN` for nullable-column `min`/`max` and canonicalizes integer literals (leading zeros are not preserved).
 
 ### 2.2 `qlx.yaml` Reference (`qlx.yaml`, `qlx.yml`, or `qlx.json`)
 
@@ -130,7 +131,7 @@ defer client.Close()
 ```
 * **Dialect versions**: `qlx.Dialect{Version: qlx.PG16}` .. `qlx.PG19` (zero value defaults to newest, `PG19`). `pgxexec.Connect` auto-detects `server_version_num` and fails with `qlx.ErrUnsupportedByServer` before any network call if a query uses a feature newer than the server.
 * **Schema & row verification**:
-  - `pgxexec.VerifySchema(ctx, client.DB(), db.Spec, "users", "orders")`: Checks live database tables/columns against `db.Spec` (pass table names to limit scope).
+  - `pgxexec.VerifySchema(ctx, client.DB(), db.Spec, "users", "orders")`: Checks live database tables/columns/constraints against `db.Spec` (pass table names to limit scope). The fingerprint covers primary/unique/foreign-key and exclusion constraints (including ON DELETE/ON UPDATE actions), NULLS NOT DISTINCT, relation kind and view updatability; check-constraint definitions and deparsed expressions are deliberately outside its scope.
   - `pgxexec.VerifyRow[R](ctx, conn, stmt, opts...)`: Accepts a `pgxexec.Describer` (`*pgx.Conn`, e.g. from `client.Pool.Acquire`, or `pgx.Tx`), asks PostgreSQL to `PREPARE` the query without executing it, and verifies that `R` (struct or 1-column scalar/slice/`qt.Null[T]`/codec) matches column count, names, scan plans, and nullability (`pgxexec.AllowNullable()` option available).
 
 ### 4.2 Methods on `*pgxexec.Client`
@@ -322,6 +323,7 @@ QLX provides first-class Go representations for PostgreSQL data types. Never use
   - Constructors: `qt.DateOf(year, month, day)`, `qt.DateFromTime(t)`, `qt.Today(loc)`, `qt.ParseDate("2026-03-30")`.
 - `qt.TimeOfDay`: PostgreSQL `time without time zone` (microsecond resolution since midnight). JSON `"15:04:05.999999"`.
   - Constructors: `qt.TimeOfDayOf(hour, min, sec, micro)`, `qt.TimeOfDayFromTime(t)`, `qt.ParseTimeOfDay("15:04:05")`.
+  - `On(date, loc)` follows PostgreSQL wall-clock semantics: nonexistent times (spring-forward gap) shift forward past the gap, ambiguous times (fall-back) resolve to the second (standard-time) occurrence, and `24:00:00` is next-day midnight. Probing covers transitions up to 3 hours; dateline skips and non-15-minute historical shifts fall back to Go's normalisation.
 - `qt.TimeTZ`: PostgreSQL `time with time zone` (`qt.ParseTimeTZ(...)`). Rejects offsets beyond `±15:59:59`.
 - `qt.Timestamptz`: PostgreSQL `timestamptz` (stored as microsecond UTC timestamp, supports `infinity` / `-infinity`). Formats to ISO 8601 UTC.
 - `qt.LocalTime`: PostgreSQL `timestamp without time zone` (distinct from `time.Time` to prevent timezone confusion; `LocalTimeInfinity`, `LocalTimeNegInfinity`, `.Time()`, `.IsInfinite()`, `.Sign()`).
@@ -347,6 +349,8 @@ encoded := id.String() // 11-char base58 string, e.g. "7mQp3VxK9cE"
 parsed, err := qt.Parse[UserID](encoded) // or qt.ParseID[UserSpace](encoded)
 rawInt := parsed.Int64()
 ```
+
+The integer domain is `0 <= n < 2^48`. `IDOf` itself does not check it (it just wraps), but parsing, `Value`, `Scan`, text encoding, and rendering through qlx (`Eq`, `To`, `Bind`, arguments nested in `qt.Null`/`qt.Range`/slices) all reject out-of-domain IDs with `qt.ErrIDRange`.
 
 ### 5.4 Numeric & Decimals
 - `qt.Numeric`: Arbitrary precision decimal for PostgreSQL `NUMERIC` / `DECIMAL` (`type Numeric string`). Avoids float rounding bugs.
@@ -408,7 +412,7 @@ PostgreSQL `CREATE TYPE ... AS ENUM ('free', 'pro', 'enterprise')` types are gen
 ## 6. Strict JSON & Query Decoding + Validation (`qjson`, `qjson/validator`)
 
 ### 6.1 Strict JSON Decoding (`qjson.Decode`)
-Refuses unknown fields by default at the root level and inside nested wrapper types (`qt.JSONB`, `qt.Opt`, `qt.Null`, `qt.Range`, `qt.Multirange`), enforces body size limits, and returns structured `*qjson.Error` with JSON field paths (`{"code":"...","field":"...","msg":"..."}`).
+Refuses unknown fields by default at the root level and inside nested wrapper types (`qt.JSONB`, `qt.Opt`, `qt.Null`, `qt.Range`, `qt.Multirange`), enforces body size limits, and returns structured `*qjson.Error` with JSON field paths (`{"code":"...","field":"...","msg":"..."}`). Bodies must be valid UTF-8 (invalid bytes are a decode error, never silently replaced); `DecodeRequest` accepts only `application/json` or `application/<prefix>+json` with a non-empty, non-wildcard prefix; a positive `MaxBytes` is a byte limit (`MaxInt64` effectively means unlimited).
 
 ```go
 import "github.com/noobmaisfier/qlx/qjson"
@@ -435,7 +439,7 @@ func HandleCreate(w http.ResponseWriter, r *http.Request) {
 (`qjson.Decode` and `qjson.DecodeInto` read from `io.Reader`; `qjson.DecodeRequest` reads `*http.Request`.)
 
 ### 6.2 Strict URL Query String Decoding (`qjson.DecodeQuery`)
-Decodes `r.URL.Query()` with the same strictness (`unknown_param`, `invalid_param`, `invalid_query`). Treats empty parameters (`?q=`) as absent unless `qjson.KeepEmptyParams()` is passed. Tag priority: `query` -> `form` -> `json` -> field name. (`qjson.DecodeQueryInto` and `qjson.QueryName` are also available.)
+Decodes `r.URL.Query()` with the same strictness (`unknown_param`, `invalid_param`, `invalid_query`). Treats empty parameters (`?q=`) as absent unless `qjson.KeepEmptyParams()` is passed. Tag priority: `query` -> `form` -> `json` -> field name. A `json:"-,"` tag names the field `-` (the parameter literally called `-`), while a bare `json:"-"` skips the field, matching `encoding/json`. (`qjson.DecodeQueryInto` and `qjson.QueryName` are also available.)
 
 ```go
 type ListUsersQuery struct {
@@ -482,7 +486,7 @@ if err := v.Validate(dto); err != nil {
 ## 7. Row Mapping, Scanning & Testing (`//qlx:row`, `qtest`)
 
 ### 7.1 Four Scanning Modes
-1. **Positional Scanning (`//qlx:row`) — PREFERRED**: Zero reflection. Fields match `SELECT` columns in exact order. Run `qlx rows ./...` after adding/modifying the struct:
+1. **Positional Scanning (`//qlx:row`) — PREFERRED**: No per-row reflection. Fields match `SELECT` columns in exact order. Run `qlx rows ./...` after adding/modifying the struct:
    ```go
    //qlx:row
    type UserSummary struct {
@@ -630,6 +634,7 @@ q.SumBig(bigIntCol)                      // sum(col) -> AggExpr[qt.Null[qt.Numer
 q.SumFloat(floatCol)                     // sum(col) -> AggExpr[qt.Null[float64]]
 q.Avg(intCol), q.AvgFloat(floatCol)      // AggExpr[qt.Null[qt.Numeric]] / AggExpr[qt.Null[float64]]
 q.Min(col), q.Max(col)                   // AggExpr[qt.Null[T]]
+q.MinN(nullableCol), q.MaxN(nullableCol) // Operand[qt.Null[T]] -> AggExpr[qt.Null[T]] (not Null[Null[T]])
 q.BoolAnd(b), q.BoolOr(b), q.ArrayAgg(c)
 q.StringAgg(col, ", ").OrderBy(...)      // Filtered: .Filter(cond)
 q.PercentileCont(0.5).WithinGroup(...)   // Ordered-set aggregates: PercentileDisc, Mode
@@ -690,7 +695,7 @@ page, err := client.Page[UserSummary](ctx,
 // errors.Is(err, qpage.ErrSort) / qpage.ErrCursor -> 400; qpage.ErrCursorKey -> 500
 // Returns page.Items ([]UserSummary, never nil) and page.Next ("" on last page).
 ```
-- Key columns must be `NOT NULL` and selected in the base `SELECT` under their own names.
+- Key columns must be `NOT NULL` and selected in the base `SELECT` under their own names. `qt.Opt[T]` keys are rejected at declaration (an unset option is not a database value); non-finite float keys (`+Inf`, `-Inf`, `NaN`) are supported and round-trip through the signed cursor.
 - Without `pgxexec`: `w, err := userSorts.Window(req)` -> `sel, err := w.Apply(base)` -> execute `sel` -> `page, err := userSorts.Page(w, rows)`.
 
 ### 9.5 Safe URL Sort Parser (`q.NewSorts`)
