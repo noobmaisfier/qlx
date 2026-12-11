@@ -9,7 +9,7 @@ columns cannot receive a plain value, and a required `INSERT` column cannot be
 forgotten. The analyzer catches the SQL mistakes the Go compiler cannot, and a
 real `PREPARE` checks the rest in tests.
 
-> **Status: general availability.** Current release: `v1.7.0`. The core,
+> **Status: general availability.** Current release: `v1.7.1`. The core,
 > generator, executor and analyzer are verified on PostgreSQL 16, 17, 18 and
 > 19. See [Verification](#verification) for what has been run.
 
@@ -25,7 +25,7 @@ qlx gen      # writes the typed package and schema.lock
 qlx check    # CI: fails if generated code or schema.lock is stale
 ```
 
-Requirements: Go 1.27.4 or later and PostgreSQL 16–19. `qlx gen` needs PostgreSQL
+Requirements: Go 1.27.5 or later and PostgreSQL 16–19. `qlx gen` needs PostgreSQL
 server binaries, or a live database through `database_url`.
 
 Connect once, then use `client` everywhere:
@@ -810,8 +810,8 @@ regression case.
 
 The root module has no third-party dependencies. Anything that needs one lives
 in its own module, so your `go.mod` only gains what you import. The published
-modules are tagged separately (`v1.7.0`, `analyzer/v1.7.0`,
-`pgxexec/v1.7.0`, `otelqlx/v1.7.0`, `qjson/validator/v1.7.0`);
+modules are tagged separately (`v1.7.1`, `analyzer/v1.7.1`,
+`pgxexec/v1.7.1`, `otelqlx/v1.7.1`, `qjson/validator/v1.7.1`);
 `bench` is internal and is not released.
 
 ## Types in custom structs
@@ -1211,7 +1211,7 @@ your `-targets` is caught by V009 and by the renderer.
 | Analyzer | real `analysistest`, including Go 1.27 generic methods |
 | Executor | integration suite green on all four majors |
 
-GitHub Actions runs on the PostgreSQL 16–19 matrix (`postgres:16`..`postgres:19`), including the `v1.7.0` release.
+GitHub Actions runs on the PostgreSQL 16–19 matrix (`postgres:16`..`postgres:19`), including the `v1.7.1` release.
 
 ## Documentation
 

@@ -1,6 +1,6 @@
 module github.com/noobmaisfier/qlx/bench
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/Masterminds/squirrel v1.5.4

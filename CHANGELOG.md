@@ -3,6 +3,17 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.7.1 - 2026-12-11
+
+### Changed
+
+- **Go toolchain (`1.27.5`)**: bumped the minimum Go version directive across `go.mod`, `go.work`, all sub-modules, and documentation from `1.27.4` to `1.27.5` (incorporating Go 1.27.5 security fixes for `encoding/json`, `encoding/json/v2`, `mime`, and `net/http`).
+- **Sub-module dependencies**: updated sub-module dependencies cleanly (`govulncheck` reports 0 vulnerabilities across all modules):
+  - `qjson/validator`: upgraded `github.com/go-playground/validator/v10` (`v10.30.6`), `github.com/gabriel-vasile/mimetype` (`v1.4.16`, replacing retracted `v1.4.15`), `golang.org/x/crypto` (`v0.61.0`), `golang.org/x/sys` (`v0.51.0`), `golang.org/x/text` (`v0.45.0`), `locales`, and `universal-translator`.
+  - `analyzer`: upgraded `golang.org/x/tools` (`v0.54.0`) and `golang.org/x/mod` (`v0.44.0`).
+  - `otelqlx`: upgraded `go.opentelemetry.io/otel`, `metric`, `trace`, `log` (`v1.48.0`) and `auto/sdk` (`v1.2.2`).
+  - `pgxexec`: upgraded `github.com/jackc/puddle/v2` (`v2.2.4`) and `golang.org/x/text` (`v0.45.0`).
+
 ## v1.7.0 - 2026-12-10
 
 ### Added
