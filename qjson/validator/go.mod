@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/go-playground/validator/v10 v10.30.6
-	github.com/noobmaisfier/qlx v1.7.0
+	github.com/noobmaisfier/qlx v1.7.1
 )
 
 require (
