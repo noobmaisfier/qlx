@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="site/logo.svg" alt="QLX logo" width="220" height="220">
+</p>
+
 # QLX
 
 **Type-safe, schema-first PostgreSQL query builder for Go.**
