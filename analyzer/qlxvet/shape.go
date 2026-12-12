@@ -183,9 +183,18 @@ func findLinks(ls []link, name string) []link {
 	return out
 }
 
-// assignKeys returns a key per recognisable assignment (Col.To, ToX,
-// ToDefault, ToIf, ToOrDefault) in args, and whether every argument was recognised.
-func (c *checker) assignKeys(args []ast.Expr) (keys []string, all bool) {
+// assignTarget is one recognised assignment target: the column it writes and
+// whether it is a subscript (an element or a slice).
+type assignTarget struct {
+	col string
+	sub bool
+}
+
+// assignTargets returns one target per recognisable assignment (Col.To, ToX,
+// ToDefault, ToNull, ToIf, ToOrDefault, or the array forms
+// Col.At(i).To..., Col.Slice(i, j).To...) in args, and whether every argument
+// was recognised.
+func (c *checker) assignTargets(args []ast.Expr) (ts []assignTarget, all bool) {
 	all = true
 	for _, a := range args {
 		call, ok := ast.Unparen(a).(*ast.CallExpr)
@@ -200,12 +209,64 @@ func (c *checker) assignKeys(args []ast.Expr) (keys []string, all bool) {
 		}
 		switch sel.Sel.Name {
 		case "To", "ToX", "ToDefault", "ToNull", "ToIf", "ToOrDefault":
-			keys = append(keys, types.ExprString(ast.Unparen(sel.X)))
+			col, sub := assignCol(sel.X)
+			ts = append(ts, assignTarget{col: col, sub: sub})
 		default:
 			all = false
 		}
 	}
-	return keys, all
+	return ts, all
+}
+
+// assignCol reduces an assignment target to its column expression: the base
+// column of a subscript chain (Users.Tags.At(1), Users.Tags.Slice(1, 2)), and
+// whether it is subscripted.
+func assignCol(e ast.Expr) (string, bool) {
+	e = ast.Unparen(e)
+	if call, ok := e.(*ast.CallExpr); ok {
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+			switch sel.Sel.Name {
+			case "At", "Slice":
+				col, _ := assignCol(sel.X)
+				return col, true
+			}
+		}
+	}
+	return types.ExprString(e), false
+}
+
+// firstAssignConflict is PostgreSQL's "multiple assignments to same column":
+// a column may be assigned once as a whole, or several times by subscript, but
+// the two cannot mix.
+func firstAssignConflict(ts []assignTarget) string {
+	type state struct{ whole, sub bool }
+	seen := map[string]state{}
+	for _, t := range ts {
+		s := seen[t.col]
+		if t.sub {
+			if s.whole {
+				return t.col
+			}
+			s.sub = true
+		} else {
+			if s.whole || s.sub {
+				return t.col
+			}
+			s.whole = true
+		}
+		seen[t.col] = s
+	}
+	return ""
+}
+
+// targetCols is the column names of assignment targets, for comparisons that
+// only care about which columns a row touches.
+func targetCols(ts []assignTarget) []string {
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		out[i] = t.col
+	}
+	return out
 }
 
 func firstDup(keys []string) string {
@@ -578,7 +639,7 @@ func (c *checker) hasPK(v types.Object) bool {
 
 func (c *checker) shapeUpdate(root *ast.CallExpr, links []link, complete bool) {
 	has := false
-	var keys []string
+	var keys []assignTarget
 	for _, l := range links {
 		switch l.name {
 		case "SetPatch":
@@ -587,14 +648,14 @@ func (c *checker) shapeUpdate(root *ast.CallExpr, links []link, complete bool) {
 			if !noArgs(l.call) {
 				has = true
 			}
-			k, _ := c.assignKeys(l.call.Args)
+			k, _ := c.assignTargets(l.call.Args)
 			keys = append(keys, k...)
 		}
 	}
 	if complete && !has {
 		c.report(root, "V012", "UPDATE has no assignment: call Set or SetPatch with at least one field")
 	}
-	if d := firstDup(keys); d != "" {
+	if d := firstAssignConflict(keys); d != "" {
 		c.report(root, "V013", "column "+d+" is assigned twice in this UPDATE")
 	}
 }
@@ -622,14 +683,14 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			if !noArgs(l.call) {
 				rows = true
 			}
-			k, all := c.assignKeys(l.call.Args)
-			if d := firstDup(k); d != "" {
+			k, all := c.assignTargets(l.call.Args)
+			if d := firstAssignConflict(k); d != "" {
 				c.report(l.call, "V013", "column "+d+" is assigned twice in this row")
 			}
 			if !all || spread(l.call) {
 				rowKeysKnown = false
 			}
-			rowKeys = append(rowKeys, k)
+			rowKeys = append(rowKeys, targetCols(k))
 		case "Values":
 			if !noArgs(l.call) {
 				rows = true
@@ -690,16 +751,16 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			if noArgs(l.call) {
 				c.report(l.call, "V012", "DoUpdate needs at least one assignment")
 			}
-			k, _ := c.assignKeys(l.call.Args)
-			if d := firstDup(k); d != "" {
+			k, _ := c.assignTargets(l.call.Args)
+			if d := firstAssignConflict(k); d != "" {
 				c.report(l.call, "V013", "column "+d+" is assigned twice in DoUpdate")
 			}
 		case "DoUpdateWhere":
 			if len(l.call.Args) <= 1 && !spread(l.call) {
 				c.report(l.call, "V012", "DoUpdateWhere needs at least one assignment after the condition")
 			} else if len(l.call.Args) > 1 {
-				k, _ := c.assignKeys(l.call.Args[1:])
-				if d := firstDup(k); d != "" {
+				k, _ := c.assignTargets(l.call.Args[1:])
+				if d := firstAssignConflict(k); d != "" {
 					c.report(l.call, "V013", "column "+d+" is assigned twice in DoUpdateWhere")
 				}
 			}
@@ -741,8 +802,8 @@ func (c *checker) shapeMerge(root *ast.CallExpr, links []link, complete bool) {
 		if noArgs(l.call) {
 			c.report(l.call, "V012", l.name+" needs at least one assignment")
 		}
-		k, _ := c.assignKeys(l.call.Args)
-		if d := firstDup(k); d != "" {
+		k, _ := c.assignTargets(l.call.Args)
+		if d := firstAssignConflict(k); d != "" {
 			c.report(l.call, "V013", "column "+d+" is assigned twice in "+l.name)
 		}
 	}
@@ -792,8 +853,8 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 		if noArgs(call) {
 			c.report(call, "V012", "RowValues needs at least one assignment")
 		}
-		k, _ := c.assignKeys(call.Args)
-		if d := firstDup(k); d != "" {
+		k, _ := c.assignTargets(call.Args)
+		if d := firstAssignConflict(k); d != "" {
 			c.report(call, "V013", "column "+d+" is assigned twice in this row")
 		}
 		inSetPatch := false

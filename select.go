@@ -418,6 +418,10 @@ func (q SelectQuery) render(b *builder) {
 			b.write(" OF ")
 			joinParts(b, len(q.lock.of), func(i int) {
 				t := q.lock.of[i]
+				if t.only {
+					b.fail(fmt.Errorf("%w: FOR %s OF does not accept ONLY", ErrShape, q.lock.strength))
+					return
+				}
 				if !b.inScope(t.key()) {
 					b.fail(fmt.Errorf("%w: FOR %s OF %s", ErrScope, q.lock.strength, t.key()))
 					return

@@ -19,7 +19,15 @@ type TableRef struct {
 	Schema, Name, Alias string
 	Required            []string
 	PK                  []string // primary key columns, when known; enables the GROUP BY check
+	only                bool     // from Only(): render ONLY in FROM/JOIN and DML targets
 }
+
+// Only returns the table with ONLY: the rows of the table itself, not those of
+// its inheritance children or partitions. PostgreSQL accepts it in SELECT's
+// FROM/JOIN, UPDATE, DELETE, MERGE, LOCK TABLE and the maintenance commands
+// that have their own Only (TRUNCATE, VACUUM/ANALYZE); INSERT, COPY and the
+// other utility commands refuse it when rendered (ErrShape).
+func (t TableRef) Only() TableRef { t.only = true; return t }
 
 func (t TableRef) key() string {
 	if t.Alias != "" {
@@ -44,14 +52,30 @@ func (t TableRef) renderName(b *builder) {
 }
 
 func (t TableRef) renderNoAlias(b *builder, stmt string) {
+	t.renderNoAliasOnly(b, stmt, false)
+}
+
+// renderNoAliasOnly is renderNoAlias with the ONLY flag either refused or
+// written; only LOCK TABLE accepts ONLY without an alias.
+func (t TableRef) renderNoAliasOnly(b *builder, stmt string, allowOnly bool) {
 	if t.Alias != "" {
 		b.fail(fmt.Errorf("%w: %s does not accept a table alias (%s)", ErrShape, stmt, t.Alias))
 		return
+	}
+	if t.only {
+		if !allowOnly {
+			b.fail(fmt.Errorf("%w: %s does not accept ONLY", ErrShape, stmt))
+			return
+		}
+		b.write("ONLY ")
 	}
 	t.renderName(b)
 }
 
 func (t TableRef) renderFrom(b *builder) {
+	if t.only {
+		b.write("ONLY ")
+	}
 	t.renderName(b)
 	if t.Alias != "" {
 		b.write(" AS ")
@@ -709,17 +733,47 @@ func (o OrderTerm) render(b *builder) {
 
 // Assignment sets a column in INSERT, UPDATE or ON CONFLICT DO UPDATE.
 type Assignment struct {
-	col  colRef
-	val  node
-	skip bool // from ToIf with an unset option: left out when the statement is built
+	col    colRef
+	target node // nil: the column itself; else the lvalue (a subscript)
+	val    node
+	skip   bool // from ToIf with an unset option: left out when the statement is built
+}
+
+// renderAssign writes "<target> = <value>": the column, or the subscripted
+// element/slice the assignment names.
+func (a Assignment) renderAssign(b *builder) {
+	if a.target == nil {
+		b.ident(a.col.name)
+	} else {
+		a.target.render(b)
+	}
+	b.write(" = ")
+	reqNode(a.val, "assignment").render(b)
+}
+
+// trackAssign enforces PostgreSQL's rule for a repeated assignment target: a
+// column may be assigned once as a whole, or several times by subscript, but
+// the two cannot mix ("multiple assignments to same column").
+func trackAssign(whole, touched map[string]bool, a Assignment) bool {
+	col := a.col.name
+	if a.target == nil {
+		if touched[col] {
+			return false
+		}
+		whole[col] = true
+	} else if whole[col] {
+		return false
+	}
+	touched[col] = true
+	return true
 }
 
 type colOps[T any] struct{ ref colRef }
 
 func (c colOps[T]) columnRef() colRef           { return c.ref }
-func (c colOps[T]) To(v T) Assignment           { return Assignment{c.ref, clonedArgNode(v), false} }
-func (c colOps[T]) ToX(o Operand[T]) Assignment { return Assignment{c.ref, operandNode(o), false} }
-func (c colOps[T]) ToDefault() Assignment       { return Assignment{c.ref, defaultNode{}, false} }
+func (c colOps[T]) To(v T) Assignment           { return Assignment{col: c.ref, val: clonedArgNode(v)} }
+func (c colOps[T]) ToX(o Operand[T]) Assignment { return Assignment{col: c.ref, val: operandNode(o)} }
+func (c colOps[T]) ToDefault() Assignment       { return Assignment{col: c.ref, val: defaultNode{}} }
 
 // ToNull assigns NULL: `SET nickname = NULL`, or a NULL in an INSERT row. It
 // is the short form of To(qt.None[T]()) and also covers the nullable columns
@@ -727,7 +781,7 @@ func (c colOps[T]) ToDefault() Assignment       { return Assignment{c.ref, defau
 // method for some type arguments, so ToNull compiles on a NOT NULL column too;
 // the server then answers 23502 at run time, and the analyzer reports it
 // beforehand (V030).
-func (c colOps[T]) ToNull() Assignment { return Assignment{c.ref, nullNode{}, false} }
+func (c colOps[T]) ToNull() Assignment { return Assignment{col: c.ref, val: nullNode{}} }
 
 // ToIf assigns the value of an option and leaves the assignment out when the
 // option is unset: no column in an INSERT (the column takes its DEFAULT), no
@@ -748,7 +802,7 @@ func (c colOps[T]) ToNull() Assignment { return Assignment{c.ref, nullNode{}, fa
 // must keep the same columns, so rows that differ in which options are set
 // do not render: use ToOrDefault.
 func (c colOps[T]) ToIf(o qt.Opt[T]) Assignment {
-	return Assignment{c.ref, clonedArgNode(o.V), !o.Set}
+	return Assignment{col: c.ref, val: clonedArgNode(o.V), skip: !o.Set}
 }
 
 // ToOrDefault assigns the value of an option, or DEFAULT when it is unset. It
@@ -761,9 +815,9 @@ func (c colOps[T]) ToIf(o qt.Opt[T]) Assignment {
 // accept and Set, DoUpdate and ThenUpdate do not: that mistake does not compile.
 func (c colOps[T]) ToOrDefault(o qt.Opt[T]) DefaultingAssignment {
 	if !o.Set {
-		return DefaultingAssignment{Assignment{c.ref, defaultNode{}, false}}
+		return DefaultingAssignment{Assignment{col: c.ref, val: defaultNode{}}}
 	}
-	return DefaultingAssignment{Assignment{c.ref, clonedArgNode(o.V), false}}
+	return DefaultingAssignment{Assignment{col: c.ref, val: clonedArgNode(o.V)}}
 }
 
 // DefaultingAssignment is the result of ToOrDefault: an assignment that writes

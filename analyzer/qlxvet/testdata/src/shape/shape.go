@@ -17,7 +17,13 @@ func updates() {
 	use(q.Update(Users).Set(Users.Balance.To(1), Users.Balance.To(2)).Where(Users.ID.Eq(1)))     // want `V013 column Users.Balance is assigned twice in this UPDATE`
 	use(q.Update(Users).Set(Users.Balance.To(1)).Set(Users.Balance.To(2)).Where(Users.ID.Eq(1))) // want `V013 column Users.Balance is assigned twice`
 	use(q.Update(Users).Set(Users.Balance.To(1), Users.Tier.To("x")).Where(Users.ID.Eq(1)))      // fine
-	u := q.Update(Users).Where(Users.ID.Eq(1))                                                   // assigned: may be completed later
+	// Subscript assignments: elements of one column may repeat (the server
+	// allows it), but an element and the whole column cannot mix.
+	tags := q.NewArrayCol[string](Users.TableRef, "tags")
+	use(q.Update(Users).Set(tags.At(1).To("a"), tags.At(1).To("b")).Where(Users.ID.Eq(1)))     // fine: elements may repeat
+	use(q.Update(Users).Set(tags.At(1).To("a"), tags.To([]string{"b"})).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
+	use(q.Update(Users).Set(tags.To([]string{"a"}), tags.At(1).To("b")).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
+	u := q.Update(Users).Where(Users.ID.Eq(1))                                                 // assigned: may be completed later
 	use(u.Set(Users.Balance.To(1)))
 }
 

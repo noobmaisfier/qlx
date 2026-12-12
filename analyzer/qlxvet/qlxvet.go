@@ -457,7 +457,14 @@ func (c *checker) tableVarDepth(e ast.Expr, depth int) types.Object {
 	case *ast.SelectorExpr: // db.Users, the usual qualified import
 		obj = c.pass.TypesInfo.Uses[x.Sel]
 	case *ast.CallExpr:
-		return c.aliasOf(x, depth)
+		if o := c.aliasOf(x, depth); o != nil {
+			return o
+		}
+		// Users.Only() is Users with ONLY: the same table for scope checks.
+		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Only" && len(x.Args) == 0 {
+			return c.tableVarDepth(sel.X, depth+1)
+		}
+		return nil
 	default:
 		return nil
 	}

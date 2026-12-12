@@ -17,7 +17,7 @@ func TestColumnFamilySurface(t *testing.T) {
 		"TextCol":  61, // +9: NeIf, InIf, IsNullIf and the five text searches (ContainsIf, ContainsFoldIf, HasPrefixIf, LikeIf, ILikeIf)
 		"TimeCol":  50, // 38 + ToIf, ToOrDefault, ToNull + the optional predicates (NeIf, InIf, IsNullIf, GtIf, GteIf, LtIf, LteIf, BetweenIf)
 		"BoolCol":  35,
-		"ArrayCol": 37,
+		"ArrayCol": 38, // + At and Slice: subscripted assignments
 		"JSONBCol": 37,
 	}
 	types := map[string]reflect.Type{

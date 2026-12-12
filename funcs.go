@@ -757,6 +757,84 @@ func NewArrayCol[E any](t TableRef, name string) ArrayCol[E] {
 	return ArrayCol[E]{ArrayExpr[E]{Expr[[]E]{r}}, colOps[[]E]{r}}
 }
 
+// ArrayElem is one element of an array column, an assignment target:
+// Users.Tags.At(1).To(v) is SET "tags"[1] = $1. The index is the SQL subscript
+// (PostgreSQL arrays are 1-based unless created with another lower bound) and
+// is bound as a parameter.
+type ArrayElem[E any] struct {
+	col colRef
+	idx node
+}
+
+// At is element i of the array, by SQL subscript.
+func (c ArrayCol[E]) At(i int) ArrayElem[E] {
+	return ArrayElem[E]{col: c.ref, idx: int4ArgNode{int64(i)}}
+}
+
+func (e ArrayElem[E]) assign(v node) Assignment {
+	return Assignment{col: e.col, target: subscriptNode{col: e.col, lo: e.idx}, val: v}
+}
+
+// To assigns a value to the element.
+func (e ArrayElem[E]) To(v E) Assignment { return e.assign(clonedArgNode(v)) }
+
+// ToX assigns an expression of the element type.
+func (e ArrayElem[E]) ToX(o Operand[E]) Assignment { return e.assign(operandNode(o)) }
+
+// ToNull sets the element to NULL; the other elements are unchanged. (On a
+// NULL array the assignment leaves it NULL, as in SQL.)
+func (e ArrayElem[E]) ToNull() Assignment { return e.assign(nullNode{}) }
+
+// ToIf assigns the element only when the option is set, like colOps.ToIf.
+func (e ArrayElem[E]) ToIf(o qt.Opt[E]) Assignment {
+	return Assignment{col: e.col, target: subscriptNode{col: e.col, lo: e.idx}, val: clonedArgNode(o.V), skip: !o.Set}
+}
+
+// ArraySlice is a range of an array column, an assignment target:
+// Users.Tags.Slice(1, 2).To(v) is SET "tags"[1:2] = $1.
+type ArraySlice[E any] struct {
+	col    colRef
+	lo, hi node
+}
+
+// Slice is the inclusive SQL subscript range from..to.
+func (c ArrayCol[E]) Slice(from, to int) ArraySlice[E] {
+	return ArraySlice[E]{col: c.ref, lo: int4ArgNode{int64(from)}, hi: int4ArgNode{int64(to)}}
+}
+
+// To assigns an array to the slice.
+func (s ArraySlice[E]) To(v []E) Assignment {
+	return Assignment{col: s.col, target: subscriptNode{col: s.col, lo: s.lo, hi: s.hi}, val: clonedArgNode(v)}
+}
+
+// ToX assigns an array expression to the slice.
+func (s ArraySlice[E]) ToX(o Operand[[]E]) Assignment {
+	return Assignment{col: s.col, target: subscriptNode{col: s.col, lo: s.lo, hi: s.hi}, val: operandNode(o)}
+}
+
+// ToIf assigns the slice only when the option is set.
+func (s ArraySlice[E]) ToIf(o qt.Opt[[]E]) Assignment {
+	return Assignment{col: s.col, target: subscriptNode{col: s.col, lo: s.lo, hi: s.hi}, val: clonedArgNode(o.V), skip: !o.Set}
+}
+
+// subscriptNode is an assignment lvalue: "col"[i] or "col"[i:j]. The target
+// is written unqualified, as PostgreSQL requires in a SET list.
+type subscriptNode struct {
+	col    colRef
+	lo, hi node // hi nil: a single element
+}
+
+func (n subscriptNode) render(b *builder) {
+	b.ident(n.col.name)
+	b.write("[")
+	n.lo.render(b)
+	if n.hi != nil {
+		b.write(":")
+		n.hi.render(b)
+	}
+	b.write("]")
+}
+
 // ---------------------------------------------------------------------------
 // JSON
 // ---------------------------------------------------------------------------

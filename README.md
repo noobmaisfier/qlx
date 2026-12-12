@@ -158,6 +158,11 @@ The array `$1` holds only the non-NULL values; `NotAll` does the same with
 To render without a database (CLI tools, migrations), use
 `q.SQL(q.Dialect{Version: q.PG18}, q.Select(Users.ID).From(Users))`.
 
+`Users.Only()` renders `ONLY "public"."users"`: the table itself, without its
+inheritance children or partitions. PostgreSQL accepts it in `FROM`/`JOIN`,
+`UPDATE`, `DELETE`, `MERGE` and `LOCK TABLE`; `INSERT` and `COPY` refuse it
+(`ErrShape`), as their grammar does.
+
 For deep pages, a keyset avoids the growing cost of `OFFSET`: `KeyAsc` /
 `KeyDesc` declare the key, `KeyOrder` gives the matching `ORDER BY`, and
 `.After(v)` adds the last row's value, typed like the column:
@@ -578,6 +583,26 @@ q.Update(Users).
 columns that are not a `qt.Null` (arrays, `bytea`, ranges). Go cannot reserve a
 method for some column types, so it compiles on a `NOT NULL` column too: the
 server answers 23502, and the analyzer reports it first (V030).
+
+An array column can be assigned element by element or by slice, in `UPDATE`,
+`ON CONFLICT DO UPDATE` and `MERGE ... UPDATE` (an `INSERT` row cannot: PostgreSQL
+has no subscript in an insert column list):
+
+```go
+q.Update(Orders).
+    Set(
+        Orders.Tags.At(1).To("urgent"),          // tags[1] = $1
+        Orders.Tags.At(2).ToNull(),              // tags[2] = NULL
+        Orders.Tags.Slice(3, 4).To([]string{"a", "b"}), // tags[3:4] = $n
+    ).
+    Where(Orders.ID.Eq(7))
+```
+
+`At(i)` is the SQL subscript (arrays are 1-based unless created with another
+lower bound) and is bound as an `int4` parameter. `ToIf(opt)` leaves the
+assignment out when the option is unset. Several assignments to elements of one
+column are allowed; mixing an element with the whole column, or assigning the
+column twice, is refused (`ErrShape`), as the server does.
 
 A generated patch is the same idea, collected in one struct (generated for
 tables and updatable views). Only the fields you set are written:

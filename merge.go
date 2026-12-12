@@ -203,21 +203,18 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 			return
 		}
 		b.write("UPDATE SET ")
-		seen := map[string]bool{}
+		whole, touched := map[string]bool{}, map[string]bool{}
 		b.withoutWindow(func() {
 			joinParts(b, len(w.sets), func(i int) {
 				a := w.sets[i]
 				if !checkAssignTable(b, q.target, a) {
 					return
 				}
-				if seen[a.col.name] {
+				if !trackAssign(whole, touched, a) {
 					b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, a.col.name))
 					return
 				}
-				seen[a.col.name] = true
-				b.ident(a.col.name)
-				b.write(" = ")
-				reqNode(a.val, "assignment").render(b)
+				a.renderAssign(b)
 			})
 		})
 	case "insert-default":
@@ -233,6 +230,11 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 		}
 		have := map[string]bool{}
 		for _, a := range w.sets {
+			if a.target != nil {
+				// PostgreSQL has no subscript in a MERGE INSERT column list.
+				b.fail(fmt.Errorf("%w: a MERGE INSERT cannot assign an array element; assign the whole column", ErrShape))
+				return
+			}
 			if !checkAssignTable(b, q.target, a) {
 				return
 			}

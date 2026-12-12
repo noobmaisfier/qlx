@@ -13,17 +13,28 @@ code that compiled, or produced a value, before behave differently.
   `qlx.Expr[qt.Null[T]]` whenever the return type can be wrapped, instead of
   claiming a non-NULL result that fails at scan time on the first NULL.
   Regenerate with `qlx gen` and adjust call sites.
-- **`sql2go` refuses what it used to mistranslate**: `ONLY` table
-  references, subscripted assignments (`SET arr[1] = …`), and mismatched
+- **`sql2go` refuses what it used to mistranslate**: mismatched
   operand types for `||`, `+`/`-` and assignments are now reported as
-  unsupported instead of emitting code with different semantics or code
-  that does not compile. Locking clauses (`FOR UPDATE OF schema.table`)
-  now match on schema as well as name.
+  unsupported instead of emitting code that does not compile. Locking
+  clauses (`FOR UPDATE OF schema.table`) now match on schema as well as
+  name. It also converts `ONLY` table references and element/slice
+  subscript assignments (`SET arr[1] = …`) instead of refusing them.
 - **ID text forms change for a relation whose schema or name contains a
   dot**: the ID space string is now an injective relation key instead of
   `schema.table`, so `"a.b"."c"` and `"a"."b.c"` no longer share one
   space (and one table's id text was accepted as the other's). Ordinary
   names are unchanged; re-issue ids/links of such tables.
+
+### Added
+
+- `ONLY` on a table reference: `Users.Only()` renders
+  `ONLY "public"."users"` in SELECT's FROM/JOIN, UPDATE, DELETE, MERGE and
+  LOCK TABLE. INSERT, COPY and the utility commands whose grammar has no
+  ONLY refuse it with `ErrShape` instead of dropping it.
+- Subscripted assignments: `Users.Tags.At(1).To(v)` sets one element and
+  `Users.Tags.Slice(1, 2).To(vs)` a slice of an array column, in UPDATE,
+  ON CONFLICT DO UPDATE and MERGE UPDATE. INSERT rows refuse them
+  (PostgreSQL has no subscript in an INSERT column list).
 
 ### Fixed
 

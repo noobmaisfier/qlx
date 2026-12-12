@@ -564,8 +564,28 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 	if tbl == nil {
 		return // alias or subquery: not resolvable
 	}
+	// colBase is the column under subscript builder calls:
+	// Users.Tags.At(1) is Users.Tags.
+	colBase := func(col ast.Expr) ast.Expr {
+		for {
+			call, ok := ast.Unparen(col).(*ast.CallExpr)
+			if !ok {
+				return ast.Unparen(col)
+			}
+			sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+			if !ok {
+				return ast.Unparen(col)
+			}
+			switch sel.Sel.Name {
+			case "At", "Slice":
+				col = sel.X
+			default:
+				return ast.Unparen(col)
+			}
+		}
+	}
 	colTable := func(col ast.Expr) types.Object {
-		if s, ok := ast.Unparen(col).(*ast.SelectorExpr); ok {
+		if s, ok := colBase(col).(*ast.SelectorExpr); ok {
 			return c.tableVar(s.X)
 		}
 		return nil

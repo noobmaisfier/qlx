@@ -623,7 +623,7 @@ func LockTable(mode LockMode, noWait bool, ts ...Table) Command {
 			return
 		}
 		b.write("LOCK TABLE ")
-		joinParts(b, len(ts), func(i int) { ts[i].tableRef().renderNoAlias(b, "LOCK TABLE") })
+		joinParts(b, len(ts), func(i int) { ts[i].tableRef().renderNoAliasOnly(b, "LOCK TABLE", true) })
 		b.write(" IN " + string(mode) + " MODE")
 		if noWait {
 			b.write(" NOWAIT")

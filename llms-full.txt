@@ -621,6 +621,12 @@ lat := q.Lateral(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.
 // Inline VALUES table (Values1..Values4)
 fID, fName := q.NewField[int64]("id"), q.NewField[string]("name")
 vals := q.Values2("v", fID, fName, q.Row2[int64, string]{1, "a"}, q.Row2[int64, string]{2, "b"})
+
+// ONLY: the table itself, not its inheritance children or partitions
+q.Select(Users.ID).From(Users.Only())        // SELECT ... FROM ONLY users
+q.Update(Users.Only()).Set(...).Where(...)   // UPDATE ONLY users ...
+q.DeleteFrom(Users.Only()).Where(...)        // DELETE FROM ONLY users ...
+// INSERT/COPY have no ONLY (ErrShape); TRUNCATE/VACUUM keep their own .Only().
 ```
 
 ### 9.3 Aggregates, Grouping Sets & Window Functions
@@ -825,6 +831,17 @@ patch := db.UserPatch{
     Balance: qt.Of(int64(250)),
 }
 _, err = client.Exec(ctx, q.Update(Users).SetPatch(patch).Where(Users.ID.Eq(7)))
+
+// Array element / slice assignment (also in ON CONFLICT DO UPDATE and MERGE UPDATE)
+_, err = client.Exec(ctx, q.Update(Orders).
+    Set(
+        Orders.Tags.At(1).To("urgent"),          // SET tags[1] = $1
+        Orders.Tags.At(2).ToNull(),              // SET tags[2] = NULL
+        Orders.Tags.At(3).ToIf(qt.Of("maybe")),  // SET tags[3] = $n only when the option is set
+        Orders.Tags.Slice(3, 4).To([]string{"a", "b"}), // SET tags[3:4] = $n
+    ).
+    Where(Orders.ID.Eq(7)))
+// At(i) is the SQL subscript (arrays are 1-based unless created otherwise).
 ```
 *(Note: `SetPatch(p)` applies `Set(p.Assignments()...)`; an empty or `nil` patch fails at render time with `qlx.ErrShape` instead of silently updating nothing.)*
 

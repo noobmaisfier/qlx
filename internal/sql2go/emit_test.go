@@ -559,44 +559,82 @@ func TestSchemaQualifiedColumns(t *testing.T) {
 	}
 }
 
-// ONLY must never be dropped: it changes which rows the query sees.
-// libpg_query's JSON omits "inh" for ONLY (protobuf omits false), so both
-// the absent and the explicit-false shapes are refused.
-func TestOnlyIsRefused(t *testing.T) {
+// ONLY is part of the table reference: it must be emitted, never dropped.
+// libpg_query's JSON omits "inh" for ONLY (protobuf omits false), so both the
+// absent and the explicit-false shapes mean ONLY.
+func TestOnlyIsEmitted(t *testing.T) {
 	for name, mutate := range map[string]func(m){"absent": func(r m) { delete(r, "inh") }, "false": func(r m) { r["inh"] = false }} {
 		rng := rv("users", "")["RangeVar"].(m)
 		mutate(rng)
-		_, err := conv1(t, m{"SelectStmt": m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{m{"RangeVar": rng}}}})
-		var u *Unsupported
-		if !errors.As(err, &u) || !strings.Contains(err.Error(), "ONLY") {
-			t.Errorf("%s: got %v, want an ONLY Unsupported", name, err)
+		r, err := conv1(t, m{"SelectStmt": m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{m{"RangeVar": rng}}}})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(norm(r.Code), "From(Users.Only())") {
+			t.Errorf("%s:\n%s\nlacks From(Users.Only())", name, r.Code)
 		}
 	}
 	// UPDATE/DELETE targets go through the same binding.
 	rng := rv("users", "")["RangeVar"].(m)
 	delete(rng, "inh")
-	_, err := conv1(t, m{"UpdateStmt": m{"relation": rng, "targetList": []any{m{"ResTarget": m{"name": "tier", "val": sval("x")}}}}})
+	r := must(t, m{"UpdateStmt": m{"relation": rng, "targetList": []any{m{"ResTarget": m{"name": "tier", "val": sval("x")}}}}})
+	if !strings.Contains(norm(r.Code), "Update(Users.Only())") {
+		t.Errorf("update target:\n%s\nlacks Update(Users.Only())", r.Code)
+	}
+	// INSERT has no ONLY in PostgreSQL's grammar.
+	_, err := conv1(t, m{"InsertStmt": m{"relation": rng,
+		"cols":       []any{m{"ResTarget": m{"name": "email"}}},
+		"selectStmt": m{"SelectStmt": m{"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}}}}}})
 	var u *Unsupported
 	if !errors.As(err, &u) || !strings.Contains(err.Error(), "ONLY") {
-		t.Errorf("update target: got %v, want an ONLY Unsupported", err)
+		t.Errorf("insert target: got %v, want an ONLY Unsupported", err)
 	}
 }
 
-// Subscripted assignment (SET arr[1] = x, SET arr[1] = NULL) must not
-// degrade into a whole-column assignment.
-func TestSubscriptedAssignmentIsRefused(t *testing.T) {
+// Subscripted assignment (SET arr[1] = x, SET arr[1] = NULL, SET arr[1:2] = xs)
+// keeps its target instead of degrading into a whole-column assignment.
+func TestSubscriptedAssignment(t *testing.T) {
 	sch := schema()
 	sch[0].Columns = append(sch[0].Columns,
 		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true})
-	sub := m{"A_Const": m{"ival": m{"ival": 1}}}
-	for name, val := range map[string]any{"value": sval("x"), "null": m{"A_Const": m{"isnull": true}}} {
-		_, err := Convert(tree(m{"UpdateStmt": m{"relation": flat(rv("users", "")),
-			"targetList":  []any{m{"ResTarget": m{"name": "tags", "indirection": []any{sub}, "val": val}}},
-			"whereClause": op("=", col("id"), ival(1))}}), sch, Options{})
-		var u *Unsupported
-		if !errors.As(err, &u) || !strings.Contains(err.Error(), "subscripted assignment") {
-			t.Errorf("%s: got %v, want a subscripted-assignment Unsupported", name, err)
+	set := func(ind []any, v any) m {
+		return m{"UpdateStmt": m{"relation": flat(rv("users", "")),
+			"targetList":  []any{m{"ResTarget": m{"name": "tags", "indirection": ind, "val": v}}},
+			"whereClause": op("=", col("id"), ival(1))}}
+	}
+	conv := func(stmt m) (*Result, error) { return Convert(tree(stmt), sch, Options{}) }
+	idx := func(i int) m { return m{"A_Indices": m{"lidx": m{"A_Const": m{"ival": m{"ival": i}}}}} }
+	slice := m{"A_Indices": m{"is_slice": true,
+		"lidx": m{"A_Const": m{"ival": m{"ival": 1}}},
+		"uidx": m{"A_Const": m{"ival": m{"ival": 2}}}}}
+
+	for _, tc := range []struct {
+		name string
+		ind  []any
+		v    any
+		want string
+	}{
+		{"element value", []any{idx(2)}, sval("x"), `Users.Tags.At(2).To("x")`},
+		{"element null", []any{idx(1)}, m{"A_Const": m{"isnull": true}}, `Users.Tags.At(1).ToNull()`},
+		{"slice from a column", []any{slice}, col("tags"), `Users.Tags.Slice(1, 2).ToX(Users.Tags)`},
+	} {
+		r, err := conv(set(tc.ind, tc.v))
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
 		}
+		if !strings.Contains(norm(r.Code), tc.want) {
+			t.Errorf("%s:\n%s\nlacks %s", tc.name, r.Code, tc.want)
+		}
+	}
+
+	// What ArrayElem cannot express stays refused: a non-literal subscript
+	// and a composite field target.
+	if _, err := conv(set([]any{m{"A_Indices": m{"lidx": col("id")}}}, sval("x"))); err == nil {
+		t.Error("a non-literal subscript was converted")
+	}
+	if _, err := conv(set([]any{m{"String": m{"sval": "x"}}}, sval("x"))); err == nil {
+		t.Error("a composite field target was converted")
 	}
 }
 

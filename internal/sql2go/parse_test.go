@@ -5,6 +5,8 @@ package sql2go
 import (
 	"strings"
 	"testing"
+
+	"github.com/noobmaisfier/qlx/internal/codegen"
 )
 
 // These tests go through the real PostgreSQL parser (libpg_query), so they
@@ -77,28 +79,35 @@ func TestRealParserDeleteWithoutWhereWarns(t *testing.T) {
 	}
 }
 
-// ONLY and subscripted assignments must be refused on real trees too:
-// the parser omits "inh" for ONLY and puts the subscript in the
-// ResTarget's indirection list.
-func TestRealParserOnlyAndSubscriptRefused(t *testing.T) {
-	for name, sql := range map[string]string{
-		"only select":     `SELECT id FROM ONLY users`,
-		"only update":     `UPDATE ONLY users SET email = 'x' WHERE id = 1`,
-		"only delete":     `DELETE FROM ONLY users WHERE id = 1`,
-		"subscript set":   `UPDATE users SET email[1] = 'x' WHERE id = 1`,
-		"subscript null":  `UPDATE users SET email[1] = NULL WHERE id = 1`,
-		"lock of in from": `SELECT id FROM users u WHERE id = 1 FOR UPDATE OF u`,
+// ONLY and subscripted assignments are emitted on real trees too: the
+// parser omits "inh" for ONLY and puts the subscript in the ResTarget's
+// indirection list.
+func TestRealParserOnlyAndSubscript(t *testing.T) {
+	names := schema()
+	names[0].Columns = append(names[0].Columns,
+		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true})
+	conv := func(sql string) (*Result, error) { return FromSQL(sql, names, Options{}) }
+	for _, tc := range []struct{ sql, want string }{
+		{`SELECT id FROM ONLY users`, `From(Users.Only())`},
+		{`UPDATE ONLY users SET email = 'x' WHERE id = 1`, `Update(Users.Only())`},
+		{`DELETE FROM ONLY users WHERE id = 1`, `DeleteFrom(Users.Only())`},
+		{`UPDATE users SET tags[1] = 'x' WHERE id = 1`, `Users.Tags.At(1).To("x")`},
+		{`UPDATE users SET tags[1] = NULL WHERE id = 1`, `Users.Tags.At(1).ToNull()`},
+		{`UPDATE users SET tags[1:2] = tags WHERE id = 1`, `Users.Tags.Slice(1, 2).ToX(Users.Tags)`},
+		{`SELECT id FROM users u WHERE id = 1 FOR UPDATE OF u`, `Of(u)`},
 	} {
-		_, err := fromSQL(t, sql)
-		if name == "lock of in from" { // resolves through the alias: converted
-			if err != nil {
-				t.Errorf("%s: got %v, want a conversion", name, err)
-			}
+		r, err := conv(tc.sql)
+		if err != nil {
+			t.Errorf("%s: %v", tc.sql, err)
 			continue
 		}
-		if err == nil {
-			t.Errorf("%s: got a conversion, want a refusal", name)
+		if !strings.Contains(r.Code, tc.want) {
+			t.Errorf("%s:\n%s\nlacks %s", tc.sql, r.Code, tc.want)
 		}
+	}
+	// A subscript on a non-array column is not convertible.
+	if _, err := conv(`UPDATE users SET email[1] = 'x' WHERE id = 1`); err == nil {
+		t.Error("a subscript on a text column was converted")
 	}
 }
 

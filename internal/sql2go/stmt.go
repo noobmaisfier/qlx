@@ -2,6 +2,7 @@ package sql2go
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -24,7 +25,7 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		if err != nil {
 			return "", nil, err
 		}
-		return b.code, nil, nil
+		return b.relCode(), nil, nil
 	case "JoinExpr":
 		if b, _ := f["isNatural"].(bool); b || len(list(f, "usingClause")) > 0 {
 			return "", nil, c.unsupported(f, "JOIN ... USING / NATURAL JOIN", "write the ON condition")
@@ -44,7 +45,7 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		jt := str(f, "jointype")
 		if f["quals"] == nil {
 			if jt == "JOIN_INNER" || jt == "" {
-				return first, append(joins, "CrossJoin("+rb.code+")"), nil
+				return first, append(joins, "CrossJoin("+rb.relCode()+")"), nil
 			}
 			return "", nil, c.unsupported(f, "outer join without ON", "")
 		}
@@ -60,7 +61,7 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		if !ok {
 			return "", nil, c.unsupported(f, "join type "+jt, "")
 		}
-		return first, append(joins, fmt.Sprintf("%s(%s).On(%s)", m, rb.code, on)), nil
+		return first, append(joins, fmt.Sprintf("%s(%s).On(%s)", m, rb.relCode(), on)), nil
 	}
 	return "", nil, c.unsupported(f, "FROM item "+k, "only tables, views and joins are converted")
 }
@@ -472,23 +473,95 @@ func (c *conv) setList(b binding, l []any) ([]string, error) {
 	var out []string
 	for _, t := range l {
 		_, f := kindOf(t)
-		if len(list(f, "indirection")) > 0 {
-			// SET arr[1] = x, SET (comp).field = x: QLX assignments
-			// set a whole column, so honouring the name alone would
-			// silently overwrite (or NULL) the entire value.
-			return nil, c.unsupported(f, "subscripted assignment to "+str(f, "name")+"[...]", "assign the whole array or composite value, or write this UPDATE by hand")
-		}
 		col, err := c.targetCol(b, str(f, "name"), f)
 		if err != nil {
 			return nil, err
 		}
-		a, err := c.assign(b, col, f["val"])
+		var a string
+		if ind := list(f, "indirection"); len(ind) > 0 {
+			a, err = c.assignSubscript(b, col, ind, f["val"], f)
+		} else {
+			a, err = c.assign(b, col, f["val"])
+		}
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, a)
 	}
 	return out, nil
+}
+
+// subscriptIndex reads a subscript bound: only a 32-bit integer literal is
+// converted, since ArrayElem/ArraySlice take a Go int.
+func (c *conv) subscriptIndex(n any, at map[string]any) (int, error) {
+	if k, f := kindOf(n); k == "A_Const" {
+		if l, err := c.constant(f); err == nil && l.kind == "int" {
+			if i, err := strconv.ParseInt(l.text, 10, 64); err == nil && i >= math.MinInt32 && i <= math.MaxInt32 {
+				return int(i), nil
+			}
+		}
+	}
+	return 0, c.unsupported(at, "subscript that is not a 32-bit integer literal", "use an integer literal, or write the statement by hand")
+}
+
+// assignSubscript renders SET col[i] = v, col[i:j] = v or col[i] = NULL.
+func (c *conv) assignSubscript(b binding, col codegen.ColumnName, ind []any, n any, at map[string]any) (string, error) {
+	if !strings.HasPrefix(col.GoType, "[]") {
+		return "", c.unsupported(at, "subscripted assignment to the non-array column "+col.SQL+" ("+col.GoType+")", "")
+	}
+	elemT := col.GoType[2:]
+	if len(ind) != 1 {
+		return "", c.unsupported(at, "multiple subscripts on "+col.SQL, "assign the whole column, or write the statement by hand")
+	}
+	k, af := kindOf(ind[0])
+	if k != "A_Indices" {
+		return "", c.unsupported(at, "assignment to a field of "+col.SQL, "assign the whole composite value, or write the statement by hand")
+	}
+	isSlice, _ := af["is_slice"].(bool)
+	target := b.code + "." + col.Field
+	want := elemT
+	if isSlice {
+		lo, err := c.subscriptIndex(af["lidx"], at)
+		if err != nil {
+			return "", err
+		}
+		hi, err := c.subscriptIndex(af["uidx"], at)
+		if err != nil {
+			return "", err
+		}
+		target += ".Slice(" + strconv.Itoa(lo) + ", " + strconv.Itoa(hi) + ")"
+		want = col.GoType
+	} else {
+		i, err := c.subscriptIndex(af["lidx"], at)
+		if err != nil {
+			return "", err
+		}
+		target += ".At(" + strconv.Itoa(i) + ")"
+	}
+	v, err := c.expr(n)
+	if err != nil {
+		return "", err
+	}
+	if v.pred {
+		return "", c.unsupported(at, "condition as a value", "")
+	}
+	if v.lit != nil {
+		if v.lit.kind == "null" {
+			if isSlice {
+				return "", c.unsupported(at, "NULL assigned to a slice of "+col.SQL, "assign an array, or write the statement by hand")
+			}
+			return target + ".ToNull()", nil
+		}
+		code, err := c.litCode(v.lit, want, at)
+		if err != nil {
+			return "", err
+		}
+		return target + ".To(" + code + ")", nil
+	}
+	if v.goT != "" && v.goT != want {
+		return "", c.unsupported(at, "assignment of a "+v.goT+" value to "+col.SQL+" ("+want+")", "convert the value in Go or CAST it in the SQL")
+	}
+	return target + ".ToX(" + v.code + ")", nil
 }
 
 func (c *conv) whereOrAll(f map[string]any, kind string) ([]string, error) {
@@ -525,6 +598,11 @@ func (c *conv) insertStmt(f map[string]any) (string, error) {
 	b, err := c.target(f)
 	if err != nil {
 		return "", err
+	}
+	if b.only {
+		// PostgreSQL's INSERT grammar has no ONLY (UPDATE, DELETE, MERGE
+		// and SELECT do).
+		return "", c.unsupported(f, "ONLY on INSERT", "PostgreSQL's INSERT has no ONLY")
 	}
 	var cols []codegen.ColumnName
 	for _, t := range list(f, "cols") {
@@ -688,7 +766,7 @@ func (c *conv) updateStmt(f map[string]any) (string, error) {
 		return "", err
 	}
 	calls = append(append(calls, w...), r...)
-	return chain(c.o.Q+".Update("+b.code+")", calls), nil
+	return chain(c.o.Q+".Update("+b.relCode()+")", calls), nil
 }
 
 func (c *conv) deleteStmt(f map[string]any) (string, error) {
@@ -723,5 +801,5 @@ func (c *conv) deleteStmt(f map[string]any) (string, error) {
 		return "", err
 	}
 	calls = append(append(calls, w...), r...)
-	return chain(c.o.Q+".DeleteFrom("+b.code+")", calls), nil
+	return chain(c.o.Q+".DeleteFrom("+b.relCode()+")", calls), nil
 }

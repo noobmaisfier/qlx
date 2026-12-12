@@ -255,6 +255,12 @@ func (q InsertQuery) render(b *builder) {
 		b.fail(fmt.Errorf("%w: INSERT needs a table", ErrShape))
 		return
 	}
+	if q.table.only {
+		// PostgreSQL's INSERT grammar has no ONLY (UPDATE, DELETE, MERGE
+		// and SELECT do).
+		b.fail(fmt.Errorf("%w: INSERT does not accept ONLY", ErrShape))
+		return
+	}
 	renderWith(b, q.ctes)
 	b.pushScope(q.table.key())
 	defer b.popScope()
@@ -335,6 +341,15 @@ func (q InsertQuery) renderRows(b *builder) bool {
 	if len(q.rows) == 0 || len(q.rows[0]) == 0 {
 		b.fail(fmt.Errorf("%w: INSERT into %s has no row; call Row or Values", ErrShape, q.table.Name))
 		return false
+	}
+	for _, r := range q.rows {
+		for _, a := range r {
+			if a.target != nil {
+				// PostgreSQL has no subscript in an INSERT column list.
+				b.fail(fmt.Errorf("%w: an INSERT row cannot assign an array element; assign the whole column", ErrShape))
+				return false
+			}
+		}
 	}
 	first := q.rows[0]
 	pos := make(map[string]int, len(first))
@@ -444,20 +459,17 @@ func (q InsertQuery) renderConflict(b *builder) bool {
 			return false
 		}
 		b.write(" DO UPDATE SET ")
-		seen := map[string]bool{}
+		whole, touched := map[string]bool{}, map[string]bool{}
 		b.withoutWindow(func() {
 			joinParts(b, len(c.sets), func(i int) {
 				if !checkAssignTable(b, q.table, c.sets[i]) {
 					return
 				}
-				if seen[c.sets[i].col.name] {
+				if !trackAssign(whole, touched, c.sets[i]) {
 					b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, c.sets[i].col.name))
 					return
 				}
-				seen[c.sets[i].col.name] = true
-				b.ident(c.sets[i].col.name)
-				b.write(" = ")
-				reqNode(c.sets[i].val, "assignment").render(b)
+				c.sets[i].renderAssign(b)
 			})
 			if c.where.valid() {
 				b.write(" WHERE ")
@@ -545,21 +557,18 @@ func (q UpdateQuery) render(b *builder) {
 	b.write("UPDATE ")
 	q.table.renderFrom(b)
 	b.write(" SET ")
-	seen := map[string]bool{}
+	whole, touched := map[string]bool{}, map[string]bool{}
 	b.withoutWindow(func() {
 		joinParts(b, len(q.sets), func(i int) {
 			a := q.sets[i]
 			if !checkAssignTable(b, q.table, a) {
 				return
 			}
-			if seen[a.col.name] {
+			if !trackAssign(whole, touched, a) {
 				b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, a.col.name))
 				return
 			}
-			seen[a.col.name] = true
-			b.ident(a.col.name)
-			b.write(" = ")
-			reqNode(a.val, "assignment").render(b)
+			a.renderAssign(b)
 		})
 	})
 	if len(q.from) > 0 {

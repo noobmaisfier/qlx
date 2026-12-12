@@ -103,6 +103,15 @@ type binding struct {
 	code     string // Go expression for the table value: "Users" or "u"
 	tbl      codegen.TableName
 	excluded bool // the EXCLUDED pseudo-table of ON CONFLICT
+	only     bool // the RangeVar carried ONLY
+}
+
+// relCode is the table expression, with ONLY when the SQL had it.
+func (b binding) relCode() string {
+	if b.only {
+		return b.code + ".Only()"
+	}
+	return b.code
 }
 
 type scope struct {
@@ -231,8 +240,7 @@ func (c *conv) table(schema, name string, n map[string]any) (codegen.TableName, 
 // protobuf JSON omits false fields, so ONLY appears as an absent "inh"
 // (verified against the real parser: plain table references print
 // "inh":true, ONLY prints nothing); older C-shaped JSON prints false
-// explicitly. Both must be refused: QLX table references have no ONLY
-// form, and silently dropping it would widen the query to child tables.
+// explicitly.
 func rangeOnly(f map[string]any) bool {
 	v, ok := f["inh"]
 	if !ok {
@@ -244,15 +252,11 @@ func rangeOnly(f map[string]any) bool {
 
 // bindRange adds a RangeVar to the scope and returns its Go expression.
 func (c *conv) bindRange(f map[string]any) (binding, error) {
-	if rangeOnly(f) {
-		name := strings.Trim(str(f, "schemaname")+"."+str(f, "relname"), ".")
-		return binding{}, c.unsupported(f, "ONLY "+name, "qlx table references have no ONLY form yet; write this query by hand")
-	}
 	t, err := c.table(str(f, "schemaname"), str(f, "relname"), f)
 	if err != nil {
 		return binding{}, err
 	}
-	b := binding{qual: t.SQL, code: c.qual(t.Symbol), tbl: t}
+	b := binding{qual: t.SQL, code: c.qual(t.Symbol), tbl: t, only: rangeOnly(f)}
 	if af, ok := f["alias"].(map[string]any); ok { // flat struct in libpg_query's JSON
 		alias := str(af, "aliasname")
 		if alias != "" {

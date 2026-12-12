@@ -27,6 +27,11 @@ var scopeBad = q.Select(Users.ID, Orders.ID).From(Users) // want `V006 column Or
 
 var scopeOK = q.Select(Users.ID, Orders.ID).From(Users).Join(Orders).On(Orders.UserID.EqX(Users.ID))
 
+// Only() is the same table for scope: its columns resolve, others still don't.
+var scopeOnlyBad = q.Select(Orders.ID).From(Users.Only()) // want `V006 column Orders.ID`
+
+var scopeOnlyOK = q.Select(Users.ID).From(Users.Only())
+
 var groupBad = q.Select(Users.Tier, q.CountAll()).From(Users) // want `V007`
 
 var groupBadMaxN = q.Select(Users.Nickname, q.MaxN(Users.Nickname)).From(Users) // want `V007 column Users.Nickname is selected next to an aggregate but the query has no GroupBy`
