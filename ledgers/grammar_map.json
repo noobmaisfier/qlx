@@ -1800,7 +1800,7 @@
     },
     "set_clause: set_target '=' a_expr": {
       "status": "supported",
-      "symbol": "Column.To / ToX / ToDefault; multi-column form via SetRow"
+      "symbol": "Column.To / ToX / ToDefault / ToNull / ToIf; an array element or slice via ArrayCol.At / Slice"
     },
     "set_clause_list: set_clause": {
       "status": "supported",
@@ -1812,7 +1812,7 @@
     },
     "set_target: ColId opt_indirection": {
       "status": "supported",
-      "symbol": "UpdateQuery.Set"
+      "symbol": "UpdateQuery.Set (no indirection), or ArrayCol.At(i) / Slice(from, to) for an element or slice subscript"
     },
     "simple_select: SELECT distinct_clause target_list into_clause from_clause where_clause group_clause having_clause window_clause": {
       "status": "supported",
@@ -1888,11 +1888,11 @@
     },
     "table_ref: relation_expr opt_alias_clause": {
       "status": "supported",
-      "symbol": "FromItem: tables, qlx.Subquery, Lateral, JSONTable, table functions, TableSample"
+      "symbol": "FromItem: tables, qlx.Subquery, Lateral, JSONTable, table functions, TableSample; ONLY is TableRef.Only"
     },
     "table_ref: relation_expr opt_alias_clause tablesample_clause": {
       "status": "supported",
-      "symbol": "FromItem: tables, qlx.Subquery, Lateral, JSONTable, table functions, TableSample"
+      "symbol": "FromItem: tables, qlx.Subquery, Lateral, JSONTable, table functions, TableSample; ONLY is TableRef.Only"
     },
     "table_ref: select_with_parens opt_alias_clause": {
       "status": "supported",

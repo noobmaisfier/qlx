@@ -38,6 +38,23 @@ var Events = newEvents("")
 
 func (EventsT) As(alias string) EventsT { return newEvents(alias) }
 
+// DocsT carries an ArrayCol (the fixture has none), so the subscript
+// assignment spellings compile against a real column.
+type DocsT struct {
+	q.TableRef
+	ID   q.NumCol[int64]
+	Tags q.ArrayCol[string]
+}
+
+func newDocs(alias string) DocsT {
+	t := q.TableRef{Schema: "public", Name: "docs", Alias: alias}
+	return DocsT{TableRef: t, ID: q.NewNumCol[int64](t, "id"), Tags: q.NewArrayCol[string](t, "tags")}
+}
+
+var Docs = newDocs("")
+
+func (DocsT) As(alias string) DocsT { return newDocs(alias) }
+
 func TestEmittedCodeCompilesAndRenders(t *testing.T) {
 	u := Users.As("u")
 	o := Orders.As("o")
@@ -67,7 +84,14 @@ func TestEmittedCodeCompilesAndRenders(t *testing.T) {
 	mm := q.Select(q.MaxN(Users.Nickname), q.MinN(Users.Nickname), q.Max(Users.Balance)).From(Users)
 	// The same spellings over a nullable time.Time and a nullable enum-ish type.
 	mm2 := q.Select(q.MaxN(Events.StartsAt), q.MinN(Events.Mood), q.MaxN(Events.Label)).From(Events)
-	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2} {
+	// ONLY and the subscript assignment spellings.
+	only := q.Select(Users.ID).From(Users.Only())
+	onlyU := q.Select(u.ID).From(u.Only()).ForUpdate().Of(u)
+	sub := q.Update(Docs).
+		Set(Docs.Tags.At(1).To("x"), Docs.Tags.Slice(1, 2).To([]string{"a", "b"})).
+		Where(Docs.ID.Eq(1))
+	subIf := q.Update(Docs).Set(Docs.Tags.At(1).ToIf(qt.Of("x"))).Where(Docs.ID.Eq(1))
+	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2, only, onlyU, sub, subIf} {
 		if _, err := q.Render(q.Dialect{Version: q.PG17}, s); err != nil {
 			t.Error(err)
 		}

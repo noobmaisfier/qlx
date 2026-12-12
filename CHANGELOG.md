@@ -37,9 +37,9 @@ code that compiled, or produced a value, before behave differently.
   (PostgreSQL has no subscript in an INSERT column list).
 - Follow-ups on the above: `sql2go` refuses a subscript on a non-array
   column (`bytea` is `[]byte` but not an array), `qlxvet` reports a
-  subscript assignment in an INSERT row (V013), `ArrayElem`/`ArraySlice`
-  gained `ToIf`, and a nil slice assigned to a slice is refused (SQL NULL
-  is a no-op there).
+  subscript assignment in an INSERT row (V013), and a nil slice assigned
+  to a slice (with `To` or a set `ToIf`) is refused: SQL NULL is a no-op
+  there.
 
 ### Fixed
 
