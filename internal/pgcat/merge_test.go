@@ -403,17 +403,19 @@ func TestGenerateNameCollisions(t *testing.T) {
 	}
 }
 
-// A ledger with no Versions at all merges to an empty ledger, and an
-// entry whose range covers none of its ledger's versions keeps the span
-// fallback instead of panicking on out.Versions[0].
+// A ledger with no Versions at all merges to an empty ledger (the
+// len(out.Versions)==0 guard, before any span arithmetic). An entry
+// whose own range covers none of its ledger's versions is inconsistent
+// input — an extraction or merged ledger never produces one — and is
+// dropped rather than assigned an invented span.
 func TestMergeVersionlessAndOutOfRangeEntries(t *testing.T) {
 	m := pgcat.Merge(&pgcat.Ledger{Funcs: []pgcat.Fn{{Name: "x", Args: []string{}}}})
 	if len(m.Versions) != 0 || len(m.Funcs) != 0 || len(m.Ops) != 0 || len(m.Casts) != 0 {
 		t.Fatalf("versionless merge = %+v, want empty", m)
 	}
 	m2 := pgcat.Merge(&pgcat.Ledger{Versions: []int{16}, Funcs: []pgcat.Fn{{Name: "future", Args: []string{}, Since: 99}}})
-	if len(m2.Funcs) != 1 {
-		t.Fatalf("out-of-range entry: %+v, want the fallback entry kept", m2.Funcs)
+	if len(m2.Funcs) != 0 {
+		t.Fatalf("out-of-range entry: %+v, want it dropped", m2.Funcs)
 	}
 }
 

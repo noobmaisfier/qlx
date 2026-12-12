@@ -198,30 +198,14 @@ func Merge(ledgers ...*Ledger) *Ledger {
 		}
 		return vs
 	}
-	span := func(present map[int]bool) (since, until int) {
-		lo, hi := 0, 0
-		for v := range present {
-			if lo == 0 || v < lo {
-				lo = v
-			}
-			if v > hi {
-				hi = v
-			}
-		}
-		if lo > out.Versions[0] {
-			since = lo
-		}
-		for _, v := range out.Versions {
-			if v > hi {
-				until = v
-				break
-			}
-		}
-		return
-	}
-	// runs is span generalised: one [since, until] pair per maximal run of
-	// consecutive (in the merged version list) present versions. A hole
-	// yields two entries instead of one range that falsely covers it.
+	// runs gives one [since, until] pair per maximal run of consecutive
+	// (in the merged version list) present versions. A hole yields two
+	// entries instead of one range that falsely covers it. An entry
+	// present in none of the merged versions yields no runs and is
+	// dropped by the caller: its own range covers none of its ledger's
+	// versions, which an extraction or a previously merged ledger never
+	// produces — inventing a span for it would claim presence the entry
+	// itself denies.
 	runs := func(present map[int]bool) [][2]int {
 		var outRuns [][2]int
 		for i := 0; i < len(out.Versions); {
@@ -242,10 +226,6 @@ func Merge(ledgers ...*Ledger) *Ledger {
 			}
 			outRuns = append(outRuns, [2]int{since, until})
 			i = j + 1
-		}
-		if len(outRuns) == 0 {
-			s, u := span(present)
-			return [][2]int{{s, u}}
 		}
 		return outRuns
 	}

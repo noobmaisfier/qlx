@@ -274,9 +274,11 @@ func TestHostileSchemaAndTableNamesLoad(t *testing.T) {
 	}
 }
 
-// The public qlx.FingerprintKey and the generator's catalog.FingerprintKey
-// must agree: the generated SchemaSpec.Fingerprints keys are compared with
-// the ones FingerprintSQL returns at run time.
+// Both fingerprint-key surfaces delegate to internal/fpkey, so this
+// only guards that they keep doing so (belt and braces for the two
+// public names). It does NOT check FingerprintSQL: that the SQL's tbl
+// column uses the same encoding is proven against a real server by
+// TestFingerprintKeyDottedNamesEndToEnd below.
 func TestFingerprintKeyMatchesRuntime(t *testing.T) {
 	for _, p := range [][2]string{
 		{"public", "users"}, {"a.b", "c"}, {"a", "b.c"}, {"a.b", "c.d"},
@@ -285,5 +287,32 @@ func TestFingerprintKeyMatchesRuntime(t *testing.T) {
 		if got, want := catalog.FingerprintKey(p[0], p[1]), qlx.FingerprintKey(p[0], p[1]); got != want {
 			t.Errorf("FingerprintKey(%q, %q) = %q in catalog, %q in qlx", p[0], p[1], got, want)
 		}
+	}
+}
+
+// The Go encoding and FingerprintSQL's tbl column must agree end to end,
+// including for quoted names containing a dot: "a.b".c and a."b.c" are
+// different relations whose plain keys would both read "a.b.c". Load
+// looks batch rows up by the Go key and falls back to a per-table
+// WHERE tbl = <key> query, so a mismatch between the SQL encoding and
+// fpkey.Key fails Load with an empty fingerprint instead of passing.
+func TestFingerprintKeyDottedNamesEndToEnd(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `CREATE SCHEMA "a.b"`)
+	execSQL(t, c, `CREATE TABLE "a.b".c (id int PRIMARY KEY)`)
+	execSQL(t, c, `CREATE SCHEMA a`)
+	execSQL(t, c, `CREATE TABLE a."b.c" (id int PRIMARY KEY)`)
+
+	s, err := catalog.Load(c, []string{"a.b", "a"})
+	if err != nil {
+		t.Fatalf("Load dotted schemas: %v", err)
+	}
+	fingerprintOf(t, s, "a.b", "c")
+	fingerprintOf(t, s, "a", "b.c")
+
+	k1, k2 := qlx.FingerprintKey("a.b", "c"), qlx.FingerprintKey("a", "b.c")
+	if k1 == k2 {
+		t.Errorf("dotted relations share fingerprint key %q", k1)
 	}
 }
