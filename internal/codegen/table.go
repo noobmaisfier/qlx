@@ -26,14 +26,46 @@ type tableGen struct {
 	row     string // row type, "User"
 	cols    []colGen
 	usedFld map[string]bool
-	m       *mapper
-	all     map[string]*tableGen // every generated table, for foreign keys
+	// fkMethod maps a constraint index to the FK method name planned for
+	// it in newTableGen (absent when no method is emitted for it).
+	fkMethod map[int]string
+	m        *mapper
+	all      map[string]*tableGen // every generated table, for foreign keys
 }
 
 // Names that a column field must not take: the generated types (or the
 // embedded qlx.TableRef) have these methods or this embedded field name,
-// and a field of the same name would not compile.
-var reservedField = map[string]bool{"As": true, "Assignments": true, "All": true, "ReturningAll": true, "ScanTargets": true, "TableSample": true, "TableRef": true}
+// and a field of the same name would not compile. "Only" is TableRef.Only,
+// so a column called only becomes OnlyCol (like TableSampleCol) and the
+// method stays reachable as UsersT.Only().
+var reservedField = map[string]bool{"As": true, "Assignments": true, "All": true, "Only": true, "ReturningAll": true, "ScanTargets": true, "TableSample": true, "TableRef": true}
+
+// columnField names the Go field of one column, marking used: camelCase,
+// a reserved name takes a "Col" suffix, and a collapse takes a number.
+func columnField(name string, used map[string]bool) string {
+	f := camel(name)
+	if reservedField[f] {
+		f += "Col"
+	}
+	base := f
+	for i := 2; used[f]; i++ {
+		f = base + itoa(i)
+	}
+	used[f] = true
+	return f
+}
+
+// tableFieldNames is the column-field naming of a table that is not being
+// generated here (a foreign key's target), computed purely from its
+// columns exactly as newTableGen names them.
+func tableFieldNames(t catalog.Table) map[string]string {
+	used := map[string]bool{}
+	out := map[string]string{}
+	for _, c := range t.Columns {
+		out[c.Name] = columnField(c.Name, used)
+	}
+	return out
+}
 
 func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTypes map[string]string) *tableGen {
 	g := &tableGen{t: t, m: m, usedFld: map[string]bool{}}
@@ -62,11 +94,11 @@ func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTy
 		if cg.typ.fam == famJSON {
 			for _, k := range []string{t.Schema + "." + t.Name + "." + c.Name, t.Name + "." + c.Name} {
 				if ty, ok := jsonTypes[k]; ok {
-					expr, imps, ok := m.resolveTypeRef(ty)
+					expr, imps, quals, ok := m.resolveTypeRefQ(ty)
 					if !ok {
-						expr, imps = ty, nil
+						expr, imps, quals = ty, nil, nil
 					}
-					cg.typ.expr, cg.typ.imports = "qt.JSONB["+expr+"]", imps
+					cg.typ.expr, cg.typ.imports, cg.typ.quals = "qt.JSONB["+expr+"]", imps, quals
 					break
 				}
 			}
@@ -75,21 +107,74 @@ func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTy
 		if cg.nullable && cg.typ.nullOK && cg.typ.fam != famArray {
 			cg.goT = "qt.Null[" + cg.typ.expr + "]"
 		}
-		f := camel(c.Name)
-		if reservedField[f] {
-			f += "Col"
-		}
-		base := f
-		for i := 2; g.usedFld[f]; i++ {
-			f = base + itoa(i)
-		}
-		g.usedFld[f] = true
-		cg.field = f
+		cg.field = columnField(c.Name, g.usedFld)
 		cg.settable = c.Generated == "" && !t.ReadOnly() && c.Identity != "a" && (t.Kind != "v" || c.Updatable)
 		cg.required = cg.settable && c.NotNull && !c.HasDefault && c.Identity == ""
 		g.cols = append(g.cols, cg)
 	}
+	g.planForeignKeys(nm)
 	return g
+}
+
+// planForeignKeys names the FK method of every foreign key that
+// emitForeignKeys will emit (target table generated, every paired column
+// present on both sides), and refuses a name that collides with a column
+// field or an earlier FK method. Planning here — the path Generate and
+// Names share — is what makes Names refuse exactly what Generate refuses:
+// a renamed FKX2 would change meaning when the colliding constraint or
+// column appears or disappears, so the schema is refused (via the namer's
+// err) and the user renames one of the colliding objects. The name is
+// receiver-scoped, so — unlike package-level constraint symbols — it is
+// not taken from the global namer: the same method name on another table
+// is fine.
+func (g *tableGen) planForeignKeys(nm *namer) {
+	g.fkMethod = map[int]string{}
+	own := map[string]bool{}
+	for _, c := range g.cols {
+		own[c.col.Name] = true
+	}
+	for i, k := range g.t.Constraints {
+		if k.Type != "f" || len(k.Columns) == 0 || len(k.Columns) != len(k.RefColumns) {
+			continue
+		}
+		if g.m == nil || g.m.s == nil || g.m.exclude[k.RefSchema+"."+k.RefTable] || g.m.exclude[k.RefTable] {
+			continue
+		}
+		var ref *catalog.Table
+		for j := range g.m.s.Tables {
+			if g.m.s.Tables[j].Schema == k.RefSchema && g.m.s.Tables[j].Name == k.RefTable {
+				ref = &g.m.s.Tables[j]
+				break
+			}
+		}
+		if ref == nil {
+			continue
+		}
+		refFields := tableFieldNames(*ref)
+		ok := true
+		for j, c := range k.Columns {
+			if !own[c] {
+				ok = false
+				break
+			}
+			if _, found := refFields[k.RefColumns[j]]; !found {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		method := "FK" + camel(k.Name)
+		if g.usedFld[method] {
+			if nm != nil && nm.err == nil {
+				nm.err = fmt.Errorf("table %s.%s: foreign key %s would generate method %s, which collides with a column field or an earlier foreign key method; rename the constraint or the column", g.t.Schema, g.t.Name, k.Name, method)
+			}
+			continue
+		}
+		g.usedFld[method] = true
+		g.fkMethod[i] = method
+	}
 }
 
 // dbTag is the struct tag db:"name". A name with a backquote cannot sit in a
@@ -138,7 +223,7 @@ func (g *tableGen) emit(f *file, nm *namer) {
 	t := g.t
 	f.use("github.com/noobmaisfier/qlx", "github.com/noobmaisfier/qlx/qt")
 	for _, c := range g.cols {
-		f.use(c.typ.imports...)
+		f.useType(c.typ)
 	}
 	kind := map[string]string{"r": "table", "p": "partitioned table", "v": "view", "m": "materialized view", "f": "foreign table"}[t.Kind]
 	if kind == "" {
@@ -147,13 +232,13 @@ func (g *tableGen) emit(f *file, nm *namer) {
 
 	// ID space, when this table owns one.
 	if info := g.m.idInfos[fpkey.Key(t.Schema, t.Name)]; info != nil && info.owner == fpkey.Key(t.Schema, t.Name) {
-		f.p("// %s identifies the id space of %s.%s: the key that derives its text form.\ntype %s struct{}\n\n", info.marker, t.Schema, t.Name, info.marker)
+		f.p("// %s identifies the id space of %s.%s: the key that derives its text form.\ntype %s struct{}\n\n", info.marker, commentName(t.Schema), commentName(t.Name), info.marker)
 		f.p("// IDSpace implements qt.IDSpace.\nfunc (%s) IDSpace() string { return %q }\n\n", info.marker, info.space)
-		f.p("// %s is the id of a %s.%s row: an integer in the database, an opaque\n// string in JSON, URLs and logs (see qt.ID; set the key with qt.SetIDKey).\ntype %s = qt.ID[%s]\n\n", info.alias, t.Schema, t.Name, info.alias, info.marker)
+		f.p("// %s is the id of a %s.%s row: an integer in the database, an opaque\n// string in JSON, URLs and logs (see qt.ID; set the key with qt.SetIDKey).\ntype %s = qt.ID[%s]\n\n", info.alias, commentName(t.Schema), commentName(t.Name), info.alias, info.marker)
 	}
 
 	// Table symbol.
-	f.p("// %s is the %s %s.%s. %s.As(\"x\") returns an aliased copy.\n", g.tname, kind, t.Schema, t.Name, g.sym)
+	f.p("// %s is the %s %s.%s. %s.As(\"x\") returns an aliased copy.\n", g.tname, kind, commentName(t.Schema), commentName(t.Name), g.sym)
 	f.p("type %s struct {\n\tqlx.TableRef\n", g.tname)
 	for _, c := range g.cols {
 		typ, _ := c.colType()
@@ -204,7 +289,7 @@ func (g *tableGen) emit(f *file, nm *namer) {
 	f.p("// As returns the %s under an alias, with every column rebound to it.\nfunc (%s) As(alias string) %s { return new%s(alias) }\n\n", kind, g.tname, g.tname, g.sym)
 
 	// Row.
-	f.p("// %s is one row of %s.%s, for scanning by column name.\ntype %s struct {\n", g.row, t.Schema, t.Name, g.row)
+	f.p("// %s is one row of %s.%s, for scanning by column name.\ntype %s struct {\n", g.row, commentName(t.Schema), commentName(t.Name), g.row)
 	for _, c := range g.cols {
 		f.p("\t%s %s %s\n", c.field, c.goT, dbTag(c.col.Name))
 	}
@@ -243,7 +328,7 @@ func (g *tableGen) emit(f *file, nm *namer) {
 		}
 		sym := nm.take(g.sym+camel(k.Name), "")
 		f.p("// %s is the %s constraint %s, for ON CONFLICT ON CONSTRAINT.\nvar %s = qlx.Constraint{Name: %q}\n\n",
-			sym, map[string]string{"p": "primary key", "u": "unique"}[k.Type], k.Name, sym, k.Name)
+			sym, map[string]string{"p": "primary key", "u": "unique"}[k.Type], commentName(k.Name), sym, k.Name)
 	}
 
 	g.emitForeignKeys(f, nm)
@@ -281,7 +366,7 @@ func (g *tableGen) emitInsert(f *file, nm *namer) {
 			continue
 		}
 		f.p("// %s sets %s.\nfunc (i %s) %s(v %s) %s {\n\ti.as = append(i.as[:len(i.as):len(i.as)], %s.%s.To(v))\n\treturn i\n}\n\n",
-			c.field, c.col.Name, ins, c.field, c.assignT(), ins, g.sym, c.field)
+			c.field, commentName(c.col.Name), ins, c.field, c.assignT(), ins, g.sym, c.field)
 	}
 	f.p("// Assignments implements qlx.RowAssigner.\nfunc (i %s) Assignments() []qlx.Assignment { return i.as }\n\n", ins)
 }
@@ -316,8 +401,11 @@ func (g *tableGen) emitForeignKeys(f *file, nm *namer) {
 		}
 		return "", false
 	}
-	for _, k := range g.t.Constraints {
-		if k.Type != "f" || len(k.Columns) == 0 || len(k.Columns) != len(k.RefColumns) {
+	for i, k := range g.t.Constraints {
+		// Method names (and their collisions) were planned in
+		// newTableGen; a constraint with no planned method emits none.
+		method, planned := g.fkMethod[i]
+		if !planned {
 			continue
 		}
 		ref := g.all[fpkey.Key(k.RefSchema, k.RefTable)]
@@ -326,9 +414,9 @@ func (g *tableGen) emitForeignKeys(f *file, nm *namer) {
 		}
 		var pairs []string
 		ok := true
-		for i, c := range k.Columns {
+		for j, c := range k.Columns {
 			a, ok1 := fieldOf(g, c)
-			b, ok2 := fieldOf(ref, k.RefColumns[i])
+			b, ok2 := fieldOf(ref, k.RefColumns[j])
 			if !ok1 || !ok2 {
 				ok = false
 				break
@@ -338,26 +426,7 @@ func (g *tableGen) emitForeignKeys(f *file, nm *namer) {
 		if !ok {
 			continue
 		}
-		// The method shares the type's namespace with its fields and its
-		// other methods: a constraint named fk__x and one named fk_x fold
-		// to the same method name, and a column f_k_x folds to the field
-		// FKX. A collision is an error, not a suffix rename: a renamed
-		// FKX2 would change meaning when the colliding constraint or
-		// column appears or disappears, so the schema is refused (via
-		// the namer's err, which Generate returns) and the user renames
-		// one of the colliding objects. The name is receiver-scoped, so
-		// — unlike the package-level constraint symbols — it is not taken
-		// from the global namer: the same method name on another table
-		// is fine.
-		method := "FK" + camel(k.Name)
-		if g.usedFld[method] {
-			if nm != nil && nm.err == nil {
-				nm.err = fmt.Errorf("table %s.%s: foreign key %s would generate method %s, which collides with a column field or an earlier foreign key method; rename the constraint or the column", g.t.Schema, g.t.Name, k.Name, method)
-			}
-			continue
-		}
-		g.usedFld[method] = true
 		f.p("// %s is the foreign key %s to %s.%s: join with .OnFK(a.%s(b)).\nfunc (t %s) %s(to %s) qlx.ForeignKey {\n\treturn qlx.NewForeignKey(%q, %s)\n}\n\n",
-			method, k.Name, k.RefSchema, k.RefTable, method, g.tname, method, ref.tname, k.Name, strings.Join(pairs, ", "))
+			method, commentName(k.Name), commentName(k.RefSchema), commentName(k.RefTable), method, g.tname, method, ref.tname, k.Name, strings.Join(pairs, ", "))
 	}
 }

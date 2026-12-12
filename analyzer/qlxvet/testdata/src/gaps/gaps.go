@@ -157,6 +157,21 @@ func helperFuncLit() func() q.Statement {
 	}
 }
 
+// ---- chains rooted in a helper or a variable are checked at the call site ----
+
+func helperSelectBase() q.SelectQuery { return q.Select(Users.ID).From(Users) }
+
+func helperRooted() {
+	use(helperSelectBase().Where(Orders.ID.Eq(1))) // want `V006 column Orders.ID`
+	use(helperSelectBase().Where(Users.ID.Eq(1)))  // fine
+	use(helperSelectBase().Limit(1).FetchFirst(1)) // want `V013 Limit and FetchFirst cannot be combined`
+	use(helperUpdate())                            // want `V002 UPDATE chain has neither Where nor All`
+
+	sel := q.Select(Users.ID).From(Users)
+	use(sel.Where(Orders.ID.Eq(1))) // want `V006 column Orders.ID`
+	use(sel.Where(Users.ID.Eq(1)))  // fine
+}
+
 // ---- ToIf and ToOrDefault ----
 
 func optionalAssignments() {
@@ -166,11 +181,11 @@ func optionalAssignments() {
 	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToOrDefault(tier)))                                                        // fine
 	use(q.InsertInto(Users).Row(Users.Email.ToIf(qt.Of("a")), Users.Tier.To("x")))                                                         // want `V008 INSERT INTO users sets required column email with ToIf`
 	use(q.InsertInto(Users).Row(Users.Email.ToOrDefault(qt.Of("a"))))                                                                      // want `V008 INSERT INTO users sets required column email with ToOrDefault`
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier), Users.Tier.To("y")))                                           // want `V013 column Users.Tier is assigned twice in this row`
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier), Users.Tier.To("y")))                                           // fine: the ToIf may be dropped at run time, so no duplicate is certain
 	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier)).Row(Users.Email.To("b"), Users.Tier.ToIf(tier)))               // want `V013 ToIf can leave a column out of one row`
 	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToOrDefault(tier)).Row(Users.Email.To("b"), Users.Tier.ToOrDefault(tier))) // fine
 	use(q.Update(Users).Set(Users.Tier.ToIf(tier), Users.Nickname.ToIf(nick)).Where(Users.ID.Eq(1)))                                       // fine
-	use(q.Update(Users).Set(Users.Tier.ToIf(tier), Users.Tier.To("z")).Where(Users.ID.Eq(1)))                                              // want `V013 column Users.Tier is assigned twice in this UPDATE`
+	use(q.Update(Users).Set(Users.Tier.ToIf(tier), Users.Tier.To("z")).Where(Users.ID.Eq(1)))                                              // fine: conditional, see above
 	use(q.Update(Users).Set(Orders.Status.ToIf(qt.Of("x"))).Where(Users.ID.Eq(1)))                                                         // want `V026 Set assigns Orders.Status` `V006`
 	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoUpdate(Users.Tier.ToIf(tier)))                              // fine
 }

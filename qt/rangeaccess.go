@@ -95,6 +95,64 @@ func (m *Multirange[T]) MultirangeSetLen(n int)        { *m = make(Multirange[T]
 func (m *Multirange[T]) MultirangeScanIndex(i int) any { return &(*m)[i] }
 func (m *Multirange[T]) MultirangeScanIndexType() any  { return &Range[T]{} }
 
+// Null[Range[T]] and Null[Multirange[T]] also implement RangeWriter and
+// MultirangeWriter, by delegation to the wrapped range: a NULL scan clears
+// Valid, any other scan sets it and fills V through the inner range's
+// writer. Go cannot define methods on the Null[Range[T]] instantiation, so
+// the methods live on Null[T] for every T; the delegation asserts &n.V to
+// the writer interface, which only succeeds when T really is a Range or a
+// Multirange (for any other T the targets are nil and the scan fails in the
+// driver, while Valid still tracks SQL NULL).
+func (n *Null[T]) RangeSetNull() {
+	if w, ok := any(&n.V).(RangeWriter); ok {
+		w.RangeSetNull()
+	}
+	n.Valid = false
+}
+
+func (n *Null[T]) RangeScanTargets() (lower, upper any) {
+	if w, ok := any(&n.V).(RangeWriter); ok {
+		n.Valid = true
+		return w.RangeScanTargets()
+	}
+	return nil, nil
+}
+
+func (n *Null[T]) RangeSet(hasLower, hasUpper, lowerInc, upperInc, empty bool) {
+	if w, ok := any(&n.V).(RangeWriter); ok {
+		w.RangeSet(hasLower, hasUpper, lowerInc, upperInc, empty)
+	}
+	n.Valid = true
+}
+
+func (n *Null[T]) MultirangeSetNull() {
+	if w, ok := any(&n.V).(MultirangeWriter); ok {
+		w.MultirangeSetNull()
+	}
+	n.Valid = false
+}
+
+func (n *Null[T]) MultirangeSetLen(count int) {
+	if w, ok := any(&n.V).(MultirangeWriter); ok {
+		w.MultirangeSetLen(count)
+	}
+	n.Valid = true
+}
+
+func (n *Null[T]) MultirangeScanIndex(i int) any {
+	if w, ok := any(&n.V).(MultirangeWriter); ok {
+		return w.MultirangeScanIndex(i)
+	}
+	return nil
+}
+
+func (n *Null[T]) MultirangeScanIndexType() any {
+	if w, ok := any(&n.V).(MultirangeWriter); ok {
+		return w.MultirangeScanIndexType()
+	}
+	return nil
+}
+
 // checkRange refuses the states with no text form, exactly as MarshalJSON (and
 // UnmarshalJSON) does: an inclusive bound on an unbounded side, and bounds on a
 // NULL or empty range. Value and the multirange text form would otherwise drop

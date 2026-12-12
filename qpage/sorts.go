@@ -56,16 +56,33 @@ func newKey[T any](kc q.KeyCol[T], desc bool) Key {
 		typ: reflect.TypeFor[T](), def: kc,
 		decode: func(raw json.RawMessage) (q.Key, error) {
 			var v T
+			// A literal null is never emitted for a (NOT NULL) key: Page
+			// refuses null key values before sealing. json.Unmarshal into
+			// &v would silently leave v zeroed, paging from a bogus value.
+			if strings.TrimSpace(string(raw)) == "null" {
+				return q.Key{}, errors.New("qpage: cursor key is null")
+			}
 			// Non-finite floats are encoded as a JSON string sentinel
 			// ("+Inf"/"-Inf"/"NaN") because they are not valid JSON numbers.
+			// Only those three exact forms marshalKeyValue emits are read
+			// back; strconv.ParseFloat would also accept "Infinity",
+			// "1_000.5", "0x1p4" and finite numbers as strings, none of
+			// which sealCursor ever produces.
 			if isFloatKind(reflect.TypeFor[T]().Kind()) && len(raw) > 0 && raw[0] == '"' {
 				var s string
 				if err := json.Unmarshal(raw, &s); err != nil {
 					return q.Key{}, err
 				}
-				f, err := strconv.ParseFloat(s, floatBitSize(reflect.TypeFor[T]().Kind()))
-				if err != nil {
-					return q.Key{}, err
+				var f float64
+				switch s {
+				case "+Inf":
+					f = math.Inf(1)
+				case "-Inf":
+					f = math.Inf(-1)
+				case "NaN":
+					f = math.NaN()
+				default:
+					return q.Key{}, fmt.Errorf("qpage: cursor key %q is not a canonical non-finite float sentinel", s)
 				}
 				reflect.ValueOf(&v).Elem().SetFloat(f)
 				return kc.After(v), nil
@@ -361,6 +378,21 @@ var (
 // methods are trusted (they define the round trip), scalars and containers of
 // round-tripping types are fine, anything else (an interface, a func...) is not.
 func keyRoundTrips(t reflect.Type) bool {
+	return keyRoundTripsSeen(t, map[reflect.Type]bool{})
+}
+
+// keyRoundTripsSeen is keyRoundTrips with the set of types on the current
+// recursion path. A recursive type (type Node struct{ Next *Node }) without
+// its own marshalers would otherwise recurse forever and overflow the stack
+// at Sorts time. A back-edge to a type already being checked counts as
+// round-tripping (coinductive reading): a finite JSON value cannot nest
+// infinitely, so the cycle can only be closed by a finite value whose other
+// fields are checked on the way down — an unexported or unround-trippable
+// sibling field still makes the whole type fail.
+func keyRoundTripsSeen(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if seen[t] {
+		return true
+	}
 	pt := reflect.PointerTo(t)
 	if t.Implements(jsonMarshaler) && pt.Implements(jsonUnmarshaler) ||
 		t.Implements(textMarshaler) && pt.Implements(textUnmarshaler) {
@@ -373,12 +405,18 @@ func keyRoundTrips(t reflect.Type) bool {
 		reflect.Float32, reflect.Float64:
 		return true
 	case reflect.Slice, reflect.Array, reflect.Pointer:
-		return keyRoundTrips(t.Elem())
+		seen[t] = true
+		defer delete(seen, t)
+		return keyRoundTripsSeen(t.Elem(), seen)
 	case reflect.Map:
-		return t.Key().Kind() == reflect.String && keyRoundTrips(t.Elem())
+		seen[t] = true
+		defer delete(seen, t)
+		return t.Key().Kind() == reflect.String && keyRoundTripsSeen(t.Elem(), seen)
 	case reflect.Struct:
+		seen[t] = true
+		defer delete(seen, t)
 		for i := 0; i < t.NumField(); i++ {
-			if f := t.Field(i); !f.IsExported() || !keyRoundTrips(f.Type) {
+			if f := t.Field(i); !f.IsExported() || !keyRoundTripsSeen(f.Type, seen) {
 				return false
 			}
 		}
@@ -535,6 +573,12 @@ func (s *SortSet[R]) Page(w Window, rows []R) (Page[R], error) {
 		if err != nil {
 			return Page[R]{}, fmt.Errorf("qpage: key %s is not encodable: %w", w.sort.keys[i].col, err)
 		}
+		if string(b) == "null" {
+			// A custom marshaler can still encode a null-ish value that
+			// isNullKeyValue did not recognise; never seal a cursor the
+			// next request must refuse.
+			return Page[R]{}, fmt.Errorf("qpage: key %s is NULL; a key must be NOT NULL", w.sort.keys[i].col)
+		}
 		vals[i] = b
 	}
 	next, err := sealCursor(w.sort.sig, w.sort.name, vals)
@@ -560,7 +604,12 @@ func isNullKeyValue(v any) bool {
 		return x.MultirangeIsNull()
 	}
 	rv := reflect.ValueOf(v)
-	return (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Slice) && rv.IsNil()
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map,
+		reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // The cursor is base64url(version | JSON{s: sort set sig, n: sort name, k: key values} | MAC):
@@ -617,6 +666,13 @@ func openCursor(s, sig, sortName string) ([]json.RawMessage, error) {
 	var b cursorBody
 	if json.Unmarshal(signed[1:], &b) != nil || b.N != sortName || b.S != sig {
 		return nil, ErrCursor
+	}
+	for _, k := range b.K {
+		if strings.TrimSpace(string(k)) == "null" {
+			// Never emitted for a valid key (see Page); decoding it
+			// would leave the key zeroed instead of failing.
+			return nil, ErrCursor
+		}
 	}
 	return b.K, nil
 }

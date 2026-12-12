@@ -36,6 +36,20 @@ var scopeOnlyOK = q.Select(Users.ID).From(Users.Only())
 // unknown and V006 silently skipped).
 var onlyUpdateBad = q.Update(Users.Only()).Set(Users.Balance.To(1)).Where(Orders.ID.Eq(1)) // want `V006 column Orders.ID`
 
+// A variable holding Users.Only() (type TableRef) is Users for scope.
+func onlyVarScope() {
+	usersOnly := Users.Only()
+	use(q.Select(Users.ID).From(usersOnly))  // fine
+	use(q.Select(Orders.ID).From(usersOnly)) // want `V006 column Orders.ID`
+}
+
+// An inline TableSample is its table for scope.
+var sampleBad = q.Select(Orders.ID).From(Users.TableSample(q.System(10))) // want `V006 column Orders.ID`
+
+var sampleOK = q.Select(Users.ID).From(Users.TableSample(q.System(10)))
+
+func use(...any) {}
+
 var groupBad = q.Select(Users.Tier, q.CountAll()).From(Users) // want `V007`
 
 var groupBadMaxN = q.Select(Users.Nickname, q.MaxN(Users.Nickname)).From(Users) // want `V007 column Users.Nickname is selected next to an aggregate but the query has no GroupBy`

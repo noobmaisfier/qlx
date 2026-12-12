@@ -281,7 +281,7 @@ func (c CopyFromStdin) render(b *builder) {
 	renderCopyOptions(b, c.opts, true)
 	if c.where.valid() {
 		b.write(" WHERE ")
-		b.withoutWindow(func() {
+		b.withoutWindowAgg(func() {
 			b.noParams(c.inline, "COPY FROM ... WHERE", func() { c.where.n.render(b) })
 		})
 	}
@@ -850,6 +850,11 @@ func (b *builder) noParams(inline bool, what string, f func()) {
 func (c CopyFromStdin) Target() (schema, table string, cols []string, err error) {
 	if c.t.Name == "" {
 		return "", "", nil, fmt.Errorf("%w: COPY needs a table", ErrShape)
+	}
+	if c.t.only {
+		// As renderNoAlias: COPY has no ONLY; extracting the native
+		// target silently would copy into the partitioned table.
+		return "", "", nil, fmt.Errorf("%w: COPY does not accept ONLY", ErrShape)
 	}
 	for _, col := range c.cols {
 		if isTypedNil(col) {

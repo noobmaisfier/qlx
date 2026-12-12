@@ -121,6 +121,9 @@ func (c *checker) columnTable(a ast.Expr) types.Object {
 func (c *checker) outerTables(links []link) map[types.Object]bool {
 	nullable := map[types.Object]bool{}
 	var seen []types.Object
+	// SelectQuery.From overwrites: only the last From is effective, so a
+	// later From drops the tables of the earlier one from the seen set.
+	var fromTables []types.Object
 	for _, l := range links {
 		if l.name != "From" && !joinMethods[l.name] {
 			continue
@@ -130,6 +133,18 @@ func (c *checker) outerTables(links []link) map[types.Object]bool {
 			if v := c.tableVar(a); v != nil {
 				added = append(added, v)
 			}
+		}
+		if l.name == "From" {
+			for _, v := range fromTables {
+				delete(nullable, v)
+				for i, w := range seen {
+					if w == v {
+						seen = append(seen[:i], seen[i+1:]...)
+						break
+					}
+				}
+			}
+			fromTables = added
 		}
 		switch l.name {
 		case "LeftJoin":
@@ -193,6 +208,14 @@ func hasTypeParam(t types.Type) bool {
 // exported helper of another package that exported a SelectFact. Anything else
 // is unknown, and unknown stays silent.
 func (c *checker) selectItems(e ast.Expr, depth int) ([]item, bool) {
+	return c.selectItemsExtra(e, depth, nil)
+}
+
+// selectItemsExtra carries the links written outside the definition of the
+// Select (helper().LeftJoin(...), the self-extensions of a variable): they
+// come after the definition's own links, so outerTables sees the joins the
+// rendered query actually has.
+func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item, bool) {
 	if depth > 4 {
 		return nil, false
 	}
@@ -201,23 +224,32 @@ func (c *checker) selectItems(e ast.Expr, depth int) ([]item, bool) {
 		root, links := chain(x)
 		fn := c.callee(root)
 		switch {
-		case isFunc(fn, "Select"):
-			return c.itemsOf(root, links)
 		case isFunc(fn, "SelectExists"):
 			return []item{{d: describe(types.Typ[types.Bool]), name: "exists", text: "exists"}}, true
+		}
+		if qc := c.resolveQueryChain(x); qc.kind == "SelectExists" {
+			return []item{{d: describe(types.Typ[types.Bool]), name: "exists", text: "exists"}}, true
+		} else if qc.kind == "Select" && qc.root != nil {
+			merged := append(append([]link{}, qc.links...), extra...)
+			return c.itemsOf(qc.root, dedupeLinks(merged))
+		}
+		switch {
 		case isFunc(fn, "Tagged") && len(root.Args) == 2, isFunc(fn, "Register") && len(root.Args) == 2:
-			return c.selectItems(root.Args[1], depth+1)
+			return c.selectItemsExtra(root.Args[1], depth+1, append(append([]link{}, links...), extra...))
 		case fn == nil:
 			// A helper that is one `return <Select chain>`: activeUsers().Where(...)
 			// selects what the helper selects.
 			if lf := c.localFunc(root); lf != nil {
 				if ret := c.helperReturn(lf); ret != nil {
-					return c.selectItems(ret, depth+1)
+					return c.selectItemsExtra(ret, depth+1, append(append([]link{}, links...), extra...))
 				}
 			}
 			if hf := c.anyFunc(root); hf != nil && hf.Pkg() != c.pass.Pkg {
 				var sf SelectFact
 				if c.pass.ImportObjectFact(hf.Origin(), &sf) {
+					// The fact carries the helper's own outer flags; the
+					// tables of its items are not in this package, so links
+					// added here cannot reclassify them.
 					return sf.items(), true
 				}
 			}
@@ -225,11 +257,12 @@ func (c *checker) selectItems(e ast.Expr, depth int) ([]item, bool) {
 	case *ast.Ident, *ast.SelectorExpr:
 		if id := identOf(x); id != nil {
 			obj := c.pass.TypesInfo.Uses[id]
+			withExt := append(append([]link{}, c.extensionLinks(obj)...), extra...)
 			if init := c.pkgVarInit(obj); init != nil && !c.selReassigned(obj) {
-				return c.selectItems(init, depth+1)
+				return c.selectItemsExtra(init, depth+1, withExt)
 			}
 			if init := c.selectVarInit(obj); init != nil {
-				return c.selectItems(init, depth+1)
+				return c.selectItemsExtra(init, depth+1, withExt)
 			}
 		}
 	}
@@ -347,6 +380,34 @@ var typeChangingMethods = map[string]bool{
 	"Union": true, "UnionAll": true, "Intersect": true, "IntersectAll": true, "Except": true, "ExceptAll": true,
 }
 
+// selfChainLinks unwinds a method chain that starts at the variable obj
+// (`sel.LeftJoin(t).On(p)`) into its links, in call order.
+func (c *checker) selfChainLinks(e ast.Expr, obj types.Object) []link {
+	var rev []link
+	for {
+		call, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok {
+			return nil
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok || typeChangingMethods[sel.Sel.Name] {
+			return nil
+		}
+		rev = append(rev, link{sel.Sel.Name, call})
+		if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok {
+			if c.pass.TypesInfo.Uses[id] != obj {
+				return nil
+			}
+			break
+		}
+		e = sel.X
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
+}
+
 // extendsSelf reports whether e is a method chain that starts at the variable
 // obj and uses no set operation: `sel.Where(a).OrderBy(b)`.
 func (c *checker) extendsSelf(e ast.Expr, obj types.Object) bool {
@@ -371,6 +432,7 @@ func (c *checker) indexSelectVars() {
 		return
 	}
 	c.selInit = map[types.Object]ast.Expr{}
+	c.selExt = map[types.Object][]link{}
 	c.selBad = map[types.Object]bool{}
 	for _, f := range c.pass.Files {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -402,6 +464,7 @@ func (c *checker) indexSelectVars() {
 						continue
 					}
 					if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) && c.extendsSelf(n.Rhs[i], o) {
+						c.selExt[o] = append(c.selExt[o], c.selfChainLinks(n.Rhs[i], o)...)
 						continue
 					}
 					c.selBad[o] = true

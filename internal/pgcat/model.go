@@ -33,6 +33,9 @@ type Fn struct {
 // arguments but returns a different record in another major is a different
 // entry, with its own version range (pg_stat_get_wal has three shapes in 16 to
 // 19). Entries without Outs and entries with the same columns share a key.
+// It is the identity Diff compares across ledgers, where a changed result,
+// volatility or strictness must show up as a change of one entry — so it
+// deliberately ignores those attributes. Merge uses the stricter mergeKey.
 func (f Fn) shapeKey() string {
 	if len(f.Outs) == 0 {
 		return f.Sig()
@@ -42,6 +45,62 @@ func (f Fn) shapeKey() string {
 	b.WriteString("→")
 	for _, o := range f.Outs {
 		b.WriteString(o.Name + ":" + o.Type + ",")
+	}
+	return b.String()
+}
+
+// mergeKey is the identity Merge groups versions by: shapeKey plus every
+// attribute a wrapper is generated from (result type and kind, set-returning
+// shape, strictness, volatility, variadic/out modes and owning schema),
+// length-prefixed so no name bytes can shift a field boundary. Without
+// them, a function whose result or strictness changed between majors was
+// merged into its first-seen form and the change was lost silently (in
+// whichever order the ledgers were merged); with them it splits into one
+// entry per attribute set, each with its own version range, exactly like
+// record shapes — and Generate already tells same-signature shapes apart
+// by version tag. On a ledger whose same-signature entries differ only in
+// OUT columns (the real pgcat.json) the extra fields are equal within each
+// signature group, so the split — and the merged result — are unchanged.
+func (f Fn) mergeKey() string {
+	var b strings.Builder
+	field := func(s string) {
+		fmt.Fprintf(&b, "%d:%s", len(s), s)
+	}
+	field(f.Sig())
+	field(f.Ret)
+	field(f.Kind)
+	field(f.Volatility)
+	field(f.Schema)
+	for _, v := range []bool{f.RetSet, f.Strict, f.Variadic, f.OutModes} {
+		if v {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+	}
+	for _, o := range f.Outs {
+		field(o.Name)
+		field(o.Type)
+	}
+	return b.String()
+}
+
+// mergeKey is an operator's Merge identity: its signature plus the result
+// type, implementing function and owning schema a wrapper is generated
+// from, for the same reason as Fn.mergeKey.
+func (o Op) mergeKey() string {
+	var b strings.Builder
+	for _, s := range []string{o.Sig(), o.Ret, o.Proc, o.Schema} {
+		fmt.Fprintf(&b, "%d:%s", len(s), s)
+	}
+	return b.String()
+}
+
+// mergeKey is a cast's Merge identity: its signature plus its context.
+func (c Cast) mergeKey() string {
+	var b strings.Builder
+	for _, s := range []string{c.Sig(), c.Context} {
+		fmt.Fprintf(&b, "%d:%s", len(s), s)
 	}
 	return b.String()
 }
@@ -102,8 +161,8 @@ func (l *Ledger) Normalize() {
 		if a.Sig() != b.Sig() {
 			return a.Sig() < b.Sig()
 		}
-		if a.shapeKey() != b.shapeKey() {
-			return a.shapeKey() < b.shapeKey()
+		if a.mergeKey() != b.mergeKey() {
+			return a.mergeKey() < b.mergeKey()
 		}
 		if a.Since != b.Since {
 			return a.Since < b.Since
@@ -115,6 +174,9 @@ func (l *Ledger) Normalize() {
 		if a.Sig() != b.Sig() {
 			return a.Sig() < b.Sig()
 		}
+		if a.mergeKey() != b.mergeKey() {
+			return a.mergeKey() < b.mergeKey()
+		}
 		if a.Since != b.Since {
 			return a.Since < b.Since
 		}
@@ -124,6 +186,9 @@ func (l *Ledger) Normalize() {
 		a, b := l.Casts[i], l.Casts[j]
 		if a.Sig() != b.Sig() {
 			return a.Sig() < b.Sig()
+		}
+		if a.mergeKey() != b.mergeKey() {
+			return a.mergeKey() < b.mergeKey()
 		}
 		if a.Since != b.Since {
 			return a.Since < b.Since
@@ -171,6 +236,11 @@ func Parse(data []byte) (*Ledger, error) {
 // carry the same signature and are told apart by their ranges, exactly
 // like record shapes; merging the result again re-derives the same runs
 // (or joins them, when the missing ledger arrives).
+//
+// Entries are grouped by mergeKey, not by signature alone: a function (or
+// operator, or cast) whose result, kind, strictness, volatility or schema
+// changed between majors splits into one entry per attribute set, each
+// with its own range, instead of silently keeping the first-seen form.
 func Merge(ledgers ...*Ledger) *Ledger {
 	out := &Ledger{}
 	have := map[int]bool{}
@@ -258,7 +328,7 @@ func Merge(ledgers ...*Ledger) *Ledger {
 			if len(f.Outs) == 0 && (f.OutModes || f.Ret == "record") {
 				f.Outs = best[f.Sig()]
 			}
-			k := f.shapeKey()
+			k := f.mergeKey()
 			add(fnP, k, presence(l, f.Since, f.Until))
 			if _, ok := fn[k]; !ok {
 				fn[k] = &f
@@ -266,16 +336,16 @@ func Merge(ledgers ...*Ledger) *Ledger {
 		}
 		for i := range l.Ops {
 			o := l.Ops[i]
-			add(opP, o.Sig(), presence(l, o.Since, o.Until))
-			if _, ok := op[o.Sig()]; !ok {
-				op[o.Sig()] = &o
+			add(opP, o.mergeKey(), presence(l, o.Since, o.Until))
+			if _, ok := op[o.mergeKey()]; !ok {
+				op[o.mergeKey()] = &o
 			}
 		}
 		for i := range l.Casts {
 			c := l.Casts[i]
-			add(csP, c.Sig(), presence(l, c.Since, c.Until))
-			if _, ok := cs[c.Sig()]; !ok {
-				cs[c.Sig()] = &c
+			add(csP, c.mergeKey(), presence(l, c.Since, c.Until))
+			if _, ok := cs[c.mergeKey()]; !ok {
+				cs[c.mergeKey()] = &c
 			}
 		}
 	}

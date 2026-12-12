@@ -423,10 +423,29 @@ func (t TimeOfDay) On(d Date, loc *time.Location) time.Time {
 	return instGo
 }
 
-// String is HH:MM:SS with fractional seconds only when present.
-func (t TimeOfDay) String() string {
-	s := fmt.Sprintf("%02d:%02d:%02d", t.Hour(), t.Minute(), t.Second())
-	if us := t.Micro(); us != 0 {
+// String is HH:MM:SS with fractional seconds only when present. A value
+// outside the domain [0, 24:00:00] — only constructible by a raw conversion
+// such as TimeOfDay(-1), since the constructors saturate and the parsers
+// reject — displays clamped to the domain rather than as garbage like
+// "-01:00:00" or "2562047:47:16". Value and QLXArg are the boundaries that
+// reject such a value (QLXArg by sending the unclamped text, which the
+// server refuses, instead of a clamped valid time).
+func (t TimeOfDay) String() string { return t.format(true) }
+
+// format renders the clock; with clamp=false an out-of-domain value renders
+// as-is (negative or oversized components), which PostgreSQL rejects.
+func (t TimeOfDay) format(clamp bool) string {
+	v := t
+	if clamp {
+		if v < 0 {
+			v = 0
+		}
+		if v > microsPerDay {
+			v = microsPerDay
+		}
+	}
+	s := fmt.Sprintf("%02d:%02d:%02d", v.Hour(), v.Minute(), v.Second())
+	if us := v.Micro(); us != 0 {
 		s += strings.TrimRight(fmt.Sprintf(".%06d", us), "0")
 	}
 	return s
@@ -518,11 +537,26 @@ func (t *TimeOfDay) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Value implements driver.Valuer as PostgreSQL's text form.
-func (t TimeOfDay) Value() (driver.Value, error) { return t.String(), nil }
+// Value implements driver.Valuer as PostgreSQL's text form. A value outside
+// the domain [0, 24:00:00], constructible only by raw conversion, is rejected
+// here — the same domain Scan and ParseTimeOfDay enforce — instead of being
+// sent as a text form PostgreSQL cannot mean.
+func (t TimeOfDay) Value() (driver.Value, error) {
+	if t < 0 || t > microsPerDay {
+		return nil, fmt.Errorf("qt: time of day out of range %d", int64(t))
+	}
+	return t.String(), nil
+}
 
-// QLXArg is the argument form pgx sees.
-func (t TimeOfDay) QLXArg() any { return t.String() }
+// QLXArg is the argument form pgx sees. An out-of-domain value (only by raw
+// conversion) goes out unclamped, so the server refuses it instead of
+// silently binding a different, valid time.
+func (t TimeOfDay) QLXArg() any {
+	if _, err := t.Value(); err != nil {
+		return t.format(false)
+	}
+	return t.String()
+}
 
 // Scan implements sql.Scanner for string, []byte and time.Time sources.
 func (t *TimeOfDay) Scan(src any) error {
@@ -567,14 +601,26 @@ type TimeTZ struct {
 	Offset int32
 }
 
-// String is HH:MM:SS[.ffffff]±HH:MM.
-func (t TimeTZ) String() string {
-	off := t.Offset
+// maxTimeTZOffset is the largest UTC offset ParseTimeTZ accepts, in seconds
+// (15:59:59): the parsers cap the hour at 15 and the minute/second at 59.
+const maxTimeTZOffset = 15*3600 + 59*60 + 59
+
+// String is HH:MM:SS[.ffffff]±HH:MM. The offset is negated in int64 so a
+// raw Offset of math.MinInt32 negates to 2147483648 instead of overflowing
+// int32 and staying negative (which printed a second minus sign). Like
+// TimeOfDay.String the clock part displays clamped; QLXArg sends the
+// unclamped form for an out-of-domain value so the server refuses it.
+func (t TimeTZ) String() string { return t.format(true) }
+
+// format renders the value; with clamp=false the clock part renders
+// unclamped, which PostgreSQL rejects for an out-of-domain clock.
+func (t TimeTZ) format(clamp bool) string {
+	off := int64(t.Offset)
 	sign := '+'
 	if off < 0 {
 		sign, off = '-', -off
 	}
-	s := fmt.Sprintf("%s%c%02d:%02d", t.Time, sign, off/3600, off%3600/60)
+	s := fmt.Sprintf("%s%c%02d:%02d", t.Time.format(clamp), sign, off/3600, off%3600/60)
 	if off%60 != 0 {
 		s += fmt.Sprintf(":%02d", off%60)
 	}
@@ -638,11 +684,29 @@ func (t *TimeTZ) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Value implements driver.Valuer as PostgreSQL's text form.
-func (t TimeTZ) Value() (driver.Value, error) { return t.String(), nil }
+// Value implements driver.Valuer as PostgreSQL's text form. Both parts must
+// be in the domain the parsers enforce — the clock within [0, 24:00:00] and
+// the offset within ±15:59:59 — since a raw conversion can put either
+// outside it and String alone would then print a form PostgreSQL rejects.
+func (t TimeTZ) Value() (driver.Value, error) {
+	if t.Time < 0 || t.Time > microsPerDay {
+		return nil, fmt.Errorf("qt: time of day out of range %d", int64(t.Time))
+	}
+	if off := int64(t.Offset); off < -maxTimeTZOffset || off > maxTimeTZOffset {
+		return nil, fmt.Errorf("qt: timetz offset out of range %d", t.Offset)
+	}
+	return t.String(), nil
+}
 
-// QLXArg is the argument form pgx sees.
-func (t TimeTZ) QLXArg() any { return t.String() }
+// QLXArg is the argument form pgx sees. An out-of-domain clock or offset
+// (only by raw conversion) goes out unclamped, so the server refuses it
+// instead of silently binding a different, valid time.
+func (t TimeTZ) QLXArg() any {
+	if _, err := t.Value(); err != nil {
+		return t.format(false)
+	}
+	return t.String()
+}
 
 // Scan implements sql.Scanner.
 func (t *TimeTZ) Scan(src any) error {

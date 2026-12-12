@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/noobmaisfier/qlx/internal/catalog"
 )
@@ -62,6 +63,17 @@ func emitFuncs(f *file, m *mapper, nm *namer, s *catalog.Schema, res *Result) {
 			}
 		case len(outs) > 0:
 			res.Skipped = append(res.Skipped, qual+": OUT parameters")
+			continue
+		case !scalarType(s, fn.ReturnType):
+			// A void/record/trigger pseudo-type (Kind "p") or a composite
+			// (Kind "c") has no scalar Go type to wrap: resolve would fall
+			// back to string and emit a wrapper claiming this returns one.
+			// Skip and report it, like the set-of-composite case above.
+			tn := fmt.Sprintf("oid %d", fn.ReturnType)
+			if t, ok := s.TypeByOID(fn.ReturnType); ok {
+				tn = t.Schema + "." + t.Name
+			}
+			res.Skipped = append(res.Skipped, qual+": returns a non-scalar type "+tn+" (a pseudo-type such as void/record/trigger, or a composite, has no typed wrapper)")
 			continue
 		}
 
@@ -153,10 +165,17 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 	f, fn := w.f, w.fn
 	var params, args []string
 	seen := map[string]bool{}
-	importNames := map[string]bool{}
-	for _, imp := range w.m.resolve(fn.ReturnType).imports {
-		importNames[importPkgName(imp)] = true
-	}
+	// Names a parameter must not take: every package qualifier the
+	// generated signature and body actually use — extracted from the
+	// resolved type expressions of the parameters taken here and of the
+	// return type, not derived from import paths. A path's last segment
+	// need not be its qualifier ("example.com/foo/v2" is imported as foo,
+	// "gopkg.in/yaml.v3" as yaml, and a resolver may name a package
+	// something else entirely), and a parameter named after the real
+	// qualifier would shadow the package in the body
+	// (qlx.FuncCall[qt.Null[foo.Bar]] with a parameter foo).
+	qualifiers := map[string]bool{}
+	exprQualifiers(w.m.resolve(fn.ReturnType).expr, qualifiers)
 	for i := 0; i < n; i++ {
 		var g goType
 		if w.ins[i].mode == "v" {
@@ -164,9 +183,7 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 		} else {
 			g = w.m.resolve(w.ins[i].oid)
 		}
-		for _, imp := range g.imports {
-			importNames[importPkgName(imp)] = true
-		}
+		exprQualifiers(g.expr, qualifiers)
 	}
 	for i := 0; i < n; i++ {
 		a := w.ins[i]
@@ -176,12 +193,12 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 		} else {
 			g = w.m.resolve(a.oid)
 		}
-		f.use(g.imports...)
+		f.useType(g)
 		name := fmt.Sprintf("a%d", i+1)
 		if a.name != "" {
 			name = lowerCamel(a.name)
 		}
-		for seen[name] || reservedParam[name] || shadowed[name] || importNames[name] {
+		for seen[name] || reservedParam[name] || shadowed[name] || qualifiers[name] {
 			name += "_"
 		}
 		seen[name] = true
@@ -210,13 +227,13 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 	switch {
 	case fn.Kind == "p":
 		f.p("// %s is the procedure %s.%s\nfunc %s(%s) qlx.Command {\n%s\treturn qlx.Call(qlx.Procedure{Schema: %q, Name: %q}%s)\n}\n\n",
-			goName, w.qual, note, goName, strings.Join(params, ", "), prelude, fn.Schema, fn.Name, call)
+			goName, commentName(w.qual), note, goName, strings.Join(params, ", "), prelude, fn.Schema, fn.Name, call)
 	case len(w.cols) > 0:
 		f.p("// %s is the set-returning function %s. Name its columns with As: %s.As(\"t\", %s.Fields()...).%s\nfunc %s(%s) qlx.TableFunc {\n%s\treturn qlx.Func(%q, %q%s)\n}\n\n",
-			goName, w.qual, goName+"(...)", w.colsVar, note, goName, strings.Join(params, ", "), prelude, fn.Schema, fn.Name, call)
+			goName, commentName(w.qual), goName+"(...)", w.colsVar, note, goName, strings.Join(params, ", "), prelude, fn.Schema, fn.Name, call)
 	default:
 		rt := w.m.resolve(fn.ReturnType)
-		f.use(rt.imports...)
+		f.useType(rt)
 		ret := rt.expr
 		// STRICT only promises NULL-in ⇒ NULL-out; a strict function can
 		// still return NULL for non-NULL input (nullif(x, 0) is strict),
@@ -229,7 +246,7 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 		if strings.Contains(ret, "qt.") {
 			f.use("github.com/noobmaisfier/qlx/qt")
 		}
-		f.p("// %s calls %s.", goName, w.qual)
+		f.p("// %s calls %s.", goName, commentName(w.qual))
 		if rt.nullOK && rt.fam != famArray {
 			if fn.Strict {
 				f.p(" It is STRICT (NULL input gives NULL), but the result may still be NULL.")
@@ -243,14 +260,33 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 }
 
 // reservedParam are names a parameter cannot take without shadowing something
-// the generated body uses.
-var reservedParam = map[string]bool{"qlx": true, "qt": true, "args": true}
+// the generated body uses: qlx and qt are packages, args is the variadic
+// prelude's slice, and append is the builtin that prelude calls.
+var reservedParam = map[string]bool{"qlx": true, "qt": true, "args": true, "append": true}
 
-func importPkgName(imp string) string {
-	if i := strings.LastIndexByte(imp, '/'); i >= 0 {
-		return imp[i+1:]
+// exprQualifiers adds to out every package qualifier a resolved type
+// expression uses: an identifier in qualifier position — followed by '.'
+// and not itself preceded by '.' or an identifier character — such as foo
+// in "foo.Bar", "qt.Null[foo.Bar]" or "map[foo.Key]bar.T". Field names in
+// a longer selector chain ("foo.Bar.Baz") are preceded by '.', so only the
+// head counts.
+func exprQualifiers(expr string, out map[string]bool) {
+	runes := []rune(expr)
+	isIdent := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for i := 0; i < len(runes); {
+		if !(runes[i] == '_' || unicode.IsLetter(runes[i])) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(runes) && isIdent(runes[j]) {
+			j++
+		}
+		if j < len(runes) && runes[j] == '.' && (i == 0 || (runes[i-1] != '.' && !isIdent(runes[i-1]))) {
+			out[string(runes[i:j])] = true
+		}
+		i = j
 	}
-	return imp
 }
 
 // variadicArgs and variadicPrelude build the argument list of a call whose last
@@ -285,7 +321,7 @@ func (w *fnWriter) emitColumns(goName string) {
 	seen := map[string]bool{"Fields": true}
 	for i, o := range w.cols {
 		g := w.m.resolve(o.oid)
-		f.use(g.imports...)
+		f.useType(g)
 		t := g.expr
 		if g.nullOK && g.fam != famArray {
 			t = "qt.Null[" + t + "]"
@@ -307,7 +343,7 @@ func (w *fnWriter) emitColumns(goName string) {
 		seen[fld] = true
 		cols = append(cols, col{fld, t, name})
 	}
-	f.p("// %s are the output columns of %s, in order. Every column may be NULL.\ntype %s struct {\n", w.colsType, w.qual, w.colsType)
+	f.p("// %s are the output columns of %s, in order. Every column may be NULL.\ntype %s struct {\n", w.colsType, commentName(w.qual), w.colsType)
 	for _, c := range cols {
 		f.p("\t%s qlx.Field[%s]\n", c.field, c.typ)
 	}

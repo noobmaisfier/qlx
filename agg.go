@@ -27,9 +27,37 @@ type aggNode struct {
 	min, until int
 }
 
+// withoutAgg renders f with aggregates forbidden (the clauses PostgreSQL
+// forbids them in: WHERE, GROUP BY, ON, SET, VALUES, RETURNING, FILTER).
+// It is the counterpart of withoutWindow, and the two are almost always
+// taken together (withoutWindowAgg): an aggregate smuggled into such a
+// clause through Named or FuncCall still renders as an aggNode, so the
+// check lives in aggNode.render rather than in the Go types.
+func (b *builder) withoutAgg(f func()) {
+	b.noAgg++
+	defer func() { b.noAgg-- }()
+	f()
+}
+
+func (b *builder) withoutWindowAgg(f func()) {
+	b.withoutWindow(func() { b.withoutAgg(f) })
+}
+
+// withExcluded renders f with EXCLUDED.<col> allowed: only the SET list
+// and WHERE of an ON CONFLICT DO UPDATE.
+func (b *builder) withExcluded(f func()) {
+	b.excluded++
+	defer func() { b.excluded-- }()
+	f()
+}
+
 func (n aggNode) render(b *builder) {
 	if n.name == "" {
 		b.fail(fmt.Errorf("%w: empty aggregate expression", ErrShape))
+		return
+	}
+	if b.noAgg > 0 {
+		b.fail(fmt.Errorf("%w: aggregate %s() not allowed here", ErrShape, n.name))
 		return
 	}
 	if b.winCall {
@@ -86,7 +114,7 @@ func (n aggNode) render(b *builder) {
 	}
 	if n.filter != nil {
 		b.write(" FILTER (WHERE ")
-		b.withoutWindow(func() { n.filter.render(b) })
+		b.withoutWindowAgg(func() { n.filter.render(b) })
 		b.write(")")
 	}
 	if n.nullsMode != "" {
@@ -502,12 +530,18 @@ func (w WindowSpec) renderBody(b *builder) {
 	if len(w.partition) > 0 {
 		sep()
 		b.write("PARTITION BY ")
-		joinParts(b, len(w.partition), func(i int) { valNode(w.partition[i]).render(b) })
+		// A window function cannot appear inside a window spec.
+		// Aggregates there are left to the server.
+		b.withoutWindow(func() {
+			joinParts(b, len(w.partition), func(i int) { valNode(w.partition[i]).render(b) })
+		})
 	}
 	if len(w.order) > 0 {
 		sep()
 		b.write("ORDER BY ")
-		joinParts(b, len(w.order), func(i int) { w.order[i].render(b) })
+		b.withoutWindow(func() {
+			joinParts(b, len(w.order), func(i int) { w.order[i].render(b) })
+		})
 	}
 	if w.mode != "" {
 		sep()
@@ -534,6 +568,13 @@ func (n windowBodyNode) render(b *builder) { n.w.renderBody(b) }
 func (n winNode) render(b *builder) {
 	if b.noWindow > 0 {
 		b.fail(fmt.Errorf("%w: window function %s not allowed here", ErrShape, n.call.name))
+		return
+	}
+	if b.aggDepth > 0 {
+		// A window function cannot be an argument of an aggregate
+		// (aggDepth is covering this aggregate's arguments, its
+		// ORDER BY / WITHIN GROUP and its FILTER).
+		b.fail(fmt.Errorf("%w: window function %s not allowed inside an aggregate", ErrShape, n.call.name))
 		return
 	}
 	b.winCall = true

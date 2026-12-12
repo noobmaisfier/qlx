@@ -22,6 +22,7 @@ type EventsT struct {
 	Label    q.TextCol[qt.Null[string]]
 	Mood     q.Col[qt.Null[testMood]]
 	StartsAt q.TimeCol[qt.Null[time.Time]]
+	Active   q.BoolCol
 }
 
 func newEvents(alias string) EventsT {
@@ -31,6 +32,7 @@ func newEvents(alias string) EventsT {
 		Label:    q.NewTextCol[qt.Null[string]](t, "label"),
 		Mood:     q.NewCol[qt.Null[testMood]](t, "mood"),
 		StartsAt: q.NewTimeCol[qt.Null[time.Time]](t, "starts_at"),
+		Active:   q.NewBoolCol(t, "active"),
 	}
 }
 
@@ -43,12 +45,13 @@ func (EventsT) As(alias string) EventsT { return newEvents(alias) }
 type DocsT struct {
 	q.TableRef
 	ID   q.NumCol[int64]
+	Name q.TextCol[string]
 	Tags q.ArrayCol[string]
 }
 
 func newDocs(alias string) DocsT {
 	t := q.TableRef{Schema: "public", Name: "docs", Alias: alias}
-	return DocsT{TableRef: t, ID: q.NewNumCol[int64](t, "id"), Tags: q.NewArrayCol[string](t, "tags")}
+	return DocsT{TableRef: t, ID: q.NewNumCol[int64](t, "id"), Name: q.NewTextCol[string](t, "name"), Tags: q.NewArrayCol[string](t, "tags")}
 }
 
 var Docs = newDocs("")
@@ -91,7 +94,20 @@ func TestEmittedCodeCompilesAndRenders(t *testing.T) {
 		Set(Docs.Tags.At(1).To("x"), Docs.Tags.Slice(1, 2).To([]string{"a", "b"})).
 		Where(Docs.ID.Eq(1))
 	subIf := q.Update(Docs).Set(Docs.Tags.At(1).ToIf(qt.Of("x"))).Where(Docs.ID.Eq(1))
-	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2, only, onlyU, sub, subIf} {
+	// The remaining spellings sql2go emits for a real array column:
+	// element assignment (To/ToNull/ToX), slice assignment from a column
+	// (Slice().ToX), and ONLY on the plain and aliased table symbols
+	// (Docs.Only() / d.Only(), like Users.Only() / u.Only() above).
+	d := Docs.As("d")
+	arrOnly := q.Select(Docs.ID).From(Docs.Only())
+	arrOnlyAlias := q.Select(d.ID).From(d.Only())
+	arr := q.Update(Docs).
+		Set(Docs.Tags.At(1).To("x"), Docs.Tags.At(2).ToNull(), Docs.Tags.At(3).ToX(Docs.Name), Docs.Tags.Slice(1, 2).ToX(Docs.Tags)).
+		Where(Docs.ID.Eq(1))
+	// A boolean column used as a condition: Eq(true) (also under Not),
+	// while an explicit IS TRUE spells IsTrue().
+	boolCond := q.Select(Events.Label).From(Events).Where(Events.Active.Eq(true), q.Not(Events.Active.Eq(true)), Events.Active.IsTrue())
+	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2, only, onlyU, sub, subIf, arrOnly, arrOnlyAlias, arr, boolCond} {
 		if _, err := q.Render(q.Dialect{Version: q.PG17}, s); err != nil {
 			t.Error(err)
 		}

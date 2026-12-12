@@ -54,6 +54,10 @@ func (n jsonCtor) render(b *builder) {
 		return
 	}
 	if n.fn == "JSON_OBJECTAGG" || n.fn == "JSON_ARRAYAGG" {
+		if b.noAgg > 0 {
+			b.fail(fmt.Errorf("%w: aggregate %s not allowed here", ErrShape, n.fn))
+			return
+		}
 		b.sawAgg = true
 		b.aggDepth++
 		defer func() { b.aggDepth-- }()

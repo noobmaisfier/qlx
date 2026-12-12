@@ -49,9 +49,12 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 			}
 			return "", nil, c.unsupported(f, "outer join without ON", "")
 		}
-		ps, err := c.predList(f["quals"])
+		ps, err := c.predListCtx(f["quals"], false)
 		if err != nil {
 			return "", nil, err
+		}
+		if len(ps) == 0 {
+			return "", nil, c.unsupported(f, "join condition with no operands", "")
 		}
 		on := ps[0]
 		if len(ps) > 1 {
@@ -228,6 +231,9 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 			if v.code == "" {
 				return "", c.unsupported(f, "DISTINCT ON of a literal", "")
 			}
+			if v.agg || v.pred {
+				return "", c.unsupported(f, "DISTINCT ON of an aggregate or predicate", "")
+			}
 			ons = append(ons, v.code)
 		}
 		if len(ons) == 0 {
@@ -241,7 +247,7 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 	}
 	calls = append(calls, joins...)
 	if f["whereClause"] != nil {
-		ps, err := c.predList(f["whereClause"])
+		ps, err := c.predListCtx(f["whereClause"], false)
 		if err != nil {
 			return "", err
 		}
@@ -257,12 +263,17 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 			if v.code == "" {
 				return "", c.unsupported(nil, "GROUP BY of a literal or ordinal", "")
 			}
+			if v.agg || v.pred {
+				return "", c.unsupported(nil, "GROUP BY of an aggregate or predicate", "")
+			}
 			gs = append(gs, v.code)
 		}
 		calls = append(calls, "GroupBy("+strings.Join(gs, ", ")+")")
 	}
 	if f["havingClause"] != nil {
-		ps, err := c.predList(f["havingClause"])
+		// HAVING is the one place an AggPred (aggregate literal
+		// comparison) is accepted, as a top-level term.
+		ps, err := c.predListCtx(f["havingClause"], true)
 		if err != nil {
 			return "", err
 		}
@@ -443,7 +454,11 @@ func (c *conv) assign(b binding, col codegen.ColumnName, n any) (string, error) 
 			// []byte column is not wrapped in qt.Null, it holds nil.
 			if in, isNull := inner(col.GoType); isNull {
 				c.useQt()
-				return fmt.Sprintf("%s.To(qt.None[%s]())", target, in), nil
+				et, err := c.emitType(in)
+				if err != nil {
+					return "", c.unsupported(f, err.Error(), "write the assignment by hand")
+				}
+				return fmt.Sprintf("%s.To(qt.None[%s]())", target, et), nil
 			}
 			if !col.Nullable {
 				return "", c.unsupported(f, "NULL for the NOT NULL column "+col.SQL, "")
@@ -458,6 +473,10 @@ func (c *conv) assign(b binding, col codegen.ColumnName, n any) (string, error) 
 	}
 	if v.pred {
 		return "", c.unsupported(f, "condition as a value", "")
+	}
+	if v.agg {
+		// ToX takes an Operand[col.GoType]; an AggExpr is not one.
+		return "", c.unsupported(f, "assignment of an aggregate", "")
 	}
 	if v.goT != "" && v.goT != col.GoType {
 		// ToX takes Operand[col.GoType] exactly: emitting it with a
@@ -534,7 +553,10 @@ func (c *conv) assignSubscript(b binding, col codegen.ColumnName, ind []any, n a
 		target += ".Slice(" + strconv.Itoa(lo) + ", " + strconv.Itoa(hi) + ")"
 		want = col.GoType
 	} else {
-		i, err := c.subscriptIndex(af["lidx"], at)
+		// A single subscript is the upper index in libpg_query's tree
+		// (gram.y: '[' a_expr ']' builds A_Indices{uidx}); lidx is only
+		// the lower bound of a slice.
+		i, err := c.subscriptIndex(af["uidx"], at)
 		if err != nil {
 			return "", err
 		}
@@ -546,6 +568,9 @@ func (c *conv) assignSubscript(b binding, col codegen.ColumnName, ind []any, n a
 	}
 	if v.pred {
 		return "", c.unsupported(at, "condition as a value", "")
+	}
+	if v.agg {
+		return "", c.unsupported(at, "assignment of an aggregate", "")
 	}
 	if v.lit != nil {
 		if v.lit.kind == "null" {
@@ -571,7 +596,7 @@ func (c *conv) whereOrAll(f map[string]any, kind string) ([]string, error) {
 		c.warn("%s without WHERE: emitted .All(), which is how QLX spells \"every row\"", kind)
 		return []string{"All()"}, nil
 	}
-	ps, err := c.predList(f["whereClause"])
+	ps, err := c.predListCtx(f["whereClause"], false)
 	if err != nil {
 		return nil, err
 	}
@@ -692,6 +717,14 @@ func (c *conv) onConflict(b binding, oc map[string]any) ([]string, error) {
 		}
 		for _, e := range list(inf, "indexElems") {
 			_, ef := kindOf(e)
+			for _, field := range []string{"collation", "opclass", "opclassopts"} {
+				if fieldPresent(ef, field) {
+					// Reading only IndexElem.name would silently
+					// drop the collation/operator class the SQL
+					// names, targeting a different index.
+					return nil, c.unsupported(oc, "ON CONFLICT "+field+" in conflict target", "write the conflict target by hand")
+				}
+			}
 			if str(ef, "name") == "" {
 				return nil, c.unsupported(oc, "expression in conflict target", "")
 			}
@@ -715,9 +748,12 @@ func (c *conv) onConflict(b binding, oc map[string]any) ([]string, error) {
 			return nil, err
 		}
 		if oc["whereClause"] != nil {
-			ps, err := c.predList(oc["whereClause"])
+			ps, err := c.predListCtx(oc["whereClause"], false)
 			if err != nil {
 				return nil, err
+			}
+			if len(ps) == 0 {
+				return nil, c.unsupported(oc, "ON CONFLICT WHERE with no operands", "")
 			}
 			p := ps[0]
 			if len(ps) > 1 {

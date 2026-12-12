@@ -71,7 +71,11 @@ func Convert(treeJSON string, names []codegen.TableName, o Options) (*Result, er
 		parts = append(parts, b.String())
 		res.Warnings = append(res.Warnings, c.warns...)
 	}
-	res.Code = tidy(strings.Join(parts, "\n\n"))
+	code, err := tidy(strings.Join(parts, "\n\n"))
+	if err != nil {
+		return nil, err
+	}
+	res.Code = code
 	for p := range imports {
 		res.Imports = append(res.Imports, p)
 	}
@@ -79,22 +83,24 @@ func Convert(treeJSON string, names []codegen.TableName, o Options) (*Result, er
 	return res, nil
 }
 
-// tidy runs gofmt over the snippet by wrapping it in a function body.
-func tidy(code string) string {
+// tidy runs gofmt over the snippet by wrapping it in a function body. A
+// snippet gofmt cannot parse is an error, never a pass-through: returning
+// unparseable code as success would hide an emitter bug.
+func tidy(code string) (string, error) {
 	src := "package p\nfunc _() {\n" + code + "\n}\n"
 	out, err := format.Source([]byte(src))
 	if err != nil {
-		return code
+		return "", fmt.Errorf("sql2go: generated code is not valid Go: %v:\n%s", err, code)
 	}
 	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
 	if len(lines) < 4 {
-		return code
+		return "", fmt.Errorf("sql2go: generated code is not valid Go:\n%s", code)
 	}
 	var b []string
 	for _, l := range lines[3 : len(lines)-1] {
 		b = append(b, strings.TrimPrefix(l, "\t"))
 	}
-	return strings.Join(b, "\n")
+	return strings.Join(b, "\n"), nil
 }
 
 // binding is a relation visible in a scope.
@@ -124,7 +130,12 @@ type litv struct {
 	text string
 }
 
-// val is an emitted expression with what is known about its Go type.
+// val is an emitted expression with what is known about its Go type and
+// about the Go wrapper the emitted code yields. The wrapper decides which
+// chained calls compile: a family column or family expression (NumCol,
+// TextExpr, ...) carries Gt/Add/Lower/...; AggExpr carries only the literal
+// Eq..Lte comparisons (AggPred, HAVING only); a bare Expr[T] (Excluded(),
+// Coalesce(...)) carries only Eq/Ne/EqX/NeX/IsNull/IsNotNull/In.
 type val struct {
 	code string
 	col  *codegen.ColumnName
@@ -132,7 +143,12 @@ type val struct {
 	goT  string // Go type of the value, "" when unknown
 	fam  string // num, text, time, bool, ... or ""
 	pred bool
-	agg  bool
+	agg  bool // AggExpr[T]
+	bare bool // Expr[T] with no family wrapper: Excluded(), Coalesce results
+	// aggPred marks an AggPred: an AggExpr literal comparison. It is a
+	// HavingCond, not a Pred, so asPred accepts it only at the top level
+	// of a HAVING clause (never under Not/And/Or, never in WHERE/ON).
+	aggPred bool
 }
 
 type conv struct {
@@ -144,6 +160,7 @@ type conv struct {
 	warns   []string
 	sc      *scope
 	exists  bool           // the SELECT being converted is the body of EXISTS(...)
+	having  bool           // converting a HAVING clause: top-level AggPreds are accepted
 	aliases map[string]val // select-list aliases, for ORDER BY
 	items   []val          // select-list values in order, for ordinals
 }
@@ -301,11 +318,15 @@ func inner(goT string) (string, bool) {
 
 func colVal(b binding, col codegen.ColumnName) val {
 	code := b.code + "." + col.Field
+	bare := false
 	if b.excluded {
+		// Excluded() returns a bare Expr[T]: Eq/Ne/EqX/NeX/IsNull/In
+		// compile on it, the family methods (Gt, Add, Lower, ...) do not.
 		code += ".Excluded()"
+		bare = true
 	}
 	cc := col
-	return val{code: code, col: &cc, goT: col.GoType, fam: col.Family}
+	return val{code: code, col: &cc, goT: col.GoType, fam: col.Family, bare: bare}
 }
 
 func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error) {
@@ -466,9 +487,87 @@ func (c *conv) litCode(l *litv, goT string, at map[string]any) (string, error) {
 	}
 	if nullable {
 		c.useQt()
-		return fmt.Sprintf("qt.Some[%s](%s)", in, code), nil
+		et, err := c.emitType(in)
+		if err != nil {
+			return "", c.unsupported(at, err.Error(), "write the typed value by hand")
+		}
+		return fmt.Sprintf("qt.Some[%s](%s)", et, code), nil
 	}
 	return code, nil
+}
+
+// builtinTypes are predeclared Go types: they need no qualifier and no
+// import, whatever Options.Pkg says.
+var builtinTypes = map[string]bool{
+	"string": true, "bool": true, "byte": true, "rune": true, "any": true, "error": true,
+	"int": true, "int8": true, "int16": true, "int32": true, "int64": true,
+	"uint": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true, "uintptr": true,
+	"float32": true, "float64": true, "complex64": true, "complex128": true,
+	"map": true, "chan": true, "struct": true, "interface": true, "func": true,
+}
+
+// qualImports maps an emitted type qualifier to the import path that
+// provides it. qt is this module's own type package. A qualifier absent
+// here has no knowable path from the schema alone: emitType refuses
+// instead of guessing an import that will not resolve.
+var qualImports = map[string]string{
+	"time":  "time",
+	"uuid":  "github.com/google/uuid",
+	"netip": "net/netip",
+	"json":  "encoding/json",
+	"qt":    "github.com/noobmaisfier/qlx/qt",
+	"qlx":   "github.com/noobmaisfier/qlx",
+}
+
+// emitType renders a Go type taken from a column's GoType for emission:
+// bare identifiers are types of the generated package, so they take
+// Options.Pkg like table symbols do (c.qual); builtin types stay bare;
+// qualified types keep their qualifier and register the import it needs
+// (the segment before the first "." of each qualified leaf). Only types
+// actually emitted (qt.Some[...]/qt.None[...]) pass through here, so only
+// they can add imports.
+func (c *conv) emitType(t string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(t); {
+		ch := t[i]
+		if ch == '_' || ('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z') || ch >= 0x80 {
+			j := i + 1
+			for j < len(t) {
+				d := t[j]
+				if d == '_' || ('a' <= d && d <= 'z') || ('A' <= d && d <= 'Z') || ('0' <= d && d <= '9') || d >= 0x80 {
+					j++
+				} else {
+					break
+				}
+			}
+			id := t[i:j]
+			switch {
+			case i > 0 && t[i-1] == '.':
+				// The type name of an already-qualified leaf.
+				b.WriteString(id)
+			case j < len(t) && t[j] == '.':
+				// A qualifier: register its import path. An unknown
+				// qualifier's path cannot be derived from the schema
+				// (model.Settings may live anywhere), so refuse rather
+				// than guess an import that will not resolve.
+				path, ok := qualImports[id]
+				if !ok {
+					return "", fmt.Errorf("unknown import path for type qualifier %q in type %s", id, t)
+				}
+				c.need(path)
+				b.WriteString(id)
+			case builtinTypes[id]:
+				b.WriteString(id)
+			default:
+				b.WriteString(c.qual(id))
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String(), nil
 }
 
 func (c *conv) useQt() { c.need("github.com/noobmaisfier/qlx/qt") }

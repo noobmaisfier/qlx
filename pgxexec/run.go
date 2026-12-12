@@ -130,19 +130,43 @@ type planKey struct {
 	cols string
 }
 
-var planCache sync.Map // planKey -> *scanPlan
+// maxPlanCacheEntries bounds the scan-plan cache: without a bound every
+// distinct (result type, column list) shape a process ever queries is
+// retained for its lifetime. Eviction is deliberately crude — when the
+// cache is full it is cleared wholesale and rebuilt on demand; plans are
+// immutable and cheap to rebuild (one field walk per shape, and planFor is
+// called once per query, not per row), so correctness never depends on a
+// plan still being cached.
+const maxPlanCacheEntries = 256
+
+var (
+	planCacheMu sync.Mutex
+	planCache   = map[planKey]*scanPlan{}
+)
 
 func planFor(rt reflect.Type, cols []string) (*scanPlan, error) {
 	key := planKey{rt, strings.Join(cols, "\x00")}
-	if p, ok := planCache.Load(key); ok {
-		return p.(*scanPlan), nil
+	planCacheMu.Lock()
+	p, ok := planCache[key]
+	planCacheMu.Unlock()
+	if ok {
+		return p, nil
 	}
 	p, err := buildPlan(rt, cols)
 	if err != nil {
 		return nil, err
 	}
-	planCache.Store(key, p)
+	storePlan(key, p)
 	return p, nil
+}
+
+func storePlan(key planKey, p *scanPlan) {
+	planCacheMu.Lock()
+	defer planCacheMu.Unlock()
+	if len(planCache) >= maxPlanCacheEntries {
+		planCache = map[planKey]*scanPlan{}
+	}
+	planCache[key] = p
 }
 
 type fieldInfo struct {

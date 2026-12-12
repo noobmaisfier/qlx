@@ -32,7 +32,14 @@ type goType struct {
 	elem    string   // element type for arrays
 	pg      string   // qlx.PgType expression, "" when none
 	imports []string // import paths the expression needs
-	nullOK  bool     // can be wrapped in qt.Null (false for slices and raw JSON)
+	// quals maps each import path to the package qualifier the expression
+	// actually uses for it (a resolver's package name, or the heuristic's):
+	// the qualifier need not be the path's last segment (".../foo/v2" is
+	// referred to as foo), so collision and shadowing checks must not
+	// re-derive it from the path. Nil when no resolver/heuristic leaf named
+	// it (built-ins), where the path-derived qualifier is right.
+	quals  map[string]string
+	nullOK bool // can be wrapped in qt.Null (false for slices and raw JSON)
 }
 
 // Overrides maps "schema.type" or a bare built-in type name to a Go type.
@@ -145,9 +152,9 @@ func (m *mapper) resolve(oid uint32) goType {
 		e := m.resolve(t.Elem)
 		if m.arrayNull && e.nullOK && e.fam != famArray {
 			el := "qt.Null[" + e.expr + "]"
-			return goType{expr: "[]" + el, fam: famArray, elem: el, imports: e.imports}
+			return goType{expr: "[]" + el, fam: famArray, elem: el, imports: e.imports, quals: e.quals}
 		}
-		out := goType{expr: "[]" + e.expr, fam: famArray, elem: e.expr, imports: e.imports}
+		out := goType{expr: "[]" + e.expr, fam: famArray, elem: e.expr, imports: e.imports, quals: e.quals}
 		if e.pg != "" {
 			out.pg = "qlx.ArrayOf(" + e.pg + ")"
 		}
@@ -159,10 +166,10 @@ func (m *mapper) resolve(oid uint32) goType {
 		return goType{expr: n, fam: famCol, pg: n + "Type", nullOK: true}
 	case t.Kind == "r":
 		e := m.resolve(t.RangeSubtype)
-		return goType{expr: "qt.Range[" + e.expr + "]", fam: famCol, imports: e.imports}
+		return goType{expr: "qt.Range[" + e.expr + "]", fam: famCol, imports: e.imports, quals: e.quals}
 	case t.Kind == "m":
 		r := m.resolve(t.MultiOf)
-		return goType{expr: "qt.Multirange[" + elemOfRange(r.expr) + "]", fam: famCol, imports: r.imports}
+		return goType{expr: "qt.Multirange[" + elemOfRange(r.expr) + "]", fam: famCol, imports: r.imports, quals: r.quals}
 	}
 	// Built-ins match in pg_catalog (or an empty schema, kept for hand-built
 	// catalogs in tests and old locks), and also for a base type (Kind "b")
@@ -207,14 +214,14 @@ func (m *mapper) override(t catalog.Type) (goType, bool) {
 		if !ok {
 			continue
 		}
-		name, imports, ok := m.resolveTypeRef(o.Type)
+		name, imports, quals, ok := m.resolveTypeRefQ(o.Type)
 		if !ok {
 			name, imports = o.Type, nil
 		}
 		// A slice or map is already nil-able: like the built-in arrays it
 		// stays unwrapped, and a nullable column holds nil for NULL.
 		sliceLike := strings.HasPrefix(o.Type, "[]") || strings.HasPrefix(o.Type, "map[")
-		g := goType{expr: name, fam: familyOf(o.Family), nullOK: !sliceLike, imports: imports}
+		g := goType{expr: name, fam: familyOf(o.Family), nullOK: !sliceLike, imports: imports, quals: quals}
 		return g, true
 	}
 	return goType{}, false
@@ -364,20 +371,27 @@ func splitImport(s string) (path, expr string) {
 // import instead of none. ok is false only when the string does not parse
 // as a type at all; callers then fall back to the raw string.
 func (m *mapper) resolveTypeRef(s string) (expr string, imports []string, ok bool) {
+	expr, imports, _, ok = m.resolveTypeRefQ(s)
+	return expr, imports, ok
+}
+
+// resolveTypeRefQ is resolveTypeRef plus, per import path, the qualifier
+// the rendered expression uses for that package.
+func (m *mapper) resolveTypeRefQ(s string) (expr string, imports []string, quals map[string]string, ok bool) {
 	var resolve func(string) (string, map[string]bool, bool)
 	if m != nil {
 		resolve = m.resolvePkg
 	}
-	p := &typeRefParser{s: s, resolve: resolve, seen: map[string]bool{}}
+	p := &typeRefParser{s: s, resolve: resolve, seen: map[string]bool{}, quals: map[string]string{}}
 	expr, ok = p.parseType(0)
 	if !ok {
-		return "", nil, false
+		return "", nil, nil, false
 	}
 	p.skipSpace()
 	if p.pos != len(p.s) {
-		return "", nil, false
+		return "", nil, nil, false
 	}
-	return expr, p.imports, true
+	return expr, p.imports, p.quals, true
 }
 
 type typeRefParser struct {
@@ -385,6 +399,7 @@ type typeRefParser struct {
 	pos     int
 	resolve func(importPath string) (pkgName string, typeNames map[string]bool, ok bool)
 	imports []string
+	quals   map[string]string
 	seen    map[string]bool
 }
 
@@ -396,8 +411,17 @@ func (p *typeRefParser) skipSpace() {
 	}
 }
 
-func (p *typeRefParser) addImport(path string) {
-	if path == "" || p.seen[path] {
+func (p *typeRefParser) addImport(path, qual string) {
+	if path == "" {
+		return
+	}
+	if qual != "" {
+		if p.quals == nil {
+			p.quals = map[string]string{}
+		}
+		p.quals[path] = qual
+	}
+	if p.seen[path] {
 		return
 	}
 	p.seen[path] = true
@@ -570,12 +594,12 @@ func (p *typeRefParser) resolveLeaf(token string) string {
 			if !ok || pkgName == "" || !typeNames[c.typeName] {
 				continue
 			}
-			p.addImport(c.importPath)
+			p.addImport(c.importPath, pkgName)
 			return pkgName + "." + c.typeName
 		}
 	}
 	if path, expr := heuristicSplitLeaf(token); path != "" {
-		p.addImport(path)
+		p.addImport(path, importQualifier(path))
 		return expr
 	}
 	return token

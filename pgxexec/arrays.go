@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noobmaisfier/qlx/internal/pgtext"
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 // ---- arrays ----
@@ -68,21 +70,32 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 		return nil, nil, false
 	}
 	st := rv.Type().Elem()
-	// Skip non-slices, bytea, and named slice types (such as qt.Vector or
-	// []byte aliases): named slice types with codecs/scanners must handle
-	// themselves instead of being rewritten as sliceArrayGuard.
-	if st.Kind() != reflect.Slice || st == byteSliceType || st.Name() != "" {
+	// Skip non-slices and bytea ([]byte and named byte slices alike): a
+	// named slice type is guarded like []T unless it has a scanning story
+	// of its own (below), so a 2-D column or a lower bound other than 1
+	// read into a named []T is refused instead of being silently flattened
+	// by pgx, exactly as for an unnamed slice.
+	if st.Kind() != reflect.Slice || st == byteSliceType {
 		return nil, nil, false
+	}
+	if st.Elem().Kind() == reflect.Uint8 {
+		return nil, nil, false // []byte forms (bytea), named or not
 	}
 	// A slice of slices (not bytea) is pgx's multi-dimensional form: leave it.
 	if el := st.Elem(); el.Kind() == reflect.Slice && el != byteSliceType {
 		return nil, nil, false
 	}
-	// pgx's own handling of types that scan themselves
+	// Types with their own scan handling: pgx's ArraySetter (pgtype.Array,
+	// FlatArray), sql.Scanner (qt.Vector, []byte-style text types), and the
+	// multiranges, whose named slice type is claimed by their own wrapper
+	// before this guard is consulted.
 	if _, ok := target.(pgtype.ArraySetter); ok {
 		return nil, nil, false
 	}
 	if _, ok := target.(sql.Scanner); ok {
+		return nil, nil, false
+	}
+	if _, ok := target.(qt.MultirangeWriter); ok {
 		return nil, nil, false
 	}
 	return &arrayGuardPlan{}, sliceArrayGuard{rv.Elem()}, true
@@ -93,6 +106,17 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 // which is what happens without a type OID (the simple protocol) for a slice of
 // qt types, such as []qt.Null[int32] or []qt.Date. With an OID the element
 // codecs do the work in binary and this is never reached.
+//
+// The fallback is bounded to elements pgx has no plan of its own for (see
+// elementHasRegisteredPgType): an element pgx handles natively (int32,
+// string, time.Time, ...) must not be planned through this literal against
+// a scalar OID. That is what happens while pgx plans the element of a
+// [][]T against the array OID: its slice wrapper asks for a plan for []T
+// against the scalar element OID, this fallback used to "succeed" there
+// (as a driver.Valuer text), and the flattened 1-D wrapper won over pgx's
+// own multi-dimensional slice plan — binary encoding then failed (or
+// double-encoded in text). Declining here lets that element plan fail, so
+// the multi-dimensional wrapper is reached instead.
 type arrayLiteral struct{ rv reflect.Value }
 
 func (a arrayLiteral) Value() (driver.Value, error) {
@@ -125,5 +149,30 @@ func tryWrapArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bo
 	if et := rv.Type().Elem(); et.Kind() == reflect.Uint8 || et.Kind() == reflect.Slice || et.Kind() == reflect.Array && et.Elem().Kind() != reflect.Uint8 {
 		return nil, nil, false // []byte, and multi-dimensional shapes, are not ours
 	}
+	if elementHasRegisteredPgType(rv.Type().Elem()) {
+		return nil, nil, false // pgx plans this element itself; see arrayLiteral
+	}
 	return &arrayLiteralPlan{}, arrayLiteral{rv}, true
+}
+
+// probePgMap is the shared fresh Map elementHasRegisteredPgType queries:
+// TypeForValue only reads the default registrations, so one Map serves
+// every element type instead of building a new Map per call.
+var probePgMap = sync.OnceValue(pgtype.NewMap)
+
+// elementHasRegisteredPgType reports whether pgtype has the element type
+// registered as a Go type of its own — int32, string, time.Time, the pgtype
+// wrappers, pointers to them — i.e. whether pgx can plan the element without
+// the arrayLiteral fallback. The TryWrap signature carries neither the
+// caller's Map nor the OID, so a fresh Map answers: TypeForValue on it falls
+// back to pgx's default registrations. qt wrappers (Null[T], Date, named
+// string enums, ...) are not registered that way and keep the fallback,
+// which is what the simple protocol needs for slices of them. The caller's
+// Map memoises its encode plans, so this runs once per element type.
+func elementHasRegisteredPgType(et reflect.Type) bool {
+	if et == nil {
+		return false
+	}
+	_, ok := probePgMap().TypeForValue(reflect.New(et).Elem().Interface())
+	return ok
 }

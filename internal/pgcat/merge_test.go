@@ -1,7 +1,9 @@
 package pgcat_test
 
 import (
+	"bytes"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -432,4 +434,146 @@ func keys(m map[string][]byte) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// A function whose result, strictness or volatility changes between majors
+// splits into one entry per attribute set (like record shapes), each with
+// its own range, whatever order the ledgers are merged in — the change is
+// not lost to the first-seen form. Generate tells the two apart by the
+// usual version tag.
+func TestMergeSplitsOnAttributeChanges(t *testing.T) {
+	v16 := &pgcat.Ledger{Versions: []int{16}, Funcs: []pgcat.Fn{
+		{Name: "abs", Kind: "f", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i"},
+		{Name: "morph", Kind: "f", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i"},
+	}}
+	v18 := &pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{
+		{Name: "abs", Kind: "f", Args: []string{"int4"}, Ret: "int8", Strict: false, Volatility: "s"},
+		{Name: "morph", Kind: "f", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i", Schema: "other"},
+	}}
+	for _, m := range []*pgcat.Ledger{pgcat.Merge(v16, v18), pgcat.Merge(v18, v16)} {
+		if len(m.Funcs) != 4 {
+			t.Fatalf("want 2 entries per function, got %d: %+v", len(m.Funcs), m.Funcs)
+		}
+		byRet := map[string]pgcat.Fn{}
+		for _, f := range m.Funcs {
+			if f.Name == "abs" {
+				byRet[f.Ret] = f
+			}
+		}
+		if got := byRet["int4"]; got.Since != 0 || got.Until != 18 || !got.Strict || got.Volatility != "i" {
+			t.Errorf("int4 abs = %+v, want {0 18} strict immutable", got)
+		}
+		if got := byRet["int8"]; got.Since != 18 || got.Until != 0 || got.Strict || got.Volatility != "s" {
+			t.Errorf("int8 abs = %+v, want {18 0} non-strict stable", got)
+		}
+		schemas := map[string]bool{}
+		for _, f := range m.Funcs {
+			if f.Name == "morph" {
+				schemas[f.Schema] = true
+			}
+		}
+		if len(schemas) != 2 {
+			t.Errorf("morph split by schema = %v, want both schemas kept", schemas)
+		}
+	}
+	// Generate names the split abs wrappers by version and types each by
+	// its own result.
+	m := pgcat.Merge(v16, v18)
+	res, err := pgcat.Generate(m, "pgfn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	for _, f := range res.Files {
+		src.Write(f)
+	}
+	s := src.String()
+	for _, want := range []string{
+		"func AbsInt4UpTo17(",
+		"func AbsInt4From18(",
+		"FuncCallRange[int32](0, 18, \"pg_catalog\", \"abs\"",
+		"FuncCallSince[qt.Null[int64]](18, \"pg_catalog\", \"abs\"", // non-strict in 18: result may be NULL
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("generated code lacks %q", want)
+		}
+	}
+}
+
+// The committed pgcat.json merges to itself: its same-signature entries
+// differ only in OUT columns, so the stricter merge identity must not
+// split or reorder it (no regeneration of the real ledger).
+func TestMergeCurrentLedgerIsIdempotent(t *testing.T) {
+	data, err := os.ReadFile("../../pgcat.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, err := pgcat.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := orig.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := pgcat.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := pgcat.Merge(again)
+	got, err := merged.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("Merge(pgcat.json) differs from pgcat.json normalized:\n got %d bytes, want %d", len(got), len(want))
+	}
+	if len(merged.Funcs) != len(orig.Funcs) || len(merged.Ops) != len(orig.Ops) || len(merged.Casts) != len(orig.Casts) {
+		t.Errorf("entry counts changed: funcs %d->%d ops %d->%d casts %d->%d", len(orig.Funcs), len(merged.Funcs), len(orig.Ops), len(merged.Ops), len(orig.Casts), len(merged.Casts))
+	}
+}
+
+// Functions and operators in one area share a package, so their names are
+// assigned jointly: a function op_plus_int4_int4 and the + operator on
+// (int4, int4) would both be OpPlusInt4Int4 — the operator is renumbered
+// instead of colliding. Parameters named after builtins the bodies call
+// (append) or other predeclared identifiers are renamed out of the way.
+func TestGenerateJointFuncOpNamesAndBuiltinParams(t *testing.T) {
+	l := &pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{
+		{Name: "op_plus_int4_int4", Kind: "f", Args: []string{"int4", "int4"}, ArgNames: []string{"a", "b"}, Ret: "int4", Strict: true, Volatility: "i"},
+		{Name: "uses_builtins", Kind: "f", Args: []string{"text", "text", "text"}, ArgNames: []string{"append", "len", "copy"}, Ret: "text", Volatility: "v"},
+		{Name: "collect", Kind: "f", Args: []string{"text", "any"}, ArgNames: []string{"append", "rest"}, Ret: "int4", Volatility: "i", Variadic: true},
+	}, Ops: []pgcat.Op{
+		{Name: "+", Left: "int4", Right: "int4", Ret: "int4", Proc: "int4pl"},
+	}}
+	res, err := pgcat.Generate(l, "pgfn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	for _, f := range res.Files {
+		src.Write(f)
+	}
+	s := src.String()
+	if n := strings.Count(s, "func OpPlusInt4Int4("); n != 1 {
+		t.Errorf("want exactly one func OpPlusInt4Int4, got %d:\n%s", n, s)
+	}
+	if !strings.Contains(s, "func OpPlusInt4Int42(") {
+		t.Errorf("operator wrapper was not renumbered away from the function:\n%s", s)
+	}
+	for _, want := range []string{
+		"append_ qlx.Operand[string]",
+		"len_ qlx.Operand[string]",
+		"copy_ qlx.Operand[string]",
+		"append([]qlx.Value{",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("generated code lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"(append qlx.Operand", ", len qlx.Operand", ", copy qlx.Operand"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("parameter shadows a builtin (%q):\n%s", bad, s)
+		}
+	}
 }

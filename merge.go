@@ -154,7 +154,7 @@ func (q MergeQuery) render(b *builder) {
 	b.popScope()
 	b.write(" ON ")
 	b.pushScope(both...)
-	b.withoutWindow(func() { q.on.n.render(b) })
+	b.withoutWindowAgg(func() { q.on.n.render(b) })
 	b.popScope()
 
 	for _, w := range q.whens {
@@ -189,7 +189,7 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 	b.write(" WHEN " + w.kind)
 	if w.cond.valid() {
 		b.write(" AND ")
-		b.withoutWindow(func() { w.cond.n.render(b) })
+		b.withoutWindowAgg(func() { w.cond.n.render(b) })
 	}
 	b.write(" THEN ")
 	switch w.action {
@@ -204,7 +204,7 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 		}
 		b.write("UPDATE SET ")
 		whole, touched := map[string]bool{}, map[string]bool{}
-		b.withoutWindow(func() {
+		b.withoutWindowAgg(func() {
 			joinParts(b, len(w.sets), func(i int) {
 				a := w.sets[i]
 				if !checkAssignTable(b, q.target, a) {
@@ -253,7 +253,7 @@ func (q MergeQuery) renderWhen(b *builder, w mergeWhen) {
 		b.write("INSERT (")
 		joinParts(b, len(w.sets), func(i int) { b.ident(w.sets[i].col.name) })
 		b.write(") VALUES (")
-		b.withoutWindow(func() {
+		b.withoutWindowAgg(func() {
 			joinParts(b, len(w.sets), func(i int) { reqNode(w.sets[i].val, "assignment").render(b) })
 		})
 		b.write(")")

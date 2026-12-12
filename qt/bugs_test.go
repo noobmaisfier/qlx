@@ -678,6 +678,82 @@ func TestLocalTimeValueNanoseconds(t *testing.T) {
 	}
 }
 
+// TimeOfDay.Value and TimeTZ.Value enforce the parsers' domain: a value
+// built by raw conversion outside it is rejected instead of being sent as
+// garbage text. TimeOfDay.String clamps its display to the domain, and
+// TimeTZ.String negates the offset in int64 (math.MinInt32 must not wrap).
+func TestTimeOfDayAndTimeTZValueDomain(t *testing.T) {
+	for _, bad := range []TimeOfDay{-1, -3600_000_000, microsPerDay + 1, math.MaxInt64, math.MinInt64} {
+		if v, err := bad.Value(); err == nil {
+			t.Errorf("TimeOfDay(%d).Value() = %v, want an error", int64(bad), v)
+		}
+	}
+	for _, ok := range []TimeOfDay{0, 1, microsPerDay} {
+		if v, err := ok.Value(); err != nil || v != ok.String() {
+			t.Errorf("TimeOfDay(%d).Value() = %v %v", int64(ok), v, err)
+		}
+	}
+	if got := TimeOfDay(-3600_000_000).String(); got != "00:00:00" {
+		t.Errorf("negative String = %q, want clamped 00:00:00", got)
+	}
+	if got := TimeOfDay(microsPerDay + 999).String(); got != "24:00:00" {
+		t.Errorf("over-domain String = %q, want clamped 24:00:00", got)
+	}
+	if got := TimeOfDay(math.MaxInt64).String(); got != "24:00:00" {
+		t.Errorf("huge String = %q, want clamped 24:00:00", got)
+	}
+	if got := TimeOfDay(math.MinInt64).String(); got != "00:00:00" {
+		t.Errorf("huge negative String = %q, want clamped 00:00:00", got)
+	}
+
+	tz := TimeTZ{Time: TimeOfDayOf(12, 0, 0, 0), Offset: math.MinInt32}
+	if got, want := tz.String(), "12:00:00-596523:14:08"; got != want {
+		t.Errorf("TimeTZ MinInt32 offset String = %q, want %q (int64 negation)", got, want)
+	}
+	for name, bad := range map[string]TimeTZ{
+		"offset overflow":  tz,
+		"offset too large": {Time: TimeOfDayOf(12, 0, 0, 0), Offset: 57600},
+		"offset too small": {Time: TimeOfDayOf(12, 0, 0, 0), Offset: -57600},
+		"clock negative":   {Time: TimeOfDay(-1), Offset: 3600},
+		"clock past 24:00": {Time: TimeOfDay(microsPerDay + 1), Offset: 3600},
+	} {
+		if v, err := bad.Value(); err == nil {
+			t.Errorf("%s: TimeTZ.Value() = %v, want an error", name, v)
+		}
+	}
+	good, err := ParseTimeTZ("12:00:00+15:59:59")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := good.Value(); err != nil || v != "12:00:00+15:59:59" {
+		t.Errorf("valid TimeTZ Value = %v %v", v, err)
+	}
+	// Null[TimeOfDay] propagates the domain error like Null[ID] does.
+	if _, err := Some(TimeOfDay(-1)).Value(); err == nil {
+		t.Error("Null[TimeOfDay(-1)].Value accepted")
+	}
+}
+
+// QLXArg has no error channel, so an out-of-domain value (only by raw
+// conversion) must go out unclamped — text PostgreSQL refuses — rather
+// than as the clamped valid time String() displays.
+func TestTimeOfDayQLXArgOutOfDomain(t *testing.T) {
+	if got := TimeOfDay(-1).QLXArg(); got == "00:00:00" {
+		t.Errorf("TimeOfDay(-1).QLXArg = %v, want unclamped invalid text", got)
+	}
+	if got := TimeOfDay(2 * 86400_000000).QLXArg(); got == "24:00:00" {
+		t.Errorf("oversized TimeOfDay.QLXArg = %v, want unclamped invalid text", got)
+	}
+	wantTZ := TimeTZ{Time: 0, Offset: 3600}.String()
+	if got := (TimeTZ{Time: TimeOfDay(-1), Offset: 3600}).QLXArg(); got == wantTZ {
+		t.Errorf("TimeTZ negative clock QLXArg = %v, want unclamped invalid text", got)
+	}
+	// In-domain values are unchanged.
+	if got := TimeOfDay(3600_000000).QLXArg(); got != "01:00:00" {
+		t.Errorf("in-domain QLXArg = %v, want 01:00:00", got)
+	}
+}
+
 // 12. Infinite dates have no instant in any location.
 func TestDateInInfinite(t *testing.T) {
 	loc := time.FixedZone("x", -5*3600)

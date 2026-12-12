@@ -1,7 +1,9 @@
 package qjson_test
 
 import (
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -17,6 +19,31 @@ type settings struct {
 type base struct {
 	ID string `json:"id"`
 }
+
+// ptrSettingsWrapper declares its strict hints on the pointer receiver
+// only: the value type implements neither JSONInner nor JSONKeys.
+type ptrSettingsWrapper struct {
+	inner settings
+}
+
+func (w *ptrSettingsWrapper) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(data, &w.inner)
+}
+
+func (w *ptrSettingsWrapper) JSONInner() reflect.Type {
+	return reflect.TypeFor[settings]()
+}
+
+// ptrKeyedWrapper likewise declares JSONKeys only on *T.
+type ptrKeyedWrapper struct {
+	values map[string]int
+}
+
+func (w *ptrKeyedWrapper) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(data, &w.values)
+}
+
+func (*ptrKeyedWrapper) JSONKeys() []string { return []string{"a"} }
 
 type nested struct {
 	base
@@ -225,5 +252,52 @@ func TestStrictEmbeddedShadowing(t *testing.T) {
 	}
 	if _, err := qjson.Decode[outer](strings.NewReader(`{"shared":{"known":1}}`)); err != nil {
 		t.Fatalf("valid shadowed outer field refused: %v", err)
+	}
+}
+
+func TestStrictMapWithNonStringKeys(t *testing.T) {
+	type body struct {
+		ByID map[int]qt.JSONB[settings] `json:"by_id"`
+	}
+	_, err := qjson.Decode[body](strings.NewReader(`{"by_id":{"1":{"theme":"x","bad":1}}}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "by_id.1.bad" {
+		t.Fatalf("want unknown_field at by_id.1.bad, got %v", err)
+	}
+	v, err := qjson.Decode[body](strings.NewReader(`{"by_id":{"1":{"theme":"x"},"2":{"size":3}}}`))
+	if err != nil {
+		t.Fatalf("valid map[int] body refused: %v", err)
+	}
+	if v.ByID[1].V.Theme != "x" || v.ByID[2].V.Size != 3 {
+		t.Errorf("decoded wrongly: %+v", v.ByID)
+	}
+}
+
+func TestStrictPointerReceiverWrapper(t *testing.T) {
+	type body struct {
+		W ptrSettingsWrapper  `json:"w"`
+		P *ptrSettingsWrapper `json:"p"`
+		K ptrKeyedWrapper     `json:"k"`
+	}
+	for _, tc := range []struct{ name, body, field string }{
+		{"shaper value", `{"w":{"theme":"x","bad":1}}`, "w.bad"},
+		{"shaper pointer", `{"p":{"bad":1}}`, "p.bad"},
+		{"keyed value", `{"k":{"a":1,"bad":2}}`, "k.bad"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := qjson.Decode[body](strings.NewReader(tc.body))
+			var e *qjson.Error
+			if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != tc.field {
+				t.Fatalf("want unknown_field at %q, got %v", tc.field, err)
+			}
+		})
+	}
+	v, err := qjson.Decode[body](strings.NewReader(
+		`{"w":{"theme":"x"},"p":{"theme":"p","size":2},"k":{"a":1}}`))
+	if err != nil {
+		t.Fatalf("valid pointer-wrapper body refused: %v", err)
+	}
+	if v.W.inner.Theme != "x" || v.P == nil || v.P.inner.Size != 2 || v.K.values["a"] != 1 {
+		t.Errorf("decoded wrongly: %+v %v %+v", v.W, v.P, v.K)
 	}
 }

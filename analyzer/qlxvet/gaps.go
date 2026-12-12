@@ -308,8 +308,17 @@ func (c *checker) gapChain(call *ast.CallExpr, stack []ast.Node) {
 		}
 	case isFunc(fn, "Select"):
 		c.windowScope(root, links, complete)
-	case isFunc(fn, "InsertInto"), isFunc(fn, "Update"), isFunc(fn, "Merge"):
-		c.foreignTargets(root, links)
+	default:
+		// A chain rooted in a helper or a variable resolves to its literal
+		// root here: the same window and foreign-target checks apply.
+		if qc := c.resolveQueryChain(call); qc.root != nil {
+			switch qc.kind {
+			case "Select":
+				c.windowScope(qc.root, qc.links, complete)
+			case "InsertInto", "Update", "Merge":
+				c.foreignTargets(qc.root, qc.links)
+			}
+		}
 	}
 }
 

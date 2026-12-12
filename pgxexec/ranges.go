@@ -2,6 +2,8 @@ package pgxexec
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -24,6 +26,7 @@ import (
 // MultirangeSetter/Getter interfaces; not compiled yet (see package doc).
 func RegisterRangeTypes(m *pgtype.Map) {
 	registerCatalogTypes(m)
+	registerRangeCodecs(m)
 	m.TryWrapEncodePlanFuncs = append([]pgtype.TryWrapEncodePlanFunc{tryWrapRangeEncode, tryWrapMultirangeEncode, tryWrapIntervalEncode}, m.TryWrapEncodePlanFuncs...)
 	m.TryWrapEncodePlanFuncs = append(m.TryWrapEncodePlanFuncs, tryWrapArrayLiteral) // last resort: text form, for the simple protocol
 	m.TryWrapScanPlanFuncs = append([]pgtype.TryWrapScanPlanFunc{tryWrapRangeScan, tryWrapMultirangeScan, tryWrapArrayGuard}, m.TryWrapScanPlanFuncs...)
@@ -76,6 +79,188 @@ func boundType(has, inc bool) pgtype.BoundType {
 	return pgtype.Exclusive
 }
 
+// validateRangeReader mirrors qt's checkRange (the validation Range.Value
+// applies in the simple protocol) over the RangeReader view, so the binary
+// and text-with-OID paths refuse the same states instead of reinterpreting
+// them: pgx's RangeCodec turns a NULL-with-bounds into a plain NULL, an
+// empty-with-bounds into 'empty', and an inclusive unbounded bound into an
+// unbounded one, silently dropping the contradiction.
+func validateRangeReader(r qt.RangeReader) error {
+	lo, up := r.RangeBounds()
+	li, ui := r.RangeInclusive()
+	if lo == nil && li {
+		return fmt.Errorf("qt: range lower bound is inclusive but unbounded")
+	}
+	if up == nil && ui {
+		return fmt.Errorf("qt: range upper bound is inclusive but unbounded")
+	}
+	if (r.RangeIsNull() || r.RangeIsEmpty()) && (lo != nil || up != nil) {
+		if r.RangeIsNull() {
+			return fmt.Errorf("qt: range is null but has bounds")
+		}
+		return fmt.Errorf("qt: range is empty but has bounds")
+	}
+	return nil
+}
+
+// validateMultirangeReader validates every element, mirroring
+// Multirange.Value (a NULL element has no form inside a multirange either).
+func validateMultirangeReader(m qt.MultirangeReader) error {
+	if m.MultirangeIsNull() {
+		return nil
+	}
+	for i := range m.MultirangeLen() {
+		el, ok := m.MultirangeIndex(i).(qt.RangeReader)
+		if !ok {
+			return fmt.Errorf("pgxexec: multirange element %d is %T, not a qt.RangeReader", i, m.MultirangeIndex(i))
+		}
+		if el.RangeIsNull() {
+			return fmt.Errorf("qt: multirange element %d is NULL", i)
+		}
+		if err := validateRangeReader(el); err != nil {
+			return fmt.Errorf("qt: multirange element %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+const qtPkgPath = "github.com/noobmaisfier/qlx/qt"
+
+var (
+	rangeWriterType      = reflect.TypeFor[qt.RangeWriter]()
+	multirangeWriterType = reflect.TypeFor[qt.MultirangeWriter]()
+)
+
+// rangeWriterTarget reports whether target is a scan target for a qt range:
+// a *Range[T] (or a custom RangeWriter), or a *Null[Range[T]]. The Null case
+// needs the inner check because *Null[T] carries the RangeWriter methods
+// for every T, and claiming a *Null[string] here would steal a scan pgx's
+// sql.Scanner path handles.
+func rangeWriterTarget(target any) (qt.RangeWriter, bool) {
+	w, ok := target.(qt.RangeWriter)
+	if !ok {
+		return nil, false
+	}
+	if isNullOfNonWriter(target, rangeWriterType) {
+		return nil, false
+	}
+	return w, true
+}
+
+// multirangeWriterTarget is rangeWriterTarget for multiranges.
+func multirangeWriterTarget(target any) (qt.MultirangeWriter, bool) {
+	w, ok := target.(qt.MultirangeWriter)
+	if !ok {
+		return nil, false
+	}
+	if isNullOfNonWriter(target, multirangeWriterType) {
+		return nil, false
+	}
+	return w, true
+}
+
+// isNullOfNonWriter reports whether target is a *qt.Null[T] whose *T does not
+// implement the writer interface of type iface.
+func isNullOfNonWriter(target any, iface reflect.Type) bool {
+	t := reflect.TypeOf(target)
+	if t == nil || t.Kind() != reflect.Pointer {
+		return false
+	}
+	e := t.Elem()
+	if e.Kind() != reflect.Struct || e.PkgPath() != qtPkgPath || e.Name() != "Null" {
+		return false
+	}
+	vf, ok := e.FieldByName("V")
+	if !ok {
+		return false
+	}
+	return !reflect.PointerTo(vf.Type).Implements(iface)
+}
+
+// ---- range/multirange codecs that reach Null[Range] scans ----
+//
+// *Null[Range[T]] implements sql.Scanner (through Null[T].Scan), and pgx's
+// Map.PlanScan consults sql.Scanner before any TryWrapScanPlanFunc, so
+// tryWrapRangeScan alone never sees it: the codec's PlanScan runs earlier
+// still, which is why the standard range codecs are wrapped to claim a
+// qt.RangeWriter target (a *Range, a *Null[Range], or a custom writer)
+// before the embedded codec's sql.Scanner fallback can. The trywrap
+// functions remain the fallback for range types pgx does not register
+// here (custom range OIDs with a plain RangeCodec).
+
+type qtRangeCodec struct{ *pgtype.RangeCodec }
+
+func (c qtRangeCodec) PlanScan(m *pgtype.Map, oid uint32, format int16, target any) pgtype.ScanPlan {
+	if w, ok := rangeWriterTarget(target); ok {
+		next := m.PlanScan(oid, format, rangeScanner{w})
+		if next == nil {
+			return nil
+		}
+		p := &rangeScanPlan{}
+		p.SetNext(next)
+		return p
+	}
+	return c.RangeCodec.PlanScan(m, oid, format, target)
+}
+
+type qtMultirangeCodec struct{ *pgtype.MultirangeCodec }
+
+func (c qtMultirangeCodec) PlanScan(m *pgtype.Map, oid uint32, format int16, target any) pgtype.ScanPlan {
+	if w, ok := multirangeWriterTarget(target); ok {
+		next := m.PlanScan(oid, format, multirangeSetter{w})
+		if next == nil {
+			return nil
+		}
+		p := &multirangeScanPlan{}
+		p.SetNext(next)
+		return p
+	}
+	return c.MultirangeCodec.PlanScan(m, oid, format, target)
+}
+
+// standardRangeOIDs and standardMultirangeOIDs are the range types pgx
+// registers by default; their codecs are wrapped above.
+var (
+	standardRangeOIDs = []uint32{
+		pgtype.DaterangeOID, pgtype.Int4rangeOID, pgtype.Int8rangeOID,
+		pgtype.NumrangeOID, pgtype.TsrangeOID, pgtype.TstzrangeOID,
+	}
+	standardMultirangeOIDs = []uint32{
+		pgtype.DatemultirangeOID, pgtype.Int4multirangeOID, pgtype.Int8multirangeOID,
+		pgtype.NummultirangeOID, pgtype.TsmultirangeOID, pgtype.TstzmultirangeOID,
+	}
+)
+
+// registerRangeCodecs wraps the codecs of the standard range and multirange
+// types already known to m (pgx registers them by default). A type already
+// wrapped, or carrying a user-supplied codec, is left alone.
+func registerRangeCodecs(m *pgtype.Map) {
+	for _, oid := range standardRangeOIDs {
+		dt, ok := m.TypeForOID(oid)
+		if !ok {
+			continue
+		}
+		if _, wrapped := dt.Codec.(qtRangeCodec); wrapped {
+			continue
+		}
+		if rc, ok := dt.Codec.(*pgtype.RangeCodec); ok {
+			m.RegisterType(&pgtype.Type{Name: dt.Name, OID: oid, Codec: qtRangeCodec{rc}})
+		}
+	}
+	for _, oid := range standardMultirangeOIDs {
+		dt, ok := m.TypeForOID(oid)
+		if !ok {
+			continue
+		}
+		if _, wrapped := dt.Codec.(qtMultirangeCodec); wrapped {
+			continue
+		}
+		if mc, ok := dt.Codec.(*pgtype.MultirangeCodec); ok {
+			m.RegisterType(&pgtype.Type{Name: dt.Name, OID: oid, Codec: qtMultirangeCodec{mc}})
+		}
+	}
+}
+
 // rangeValuer adapts a qt range for encoding (pgtype.RangeValuer).
 type rangeValuer struct{ r qt.RangeReader }
 
@@ -109,7 +294,11 @@ type rangeEncodePlan struct{ next pgtype.EncodePlan }
 
 func (p *rangeEncodePlan) SetNext(n pgtype.EncodePlan) { p.next = n }
 func (p *rangeEncodePlan) Encode(value any, buf []byte) ([]byte, error) {
-	return p.next.Encode(rangeValuer{value.(qt.RangeReader)}, buf)
+	r := value.(qt.RangeReader)
+	if err := validateRangeReader(r); err != nil {
+		return nil, err
+	}
+	return p.next.Encode(rangeValuer{r: r}, buf)
 }
 
 func tryWrapRangeEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
@@ -128,7 +317,7 @@ func (p *rangeScanPlan) Scan(src []byte, target any) error {
 }
 
 func tryWrapRangeScan(target any) (pgtype.WrappedScanPlanNextSetter, any, bool) {
-	if w, ok := target.(qt.RangeWriter); ok {
+	if w, ok := rangeWriterTarget(target); ok {
 		return &rangeScanPlan{}, rangeScanner{w}, true
 	}
 	return nil, nil, false
@@ -156,7 +345,11 @@ type multirangeEncodePlan struct{ next pgtype.EncodePlan }
 
 func (p *multirangeEncodePlan) SetNext(n pgtype.EncodePlan) { p.next = n }
 func (p *multirangeEncodePlan) Encode(value any, buf []byte) ([]byte, error) {
-	return p.next.Encode(multirangeGetter{value.(qt.MultirangeReader)}, buf)
+	m := value.(qt.MultirangeReader)
+	if err := validateMultirangeReader(m); err != nil {
+		return nil, err
+	}
+	return p.next.Encode(multirangeGetter{m: m}, buf)
 }
 
 func tryWrapMultirangeEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
@@ -175,7 +368,7 @@ func (p *multirangeScanPlan) Scan(src []byte, target any) error {
 }
 
 func tryWrapMultirangeScan(target any) (pgtype.WrappedScanPlanNextSetter, any, bool) {
-	if w, ok := target.(qt.MultirangeWriter); ok {
+	if w, ok := multirangeWriterTarget(target); ok {
 		return &multirangeScanPlan{}, multirangeSetter{w}, true
 	}
 	return nil, nil, false

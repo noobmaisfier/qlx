@@ -199,6 +199,27 @@ func outerJoins() {
 	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total.As("t")).From(Users).FullJoin(Orders).On(on))              // want `V018 column 1 \(Users.Email\)` `V018 column 2 \(Orders.Total.As\("t"\)\)`
 }
 
+// A LeftJoin added by self-extension of the variable (or after a helper
+// call) is an outer join of the rendered query: its columns can be NULL.
+func outerExtensions() {
+	on := Orders.UserID.EqX(Users.ID)
+	// The initializer alone is out of scope; the LeftJoin below completes it.
+	sel := q.Select(Users.Email, Orders.Total).From(Users) // want `V006 column Orders.Total`
+	sel = sel.LeftJoin(Orders).On(on)
+	pgxexec.One[q.Tuple2[string, int64]](nil, nil, sel) // want `V018 column 2 \(Orders.Total\) into qlx.Tuple2\[string, int64\].V2: the column comes from the optional side of an outer join`
+
+	pgxexec.One[q.Tuple2[string, qt.Null[int64]]](nil, nil, sel)                                                        // fine
+	pgxexec.One[q.Tuple2[string, int64]](nil, nil, joinedBase().RightJoin(Accounts).On(Accounts.ID.EqX(Orders.UserID))) // want `V018 column 1 \(Users.Email\)` `V018 column 2 \(Orders.Total\)`
+
+	// From overwrites: after From(Orders).From(Users) only Users is seen, so
+	// a RightJoin makes Users (not Orders) nullable.
+	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total).From(Orders).From(Users).RightJoin(Accounts).On(Accounts.ID.EqX(Orders.UserID))) // want `V018 column 1 \(Users.Email\)` `V006 column Orders.Total` `V006 column Orders.UserID`
+}
+
+func joinedBase() q.SelectQuery {
+	return q.Select(Users.Email, Orders.Total).From(Users).Join(Orders).On(Orders.UserID.EqX(Users.ID))
+}
+
 // What pgx can plan between number classes, and what it cannot.
 func classes() {
 	pgxexec.One[float64](nil, nil, q.Select(Users.Balance).From(Users))  // fine: an integer into a float

@@ -284,8 +284,8 @@ func (q SelectQuery) render(b *builder) {
 	// query, and probe below is how that check sees it; PostgreSQL exempts
 	// what is inside an aggregate, so nothing is propagated then.
 	outerDepth, outerAgg := len(b.scopes)-1, b.aggDepth > 0
-	savedHook, savedDepth, savedAgg, savedNoWin := b.colHook, b.aggDepth, b.sawAgg, b.noWindow
-	b.colHook, b.aggDepth, b.sawAgg, b.noWindow = nil, 0, false, 0 // a nested SELECT is checked on its own
+	savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg := b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg
+	b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg = nil, nil, 0, false, 0, 0 // a nested SELECT is checked on its own
 	if savedHook != nil && !outerAgg {
 		// Keep the hook for references to outer scopes only: this SELECT's own
 		// columns are judged by its own checkGrouping.
@@ -295,8 +295,15 @@ func (q SelectQuery) render(b *builder) {
 			}
 		}
 	}
+	if savedQualHook != nil && !outerAgg {
+		b.qualHook = func(qn qualNode) {
+			if i := b.scopeIndex(qn.key); i >= 0 && i < outerDepth {
+				savedQualHook(qn)
+			}
+		}
+	}
 	defer func() {
-		b.colHook, b.aggDepth, b.sawAgg, b.noWindow = savedHook, savedDepth, savedAgg, savedNoWin
+		b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg = savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg
 	}()
 	savedWin := b.windows
 	b.windows = nil
@@ -311,7 +318,11 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if len(q.distinctOn) > 0 {
 		b.write("DISTINCT ON (")
-		joinParts(b, len(q.distinctOn), func(i int) { valNode(q.distinctOn[i]).render(b) })
+		// PostgreSQL processes DISTINCT before window functions, so a
+		// window function cannot appear here; aggregates may.
+		b.withoutWindow(func() {
+			joinParts(b, len(q.distinctOn), func(i int) { valNode(q.distinctOn[i]).render(b) })
+		})
 		b.write(") ")
 	}
 	joinParts(b, len(q.items), func(i int) {
@@ -335,7 +346,7 @@ func (q SelectQuery) render(b *builder) {
 				}
 				b.write(" ON ")
 				// an ON clause sees the items up to and including its own join
-				b.withoutWindow(func() {
+				b.withoutWindowAgg(func() {
 					b.withVisible(keys[:2+ji], func() { j.on.n.render(b) })
 				})
 			}
@@ -343,11 +354,11 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if renderAndBegin(q.where) {
 		b.write(" WHERE ")
-		b.withoutWindow(func() { renderAnd(b, q.where) })
+		b.withoutWindowAgg(func() { renderAnd(b, q.where) })
 	}
 	if len(q.group) > 0 {
 		b.write(" GROUP BY ")
-		b.withoutWindow(func() { joinParts(b, len(q.group), func(i int) { valNode(q.group[i]).render(b) }) })
+		b.withoutWindowAgg(func() { joinParts(b, len(q.group), func(i int) { valNode(q.group[i]).render(b) }) })
 	}
 	var hvBuf [4]node
 	hv := hvBuf[:0]
@@ -440,12 +451,14 @@ func (q SelectQuery) render(b *builder) {
 }
 
 // probe renders a node into a scratch builder that reports the columns it
-// uses outside aggregate calls, and whether it contains an aggregate.
-func probe(b *builder, n node) (cols []colRef, sawAgg bool) {
+// uses outside aggregate calls (plain columns and references into derived
+// tables, CTEs and VALUES alike), and whether it contains an aggregate.
+func probe(b *builder, n node) (cols []colRef, quals []qualNode, sawAgg bool) {
 	p := &builder{version: b.version, paramPos: map[int]int{}, scopes: b.scopes, windows: b.windows}
 	p.colHook = func(c colRef) { cols = append(cols, c) }
+	p.qualHook = func(qn qualNode) { quals = append(quals, qn) }
 	n.render(p)
-	return cols, p.sawAgg
+	return cols, quals, p.sawAgg
 }
 
 // checkGrouping enforces PostgreSQL's rule that, in a grouped query, every
@@ -484,21 +497,26 @@ func (q SelectQuery) checkGrouping(b *builder) {
 	}
 	hasAgg := false
 	var uses []colRef
+	var quses []qualNode
 	for _, e := range exprs {
-		cols, agg := probe(b, e)
+		cols, quals, agg := probe(b, e)
 		hasAgg = hasAgg || agg
 		uses = append(uses, cols...)
+		quses = append(quses, quals...)
 	}
 	if len(q.group) == 0 && !hasAgg {
 		return
 	}
 	grouped := map[string]bool{}
 	for _, g := range q.group {
-		c, ok := valNode(g).(colRef)
-		if !ok {
+		switch c := valNode(g).(type) {
+		case colRef:
+			grouped[c.t.key()+"\x00"+c.name] = true
+		case qualNode:
+			grouped[c.key+"\x00"+c.name] = true
+		default:
 			return // expression or grouping sets: do not guess
 		}
-		grouped[c.t.key()+"\x00"+c.name] = true
 	}
 	pkCovered := func(t TableRef) bool {
 		for _, k := range t.PK {
@@ -513,6 +531,15 @@ func (q SelectQuery) checkGrouping(b *builder) {
 			continue
 		}
 		b.fail(fmt.Errorf("%w: column %s.%s must appear in GROUP BY or be used inside an aggregate", ErrShape, c.t.key(), c.name))
+		return
+	}
+	// References into derived tables, CTEs and VALUES carry no primary
+	// key to be functionally dependent on: they must be grouped exactly.
+	for _, qn := range quses {
+		if grouped[qn.key+"\x00"+qn.name] {
+			continue
+		}
+		b.fail(fmt.Errorf("%w: column %s.%s must appear in GROUP BY or be used inside an aggregate", ErrShape, qn.key, qn.name))
 		return
 	}
 }

@@ -306,3 +306,74 @@ func TestQueryNameDashComma(t *testing.T) {
 		t.Errorf(`Dash = %q Skip = %q, want "v" and skipped`, got.Dash, got.Skip)
 	}
 }
+
+func TestDecodeQueryPointerEmbed(t *testing.T) {
+	type Page struct {
+		Limit int `query:"limit"`
+	}
+	type req struct {
+		*Page
+		Q string `query:"q"`
+	}
+	var got req
+	if err := qjson.DecodeQueryInto(&got, url.Values{"limit": {"7"}, "q": {"x"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.Page == nil || got.Limit != 7 || got.Q != "x" {
+		t.Errorf("got %+v (Page=%v), want Limit=7 Q=x", got, got.Page)
+	}
+	// An absent parameter must not allocate the embed.
+	var empty req
+	if err := qjson.DecodeQueryInto(&empty, url.Values{"q": {"y"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if empty.Page != nil {
+		t.Errorf("absent limit allocated the embedded pointer: %+v", empty.Page)
+	}
+	// And through DecodeQuery on a request, with a slice field inside.
+	type listPage struct {
+		IDs []int `query:"id"`
+	}
+	type req2 struct {
+		*listPage
+	}
+	var got2 req2
+	if err := qjson.DecodeQueryInto(&got2, url.Values{"id": {"1", "2"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got2.listPage == nil || len(got2.IDs) != 2 || got2.IDs[1] != 2 {
+		t.Errorf("slice in pointer embed: %+v", got2.listPage)
+	}
+}
+
+func TestDecodeQueryUnexportedPointerEmbed(t *testing.T) {
+	type page struct {
+		Limit int `query:"limit"`
+	}
+	type req struct {
+		*page
+		Q string `query:"q"`
+	}
+	// Without AllowUnknownFields the parameter is known (not refused);
+	// with it, it must resolve instead of being silently dropped.
+	for name, opts := range map[string][]qjson.Option{
+		"strict":         {},
+		"allow unknown":  {qjson.AllowUnknownFields()},
+		"keep empty off": {qjson.KeepEmptyParams()},
+	} {
+		var got req
+		if err := qjson.DecodeQueryInto(&got, url.Values{"limit": {"7"}, "q": {"x"}}, opts...); err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if got.page == nil || got.Limit != 7 {
+			t.Errorf("%s: got page=%v Limit=%d, want allocated with Limit=7", name, got.page, got.Limit)
+		}
+	}
+	var empty req
+	if err := qjson.DecodeQueryInto(&empty, url.Values{"q": {"y"}}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if empty.page != nil {
+		t.Errorf("absent limit allocated the embedded pointer: %+v", empty.page)
+	}
+}

@@ -169,11 +169,12 @@ func TestFKMethodNameCollisionWithField(t *testing.T) {
 	}
 }
 
-// Fingerprint version gate: version 1 (a pre-versioning lock, marked by
-// ParseLock) is refused with a regenerate message — generating with the
-// current SQL would emit an unverifiable Spec — a newer version is refused
-// as too new, and versions 0 (hand-built schemas, as in existing tests) and
-// the current version proceed with the current FingerprintSQL.
+// Fingerprint version gate: older lock formats (v1, a pre-versioning lock
+// marked by ParseLock, and v2, which predates enum labels in the hash) are
+// refused with a regenerate message — generating with the current SQL would
+// emit an unverifiable Spec — a newer version is refused as too new, and
+// versions 0 (hand-built schemas, as in existing tests) and the current
+// version proceed with the current FingerprintSQL.
 func TestGenerateFingerprintVersioning(t *testing.T) {
 	mk := func(v int) *catalog.Schema {
 		s := fkSchema(nil, catalog.Column{})
@@ -191,12 +192,15 @@ func TestGenerateFingerprintVersioning(t *testing.T) {
 			t.Errorf("version %d: register.go does not embed the current fingerprint SQL", v)
 		}
 	}
-	_, err := Generate(mk(1), cfg)
-	if err == nil || !strings.Contains(err.Error(), "v1") || !strings.Contains(err.Error(), "regenerate") {
-		t.Errorf("version 1: Generate error = %v, want a v1/regenerate refusal", err)
+	for _, v := range []int{1, 2} {
+		_, err := Generate(mk(v), cfg)
+		if err == nil || !strings.Contains(err.Error(), "fingerprint format v"+strconv.Itoa(v)) || !strings.Contains(err.Error(), "regenerate") {
+			t.Errorf("version %d: Generate error = %v, want a v%d/regenerate refusal", v, err, v)
+		}
 	}
-	if _, err := Generate(mk(3), cfg); err == nil || !strings.Contains(err.Error(), "v3") || !strings.Contains(err.Error(), "newer than this generator") {
-		t.Errorf("version 3: Generate error = %v, want a newer-than-generator refusal", err)
+	newer := catalog.FingerprintVersionCurrent + 1
+	if _, err := Generate(mk(newer), cfg); err == nil || !strings.Contains(err.Error(), "v"+strconv.Itoa(newer)) || !strings.Contains(err.Error(), "newer than this generator") {
+		t.Errorf("version %d: Generate error = %v, want a newer-than-generator refusal", newer, err)
 	}
 	for _, v := range []int{-1, -42} {
 		if _, err := Generate(mk(v), cfg); err == nil || !strings.Contains(err.Error(), "v"+strconv.Itoa(v)) || !strings.Contains(err.Error(), "invalid") || !strings.Contains(err.Error(), "regenerate") {
@@ -205,9 +209,9 @@ func TestGenerateFingerprintVersioning(t *testing.T) {
 	}
 }
 
-// Names applies the same fingerprint version gate as Generate: v1, negative
-// and too-new schemas are refused, while hand-built v0 and the current
-// version replay the naming decisions.
+// Names applies the same fingerprint version gate as Generate: older
+// formats (v1, v2), negative and too-new schemas are refused, while
+// hand-built v0 and the current version replay the naming decisions.
 func TestNamesFingerprintVersioning(t *testing.T) {
 	mk := func(v int) *catalog.Schema {
 		s := fkSchema(nil, catalog.Column{})
@@ -229,7 +233,8 @@ func TestNamesFingerprintVersioning(t *testing.T) {
 		want []string
 	}{
 		{1, []string{"fingerprint format v1", "regenerate"}},
-		{3, []string{"v3", "newer than this generator"}},
+		{2, []string{"fingerprint format v2", "regenerate"}},
+		{catalog.FingerprintVersionCurrent + 1, []string{"v" + strconv.Itoa(catalog.FingerprintVersionCurrent+1), "newer than this generator"}},
 		{-1, []string{"v-1", "invalid", "regenerate"}},
 	} {
 		got, err := Names(mk(tc.v), cfg)
@@ -633,5 +638,367 @@ func TestIDSpacesAreDistinctForDottedNames(t *testing.T) {
 	}
 	if i1.marker == i2.marker || i1.alias == i2.alias {
 		t.Errorf("two relations share ID names: %q/%q and %q/%q", i1.marker, i1.alias, i2.marker, i2.alias)
+	}
+}
+
+// exprQualifiers extracts the package qualifiers a type expression uses:
+// the head of each selector chain, never a field name in its middle.
+func TestExprQualifiers(t *testing.T) {
+	for expr, want := range map[string][]string{
+		"string":              nil,
+		"[16]byte":            nil,
+		"foo.Bar":             {"foo"},
+		"qt.Null[foo.Bar]":    {"qt", "foo"},
+		"map[foo.Key]bar.T":   {"foo", "bar"},
+		"[]*foo.Bar":          {"foo"},
+		"foo.Bar.Baz":         {"foo"},
+		"qt.Range[time.Time]": {"qt", "time"},
+	} {
+		got := map[string]bool{}
+		exprQualifiers(expr, got)
+		var list []string
+		for q := range got {
+			list = append(list, q)
+		}
+		slices.Sort(list)
+		slices.Sort(want)
+		if !slices.Equal(list, want) {
+			t.Errorf("exprQualifiers(%q) = %v, want %v", expr, list, want)
+		}
+	}
+}
+
+// A SQL parameter named like a package qualifier used in the wrapper must
+// not shadow that package, however the qualifier was derived: from a
+// versioned path's resolver name (example.com/foo/v2 is foo, not v2), from
+// a ".vN" suffix (gopkg.in/yaml.v3 is yaml), in the return type or in a
+// parameter type.
+func TestFuncParamDoesNotShadowPackageQualifier(t *testing.T) {
+	baseTypes := []catalog.Type{
+		{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+		{OID: 25, Schema: "pg_catalog", Name: "text", Kind: "b"},
+		{OID: 9001, Schema: "public", Name: "widget", Kind: "b"},
+		{OID: 9002, Schema: "public", Name: "doc", Kind: "b"},
+	}
+	resolver := fakeResolver(map[string]fakePkg{
+		"example.com/foo/v2": {name: "foo", types: setOf("Bar")},
+	})
+
+	// Return type qualified foo, parameter named foo.
+	s := &catalog.Schema{Version: 180000, Types: baseTypes, Funcs: []catalog.Func{
+		{Schema: "public", Name: "get_widget", Kind: "f", ArgTypes: []uint32{25}, ArgNames: []string{"foo"}, ReturnType: 9001, Strict: true, Volatility: "v"},
+		{Schema: "public", Name: "take_widget", Kind: "f", ArgTypes: []uint32{9001}, ArgNames: []string{"foo"}, ReturnType: 25, Strict: true, Volatility: "v"},
+		{Schema: "public", Name: "get_doc", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"yaml"}, ReturnType: 9002, Strict: true, Volatility: "v"},
+		{Schema: "public", Name: "collect", Kind: "f", ArgTypes: []uint32{25, 25}, ArgModes: []string{"i", "v"}, ArgNames: []string{"head", "append"}, ReturnType: 25, Strict: true, Volatility: "v", VariadicType: 25},
+	}}
+	cfg := Config{
+		Package: "db", Schemas: []string{"public"}, ResolvePackage: resolver,
+		Overrides: Overrides{
+			"public.widget": {Type: "example.com/foo/v2.Bar"},
+			"public.doc":    {Type: "gopkg.in/yaml.v3.Node"},
+		},
+	}
+	res, err := Generate(s, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(res.Files["functions.go"])
+	for _, want := range []string{
+		"foo_ qlx.Operand[string]",
+		"qlx.Expr[qt.Null[foo.Bar]]",
+		"foo_ qlx.Operand[foo.Bar]",
+		"yaml_ qlx.Operand[int32]",
+		"qlx.Expr[qt.Null[yaml.Node]]",
+		"append_ ...qlx.Operand[string]",
+		"args = append(args, qlx.Arg(v))",
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("functions.go lacks %q:\n%s", want, src)
+		}
+	}
+	for _, bad := range []string{"(foo qlx.Operand", "(yaml qlx.Operand"} {
+		if strings.Contains(src, bad) {
+			t.Errorf("functions.go has a parameter shadowing its package (%q):\n%s", bad, src)
+		}
+	}
+}
+
+// Two import paths whose packages share a name cannot both be imported
+// unaliased into one generated file: Generate refuses with both paths and
+// the file named. Versioned paths whose real qualifiers differ (foo/v2 vs
+// bar/v2) are not a collision, and neither are paths a resolver names
+// differently from their last segment.
+func TestGenerateRefusesImportPackageCollision(t *testing.T) {
+	mk := func(over Overrides, resolve func(string) (string, map[string]bool, bool)) *catalog.Schema {
+		_ = resolve
+		return &catalog.Schema{
+			Version: 180000,
+			Types: []catalog.Type{
+				{OID: 9001, Schema: "public", Name: "first", Kind: "b"},
+				{OID: 9002, Schema: "public", Name: "second", Kind: "b"},
+			},
+			Tables: []catalog.Table{{
+				Schema: "public", Name: "items", Kind: "r",
+				Columns: []catalog.Column{
+					{Name: "a", TypeOID: 9001, NotNull: true},
+					{Name: "b", TypeOID: 9002, NotNull: true},
+				},
+			}},
+		}
+	}
+	collision := func(over Overrides, resolve func(string) (string, map[string]bool, bool), wantPaths ...string) {
+		t.Helper()
+		cfg := Config{Package: "db", Schemas: []string{"public"}, Overrides: over, ResolvePackage: resolve}
+		_, err := Generate(mk(over, resolve), cfg)
+		if err == nil {
+			t.Fatalf("Generate should refuse the import collision for %v", wantPaths)
+		}
+		for _, want := range append([]string{"items.go"}, wantPaths...) {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not name %q", err, want)
+			}
+		}
+	}
+	// Same package name from two paths (heuristic last segment).
+	collision(Overrides{
+		"public.first":  {Type: "example.com/a/model.First"},
+		"public.second": {Type: "example.com/b/model.Second"},
+	}, nil, "example.com/a/model", "example.com/b/model", `"model"`)
+	// Same real package name from a resolver, paths notwithstanding.
+	collision(Overrides{
+		"public.first":  {Type: "example.com/a/one.First"},
+		"public.second": {Type: "example.com/b/two.Second"},
+	}, fakeResolver(map[string]fakePkg{
+		"example.com/a/one": {name: "shared", types: setOf("First")},
+		"example.com/b/two": {name: "shared", types: setOf("Second")},
+	}), "example.com/a/one", "example.com/b/two", `"shared"`)
+
+	// Distinct qualifiers behind version segments: no collision.
+	cfg := Config{Package: "db", Schemas: []string{"public"}, Overrides: Overrides{
+		"public.first":  {Type: "example.com/a/foo/v2.First"},
+		"public.second": {Type: "example.com/b/bar/v2.Second"},
+	}}
+	res, err := Generate(mk(cfg.Overrides, nil), cfg)
+	if err != nil {
+		t.Fatalf("distinct versioned packages should generate: %v", err)
+	}
+	items := string(res.Files["items.go"])
+	for _, want := range []string{`"example.com/a/foo/v2"`, `"example.com/b/bar/v2"`, "foo.First", "bar.Second"} {
+		if !strings.Contains(items, want) {
+			t.Errorf("items.go lacks %q:\n%s", want, items)
+		}
+	}
+}
+
+// Functions returning a void/record/trigger pseudo-type or a composite
+// (non-SETOF) are skipped and reported, never wrapped as
+// Expr[qt.Null[string]]; a procedure returning void still generates.
+func TestFuncNonScalarReturnIsSkipped(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+			{OID: 25, Schema: "pg_catalog", Name: "text", Kind: "b"},
+			{OID: 2278, Schema: "pg_catalog", Name: "void", Kind: "p"},
+			{OID: 2249, Schema: "pg_catalog", Name: "record", Kind: "p"},
+			{OID: 2279, Schema: "pg_catalog", Name: "trigger", Kind: "p"},
+			{OID: 9001, Schema: "public", Name: "pair", Kind: "c"},
+		},
+		Funcs: []catalog.Func{
+			{Schema: "public", Name: "ok_fn", Kind: "f", ArgTypes: []uint32{25}, ArgNames: []string{"x"}, ReturnType: 23, Strict: true, Volatility: "v"},
+			{Schema: "public", Name: "void_fn", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 2278, Volatility: "v"},
+			{Schema: "public", Name: "record_fn", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 2249, Volatility: "v"},
+			{Schema: "public", Name: "trigger_fn", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 2279, Volatility: "v"},
+			{Schema: "public", Name: "pair_fn", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 9001, Volatility: "v"},
+			{Schema: "public", Name: "proc_ok", Kind: "p", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 2278, Volatility: "v"},
+		},
+	}
+	res, err := Generate(s, Config{Package: "db", Schemas: []string{"public"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(res.Files["functions.go"])
+	for _, want := range []string{"func OkFn(", "func ProcOk("} {
+		if !strings.Contains(src, want) {
+			t.Errorf("functions.go lacks %q:\n%s", want, src)
+		}
+	}
+	for _, bad := range []string{"func VoidFn(", "func RecordFn(", "func TriggerFn(", "func PairFn(", "qt.Null[string]"} {
+		if strings.Contains(src, bad) {
+			t.Errorf("functions.go wrongly wraps a non-scalar return (%q):\n%s", bad, src)
+		}
+	}
+	joined := strings.Join(res.Skipped, "\n")
+	for _, want := range []string{
+		"public.void_fn", "non-scalar type pg_catalog.void",
+		"public.record_fn", "pg_catalog.record",
+		"public.trigger_fn", "pg_catalog.trigger",
+		"public.pair_fn", "public.pair",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("Skipped lacks %q:\n%v", want, res.Skipped)
+		}
+	}
+	if strings.Contains(joined, "proc_ok") {
+		t.Errorf("procedure proc_ok must not be skipped:\n%v", res.Skipped)
+	}
+}
+
+// Raw database names interpolated into // comments are sanitized: a
+// newline in a schema, table, column, constraint, enum or function name
+// must not break the generated file (which used to fail in render with a
+// cryptic parse error naming no file).
+func TestGenerateSanitizesNewlinesInComments(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+			{OID: 25, Schema: "pg_catalog", Name: "text", Kind: "b"},
+			{OID: 1001, Schema: "sch\nema", Name: "mo\nod", Kind: "e"},
+		},
+		Enums: []catalog.Enum{{TypeOID: 1001, Labels: []string{"ok"}}},
+		Tables: []catalog.Table{
+			{
+				Schema: "sch\nema", Name: "parents", Kind: "r",
+				Columns:    []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}},
+				PrimaryKey: []string{"id"},
+			},
+			{
+				Schema: "sch\nema", Name: "ta\nble", Kind: "r",
+				Columns: []catalog.Column{
+					{Name: "id", TypeOID: 23, NotNull: true},
+					{Name: "col\nname", TypeOID: 25}, // nullable, so its setter comment is emitted too
+					{Name: "parent_id", TypeOID: 23},
+					{Name: "mood", TypeOID: 1001},
+				},
+				PrimaryKey: []string{"id"},
+				Constraints: []catalog.Constraint{
+					{Name: "fk\nx", Type: "f", Columns: []string{"parent_id"}, RefSchema: "sch\nema", RefTable: "parents", RefColumns: []string{"id"}},
+				},
+			},
+		},
+		Funcs: []catalog.Func{
+			{Schema: "sch\nema", Name: "fu\nnc", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"ar\ng"}, ReturnType: 25, Strict: true, Volatility: "v"},
+		},
+	}
+	res, err := Generate(s, Config{Package: "db", Schemas: []string{"sch\nema"}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	for name, src := range res.Files {
+		if strings.Contains(string(src), "sch\nema") || strings.Contains(string(src), "ta\nble") {
+			t.Errorf("%s still interpolates a raw newline name into a comment:\n%s", name, src)
+		}
+	}
+	enums := string(res.Files["enums.go"])
+	if !strings.Contains(enums, "sch ema.mo od") {
+		t.Errorf("enums.go lacks the sanitized enum name:\n%s", enums)
+	}
+	var tableSrc string
+	for name, src := range res.Files {
+		if strings.Contains(string(src), "sch ema.ta ble") {
+			tableSrc = string(src)
+			_ = name
+		}
+	}
+	if tableSrc == "" {
+		t.Fatalf("no file contains the sanitized table name; files: %v", keysOf(res.Files))
+	}
+	for _, want := range []string{"sch ema.ta ble", "sets col name", "foreign key fk x to sch ema.parents"} {
+		if !strings.Contains(tableSrc, want) {
+			t.Errorf("table file lacks %q:\n%s", want, tableSrc)
+		}
+	}
+	funcs := string(res.Files["functions.go"])
+	if !strings.Contains(funcs, "sch ema.fu nc") {
+		t.Errorf("functions.go lacks the sanitized function name:\n%s", funcs)
+	}
+}
+
+func keysOf(m map[string][]byte) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// A column called only becomes OnlyCol, so TableRef.Only() stays
+// reachable on the generated table type.
+func TestOnlyColumnIsRenamed(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+			{OID: 25, Schema: "pg_catalog", Name: "text", Kind: "b"},
+		},
+		Tables: []catalog.Table{{
+			Schema: "public", Name: "items", Kind: "r",
+			Columns: []catalog.Column{
+				{Name: "id", TypeOID: 23, NotNull: true},
+				{Name: "only", TypeOID: 25, NotNull: true},
+			},
+			PrimaryKey: []string{"id"},
+		}},
+	}
+	cfg := Config{Package: "db", Schemas: []string{"public"}}
+	res, err := Generate(s, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(res.Files["items.go"])
+	for _, want := range []string{"OnlyCol qlx.TextCol[string]", "OnlyCol string", "qlx.TableRef\n"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("items.go lacks %q:\n%s", want, src)
+		}
+	}
+	if strings.Contains(src, "\tOnly qlx.") {
+		t.Errorf("items.go has a field Only shadowing TableRef.Only:\n%s", src)
+	}
+	names, err := Names(s, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || len(names[0].Columns) != 2 || names[0].Columns[1].Field != "OnlyCol" {
+		t.Errorf("Names = %+v, want the only column named OnlyCol", names)
+	}
+}
+
+// Names replays FK method planning: it refuses exactly the collisions
+// Generate refuses (FK method vs FK method, FK method vs column field).
+func TestNamesRefusesFKMethodCollisions(t *testing.T) {
+	cfg := Config{Package: "db", Schemas: []string{"public"}}
+	colliding := []*catalog.Schema{
+		fkSchema([]catalog.Constraint{
+			{Name: "fk_parent", Type: "f", Columns: []string{"parent_id"}, RefSchema: "public", RefTable: "parents", RefColumns: []string{"id"}},
+			{Name: "fk__parent", Type: "f", Columns: []string{"parent_id"}, RefSchema: "public", RefTable: "parents", RefColumns: []string{"id"}},
+		}, catalog.Column{Name: "parent_id", TypeOID: 23}),
+		fkSchema([]catalog.Constraint{
+			{Name: "x", Type: "f", Columns: []string{"f_k_x"}, RefSchema: "public", RefTable: "parents", RefColumns: []string{"id"}},
+		}, catalog.Column{Name: "f_k_x", TypeOID: 23}),
+	}
+	for i, s := range colliding {
+		if _, err := Generate(s, cfg); err == nil {
+			t.Errorf("case %d: Generate should refuse", i)
+		}
+		got, err := Names(s, cfg)
+		if err == nil || got != nil {
+			t.Errorf("case %d: Names = %v, %v; want nil, error", i, got, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "children") || !strings.Contains(err.Error(), "FK") {
+			t.Errorf("case %d: Names error %q should name the table and method", i, err)
+		}
+	}
+	// A single well-formed FK stays fine on both paths.
+	ok := fkSchema([]catalog.Constraint{
+		{Name: "fk_parent", Type: "f", Columns: []string{"parent_id"}, RefSchema: "public", RefTable: "parents", RefColumns: []string{"id"}},
+	}, catalog.Column{Name: "parent_id", TypeOID: 23})
+	if _, err := Generate(ok, cfg); err != nil {
+		t.Errorf("Generate on a plain FK: %v", err)
+	}
+	if _, err := Names(ok, cfg); err != nil {
+		t.Errorf("Names on a plain FK: %v", err)
 	}
 }

@@ -184,10 +184,15 @@ func findLinks(ls []link, name string) []link {
 }
 
 // assignTarget is one recognised assignment target: the column it writes and
-// whether it is a subscript (an element or a slice).
+// whether it is a subscript (an element or a slice). cond marks a ToIf
+// assignment: whether it reaches the statement depends on the option value
+// at run time, which static analysis cannot evaluate, so the duplicate and
+// subscript checks ignore it (the renderer filters unset options and
+// refuses a real duplicate when built).
 type assignTarget struct {
-	col string
-	sub bool
+	col  string
+	sub  bool
+	cond bool // ToIf: presence at run time is conditional
 }
 
 // assignTargets returns one target per recognisable assignment (Col.To, ToX,
@@ -210,7 +215,7 @@ func (c *checker) assignTargets(args []ast.Expr) (ts []assignTarget, all bool) {
 		switch sel.Sel.Name {
 		case "To", "ToX", "ToDefault", "ToNull", "ToIf", "ToOrDefault":
 			col, sub := assignCol(sel.X)
-			ts = append(ts, assignTarget{col: col, sub: sub})
+			ts = append(ts, assignTarget{col: col, sub: sub, cond: sel.Sel.Name == "ToIf"})
 		default:
 			all = false
 		}
@@ -237,11 +242,16 @@ func assignCol(e ast.Expr) (string, bool) {
 
 // firstAssignConflict is PostgreSQL's "multiple assignments to same column":
 // a column may be assigned once as a whole, or several times by subscript, but
-// the two cannot mix.
+// the two cannot mix. Conditional (ToIf) targets are skipped: the renderer
+// drops them when the option is unset, and whether it is set is a run-time
+// fact the analyzer cannot see.
 func firstAssignConflict(ts []assignTarget) string {
 	type state struct{ whole, sub bool }
 	seen := map[string]state{}
 	for _, t := range ts {
+		if t.cond {
+			continue
+		}
 		s := seen[t.col]
 		if t.sub {
 			if s.whole {
@@ -261,10 +271,11 @@ func firstAssignConflict(ts []assignTarget) string {
 
 // firstSubscript is the first target that writes an element or a slice: an
 // INSERT row cannot express it (PostgreSQL has no subscript in an INSERT
-// column list), so the renderer refuses it.
+// column list), so the renderer refuses it. Conditional (ToIf) subscripts
+// are skipped for the same reason as in firstAssignConflict.
 func firstSubscript(ts []assignTarget) string {
 	for _, t := range ts {
-		if t.sub {
+		if t.sub && !t.cond {
 			return t.col
 		}
 	}
@@ -343,34 +354,65 @@ var joinMethods = map[string]bool{"Join": true, "LeftJoin": true, "RightJoin": t
 
 // shapeChain checks one complete method chain.
 func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
-	root, links := chain(call)
-	fn := c.callee(root)
-	if fn == nil {
+	qc := c.resolveQueryChain(call)
+	if qc.kind == "" {
+		root, links := chain(call)
+		fn := c.callee(root)
+		switch {
+		case isFunc(fn, "Case"):
+			c.shapeCase(root, links)
+		case isFunc(fn, "NewCTE"):
+			for _, l := range links {
+				switch l.name {
+				case "SearchDepthFirst", "SearchBreadthFirst", "Cycle":
+					c.report(l.call, "V017", l.name+" needs a recursive CTE: build it with Recursive or RecursiveDistinct, NewCTE makes an ordinary one")
+				}
+			}
+		case isFunc(fn, "JSONArray"), isFunc(fn, "JSONArrayFrom"):
+			if l := findLinks(links, "OrderBy"); len(l) > 0 {
+				c.report(l[0].call, "V013", "OrderBy applies to JSONArrayAgg only, not "+fn.Name())
+			}
+		}
 		return
 	}
 	complete := c.handedOn(call, stack)
-	switch {
-	case isFunc(fn, "Select"):
-		c.shapeSelect(root, links, complete, stack)
-	case isFunc(fn, "Update"):
-		c.shapeUpdate(root, links, complete)
-	case isFunc(fn, "InsertInto"):
-		c.shapeInsert(root, links, complete)
-	case isFunc(fn, "Merge"):
-		c.shapeMerge(root, links, complete)
-	case isFunc(fn, "Case"):
-		c.shapeCase(root, links)
-	case isFunc(fn, "NewCTE"):
-		for _, l := range links {
-			switch l.name {
-			case "SearchDepthFirst", "SearchBreadthFirst", "Cycle":
-				c.report(l.call, "V017", l.name+" needs a recursive CTE: build it with Recursive or RecursiveDistinct, NewCTE makes an ordinary one")
+	if qc.root == nil {
+		// The head of the chain is not visible: only contradictions among
+		// the visible links can be judged, never a missing part.
+		if qc.kind == "Select" {
+			c.shapeSelectLinksOnly(qc.links)
+		}
+		return
+	}
+	switch qc.kind {
+	case "Select":
+		c.shapeSelect(qc.root, qc.links, complete, stack)
+	case "Update":
+		c.shapeUpdate(qc.root, qc.links, complete)
+	case "InsertInto":
+		c.shapeInsert(qc.root, qc.links, complete)
+	case "Merge":
+		c.shapeMerge(qc.root, qc.links, complete)
+	}
+}
+
+// shapeSelectLinksOnly is the part of shapeSelect that reads only the links:
+// Limit with FetchFirst and Distinct with DistinctOn contradict each other
+// however the head of the chain was built.
+func (c *checker) shapeSelectLinksOnly(links []link) {
+	if hasLink(links, "Distinct") {
+		for _, l := range findLinks(links, "DistinctOn") {
+			if spread(l.call) {
+				continue
+			}
+			if !noArgs(l.call) {
+				c.report(l.call, "V013", "Distinct and DistinctOn cannot be combined: DistinctOn already deduplicates")
+				break
 			}
 		}
-	case isFunc(fn, "JSONArray"), isFunc(fn, "JSONArrayFrom"):
-		if l := findLinks(links, "OrderBy"); len(l) > 0 {
-			c.report(l[0].call, "V013", "OrderBy applies to JSONArrayAgg only, not "+fn.Name())
-		}
+	}
+	if lim, fetch := findLinks(links, "Limit"), findLinks(links, "FetchFirst"); len(lim) > 0 && len(fetch) > 0 {
+		c.report(fetch[0].call, "V013", "Limit and FetchFirst cannot be combined: use one of them")
 	}
 }
 
@@ -380,6 +422,9 @@ func (c *checker) shapeSelect(root *ast.CallExpr, links []link, complete bool, s
 	}
 	if hasLink(links, "Distinct") {
 		for _, l := range findLinks(links, "DistinctOn") {
+			if spread(l.call) {
+				continue // DistinctOn(vs...) may expand to nothing: unknown
+			}
 			if !noArgs(l.call) {
 				c.report(l.call, "V013", "Distinct and DistinctOn cannot be combined: DistinctOn already deduplicates")
 				break
@@ -466,14 +511,10 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 		with = "HAVING clause"
 	case !spread(root):
 		for _, a := range root.Args {
-			r, ls := chain(unparenCall(a))
-			if r == nil {
-				continue
-			}
 			switch {
-			case hasLink(ls, "Over"):
+			case c.hasWindowMethod(a):
 				with = "window functions"
-			case aggregates[funcName(c, r)]:
+			case c.isAggregateExpr(a):
 				with = "aggregate functions"
 			}
 			if with != "" {
@@ -484,13 +525,6 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 	if with != "" {
 		c.report(lock.call, "V028", lockClause[lock.name]+" is not allowed with "+with+": the server rejects it; lock the rows with a query of their own, or select from a locked subquery")
 	}
-}
-
-func unparenCall(e ast.Expr) *ast.CallExpr {
-	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
-		return call
-	}
-	return &ast.CallExpr{}
 }
 
 var orderSuffix = map[string]bool{"Asc": true, "Desc": true, "NullsFirst": true, "NullsLast": true}
@@ -527,6 +561,9 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 	var order []ast.Expr
 	for _, l := range links {
 		if l.name == "OrderBy" {
+			if spread(l.call) {
+				return // OrderBy(ts...) may expand to anything: unknown
+			}
 			order = append(order, l.call.Args...)
 		}
 	}
@@ -554,6 +591,11 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 		return
 	}
 	if on := findLinks(links, "DistinctOn"); len(on) > 0 {
+		for _, l := range on {
+			if spread(l.call) {
+				return // DistinctOn(vs...) may expand to anything: unknown
+			}
+		}
 		// PostgreSQL compares DISTINCT ON with the leading ORDER BY
 		// expressions position by position, not as a set:
 		// DISTINCT ON (a, b) ORDER BY b, a is rejected by the server.
@@ -584,7 +626,16 @@ func (c *checker) lockScope(links []link, stack []ast.Node) {
 		return
 	}
 	tables := map[types.Object]bool{}
-	for _, l := range links {
+	lastFrom := -1 // From overwrites: only the last one is in effect
+	for i, l := range links {
+		if l.name == "From" {
+			lastFrom = i
+		}
+	}
+	for i, l := range links {
+		if l.name == "From" && i != lastFrom {
+			continue
+		}
 		if l.name != "From" && !joinMethods[l.name] {
 			continue
 		}
@@ -685,6 +736,33 @@ func (c *checker) hasAssign(args []ast.Expr, method string) bool {
 	return false
 }
 
+// rowValuesCall resolves e to a literal q.RowValues(...) call, following a
+// variable assigned exactly once.
+func (c *checker) rowValuesCall(e ast.Expr, depth int) (*ast.CallExpr, bool) {
+	if depth > 3 {
+		return nil, false
+	}
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		obj := c.varObj(e)
+		if obj == nil {
+			return nil, false
+		}
+		init := c.singleInit(obj)
+		if init == nil && !c.selReassigned(obj) {
+			init = c.pkgVarInit(obj)
+		}
+		if init == nil {
+			return nil, false
+		}
+		return c.rowValuesCall(init, depth+1)
+	}
+	if !isFunc(c.callee(call), "RowValues") {
+		return nil, false
+	}
+	return call, true
+}
+
 func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 	rows := false
 	var rowKeys [][]string
@@ -710,7 +788,33 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			if !noArgs(l.call) {
 				rows = true
 			}
-			rowKeysKnown = false
+			// The renderer accumulates Row and Values rows alike into the
+			// same list: a Values row built from a literal RowValues has
+			// known columns, exactly like a Row.
+			if spread(l.call) {
+				rowKeysKnown = false
+				continue
+			}
+			valsKnown := true
+			var valsKeys [][]string
+			for _, a := range l.call.Args {
+				rv, ok := c.rowValuesCall(a, 0)
+				if !ok {
+					valsKnown = false
+					break
+				}
+				k, all := c.assignTargets(rv.Args)
+				if !all || spread(rv) {
+					valsKnown = false
+					break
+				}
+				valsKeys = append(valsKeys, targetCols(k))
+			}
+			if valsKnown {
+				rowKeys = append(rowKeys, valsKeys...)
+			} else {
+				rowKeysKnown = false
+			}
 		}
 	}
 	defaults := hasLink(links, "DefaultValues")
@@ -859,6 +963,16 @@ func (c *checker) needsVersion(n ast.Node, what string, since int) {
 	}
 }
 
+// onlyRefused reports V013 when arg is an ONLY table in a position whose
+// grammar has no ONLY: the renderer refuses it (ErrShape), so the statement
+// can never render. Truncate(...).Only() and Target(...).Only() spell the
+// same thing the valid way and are not calls on a table at all.
+func (c *checker) onlyRefused(arg ast.Expr, what string) {
+	if c.isOnlyTableExpr(arg, 0) {
+		c.report(arg, "V013", what+" does not accept ONLY ("+types.ExprString(ast.Unparen(arg))+"): the renderer rejects an ONLY table here")
+	}
+}
+
 // shapeCall checks a single call, whatever chain it belongs to.
 func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 	c.checkBulkInsertCall(call)
@@ -917,9 +1031,40 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 				c.report(call, "V013", fn.Name()+" subquery selects "+strconv.Itoa(n)+" columns; expected 1")
 			}
 		}
+	case isFunc(fn, "InsertInto"):
+		if len(call.Args) >= 1 {
+			c.onlyRefused(call.Args[0], "INSERT")
+		}
+	case isFunc(fn, "CopyIn"), isFunc(fn, "CopyTableOut"):
+		if len(call.Args) >= 1 {
+			c.onlyRefused(call.Args[0], "COPY")
+		}
+	case isFunc(fn, "Cluster"):
+		if len(call.Args) >= 1 {
+			c.onlyRefused(call.Args[0], "CLUSTER")
+		}
+	case isFunc(fn, "Repack"):
+		if len(call.Args) >= 2 {
+			c.onlyRefused(call.Args[1], "REPACK")
+		}
+	case isFunc(fn, "Target"):
+		if len(call.Args) >= 1 {
+			c.onlyRefused(call.Args[0], "VACUUM/ANALYZE target")
+		}
+	case fn.Name() == "OnTables" && recvName(fn) == "GrantStmt":
+		for _, a := range call.Args {
+			c.onlyRefused(a, "GRANT/REVOKE")
+		}
+	case fn.Name() == "Of" && recvName(fn) == "SelectQuery":
+		for _, a := range call.Args {
+			c.onlyRefused(a, "FOR UPDATE OF")
+		}
 	case isFunc(fn, "Truncate"):
 		if noArgs(call) {
 			c.report(call, "V012", "Truncate needs at least one table")
+		}
+		for _, a := range call.Args {
+			c.onlyRefused(a, "TRUNCATE")
 		}
 	case isFunc(fn, "LockTable"):
 		if len(call.Args) == 2 && !spread(call) {

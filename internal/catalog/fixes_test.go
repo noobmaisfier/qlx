@@ -316,3 +316,39 @@ func TestFingerprintKeyDottedNamesEndToEnd(t *testing.T) {
 		t.Errorf("dotted relations share fingerprint key %q", k1)
 	}
 }
+
+// Version 3 hashes, per enum-typed column, the enum's labels in
+// enumsortorder: ALTER TYPE ... ADD VALUE must move the fingerprint of a
+// table using the enum (directly, through an array, or through a domain
+// over it), so verify cannot answer "matches" against a lock that predates
+// the new label. A table not using the enum keeps its fingerprint.
+func TestFingerprintCoversEnumLabels(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `
+CREATE SCHEMA fpenum;
+CREATE TYPE fpenum.mood AS ENUM ('sad', 'ok');
+CREATE DOMAIN fpenum.mooddom AS fpenum.mood;
+CREATE TABLE fpenum.t (id int PRIMARY KEY, m fpenum.mood, ma fpenum.mood[], md fpenum.mooddom);
+CREATE TABLE fpenum.other (id int PRIMARY KEY);
+`)
+	load := func() *catalog.Schema {
+		s, err := catalog.Load(c, []string{"fpenum"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := load()
+	fpT := fingerprintOf(t, before, "fpenum", "t")
+	fpOther := fingerprintOf(t, before, "fpenum", "other")
+
+	execSQL(t, c, `ALTER TYPE fpenum.mood ADD VALUE 'meh'`)
+	after := load()
+	if got := fingerprintOf(t, after, "fpenum", "t"); got == fpT {
+		t.Errorf("fingerprint for fpenum.t unchanged after ALTER TYPE mood ADD VALUE 'meh' (%s)", got)
+	}
+	if got := fingerprintOf(t, after, "fpenum", "other"); got != fpOther {
+		t.Errorf("fingerprint for fpenum.other moved (%s -> %s) although it does not use the enum", fpOther, got)
+	}
+}

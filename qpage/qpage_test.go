@@ -847,3 +847,88 @@ func TestNonFiniteFloatKeyByPosition(t *testing.T) {
 		t.Errorf("positional float32 key round trip: got %v, want +Inf", got)
 	}
 }
+
+// A nil map key is SQL NULL like a nil slice: Page must refuse it at
+// minting instead of sealing a "null" cursor, while a non-nil empty map
+// seals and reopens.
+func TestNilMapKeyRefusedAtMinting(t *testing.T) {
+	setup(t)
+	type mapRow struct {
+		Payload map[string]int `db:"payload"`
+		ID      int64          `db:"id"`
+	}
+	payloadCol := q.NewCol[map[string]int](Users.TableRef, "payload")
+	//qlx:ignore test without tiebreak
+	s := Sorts[mapRow](Sort("p", Asc(payloadCol)), Tiebreak(Asc(Users.ID)))
+	w, err := s.Window(Request{Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Page(w, []mapRow{{Payload: nil, ID: 2}, {}}); err == nil || !strings.Contains(err.Error(), "NULL") {
+		t.Errorf("nil map key: got %v, want a NULL refusal", err)
+	}
+	w, err = s.Window(Request{Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Page(w, []mapRow{{Payload: map[string]int{}, ID: 2}, {}})
+	if err != nil || p.Next == "" {
+		t.Fatalf("empty non-nil map key: %+v %v", p, err)
+	}
+	if _, err := s.Window(Request{Cursor: p.Next}); err != nil {
+		t.Fatalf("empty map cursor must reopen: %v", err)
+	}
+}
+
+// A correctly signed cursor whose key element is the literal null must be
+// refused: json.Unmarshal("null", &v) is a no-op that would otherwise page
+// from the zero value. The float sentinel accepts only the three forms
+// marshalKeyValue emits, not every string strconv.ParseFloat accepts.
+func TestCursorRejectsNullAndNonCanonicalFloatSentinel(t *testing.T) {
+	setup(t)
+	// null element on a non-float sort.
+	s := sorts()
+	bad, err := sealCursor(s.byName["created"].sig, "created",
+		[]json.RawMessage{json.RawMessage(`null`), json.RawMessage(`1`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Window(Request{Cursor: bad}); !errors.Is(err, ErrCursor) {
+		t.Errorf("null time key: got %v, want ErrCursor", err)
+	}
+	if _, err := openCursor(bad, s.byName["created"].sig, "created"); !errors.Is(err, ErrCursor) {
+		t.Errorf("openCursor null key: got %v, want ErrCursor", err)
+	}
+
+	type floatRow struct {
+		Score float64 `db:"balance"`
+		ID    int64   `db:"id"`
+	}
+	scoreCol := q.NewCol[float64](Users.TableRef, "balance")
+	//qlx:ignore test without tiebreak
+	fs := Sorts[floatRow](Sort("score", Desc(scoreCol)), Tiebreak(Desc(Users.ID)))
+	sig, name := fs.byName["score"].sig, "score"
+	for _, raw := range []string{
+		`null`, `"1_000.5"`, `"0x1p4"`, `"Infinity"`, `"-Infinity"`,
+		`"inf"`, `"+infinity"`, `"1.5"`, `""`,
+	} {
+		c, err := sealCursor(sig, name,
+			[]json.RawMessage{json.RawMessage(raw), json.RawMessage(`1`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fs.Window(Request{Cursor: c}); !errors.Is(err, ErrCursor) {
+			t.Errorf("float key %s: got %v, want ErrCursor", raw, err)
+		}
+	}
+	for _, raw := range []string{`"+Inf"`, `"-Inf"`, `"NaN"`, `1.5`, `-0.25`} {
+		c, err := sealCursor(sig, name,
+			[]json.RawMessage{json.RawMessage(raw), json.RawMessage(`1`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fs.Window(Request{Cursor: c}); err != nil {
+			t.Errorf("float key %s: got %v, want a decodable cursor", raw, err)
+		}
+	}
+}

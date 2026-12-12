@@ -241,6 +241,55 @@ func TestRangeJSONKeysMatchTheMarshaledForm(t *testing.T) {
 	}
 }
 
+// Range and Multirange can hold a JSON null (Range.Null, a nil Multirange),
+// so — like Null[T] — an explicit null must set an Opt of them, and an unset
+// one must refuse to marshal as null (it would read back as an explicit NULL).
+func TestJSONOptRangeNull(t *testing.T) {
+	one, five := 1, 5
+	// Opt[Range] holding an explicit NULL range round-trips through "null".
+	o := qt.Opt[qt.Range[int]]{V: qt.Range[int]{Null: true}, Set: true}
+	if got := mustJSON(t, o); got != `null` {
+		t.Fatalf("Opt[Range{Null}] marshals as %s, want null", got)
+	}
+	var back qt.Opt[qt.Range[int]]
+	if err := json.Unmarshal([]byte(`null`), &back); err != nil || !back.Set || !back.V.Null {
+		t.Fatalf("Opt[Range] from null: %+v %v, want Set with V.Null", back, err)
+	}
+	// A non-null range keeps its bounds through the option.
+	o2 := qt.Of(qt.Range[int]{Lower: &one, Upper: &five, LowerInc: true})
+	var back2 qt.Opt[qt.Range[int]]
+	if err := json.Unmarshal([]byte(mustJSON(t, o2)), &back2); err != nil || !back2.Set ||
+		back2.V.Lower == nil || *back2.V.Lower != 1 || back2.V.Upper == nil || *back2.V.Upper != 5 || !back2.V.LowerInc {
+		t.Fatalf("Opt[Range] round trip: %+v %v", back2, err)
+	}
+	// Opt[Multirange] holding NULL (a nil multirange) likewise.
+	om := qt.Opt[qt.Multirange[int]]{V: nil, Set: true}
+	if got := mustJSON(t, om); got != `null` {
+		t.Fatalf("Opt[Multirange nil] marshals as %s, want null", got)
+	}
+	var backM qt.Opt[qt.Multirange[int]]
+	if err := json.Unmarshal([]byte(`null`), &backM); err != nil || !backM.Set || backM.V != nil {
+		t.Fatalf("Opt[Multirange] from null: %+v %v, want Set with nil V", backM, err)
+	}
+	// Unset Opt[Range]/Opt[Multirange] without omitzero is an error, as for
+	// Opt[Null[T]]: null would read back as the explicit NULL above.
+	if _, err := json.Marshal(qt.Opt[qt.Range[int]]{}); !errors.Is(err, qt.ErrUnsetOptNull) {
+		t.Fatalf("unset Opt[Range]: want ErrUnsetOptNull, got %v", err)
+	}
+	if _, err := json.Marshal(qt.Opt[qt.Multirange[int]]{}); !errors.Is(err, qt.ErrUnsetOptNull) {
+		t.Fatalf("unset Opt[Multirange]: want ErrUnsetOptNull, got %v", err)
+	}
+	// Text has no NULL, so these options cannot be read from text either.
+	var ot qt.Opt[qt.Range[int]]
+	if err := ot.UnmarshalText([]byte("[1,5)")); err == nil {
+		t.Fatal("Opt[Range] read from text")
+	}
+	var omt qt.Opt[qt.Multirange[int]]
+	if err := omt.UnmarshalText([]byte("{[1,5)}")); err == nil {
+		t.Fatal("Opt[Multirange] read from text")
+	}
+}
+
 func TestOptUnmarshalText(t *testing.T) {
 	var s qt.Opt[string]
 	if err := s.UnmarshalText([]byte("x")); err != nil || !s.Set || s.V != "x" {

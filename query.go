@@ -58,6 +58,9 @@ func (n qualNode) render(b *builder) {
 		b.fail(fmt.Errorf("%w: %q has no output column %q", ErrShape, n.key, n.name))
 		return
 	}
+	if b.qualHook != nil && b.aggDepth == 0 {
+		b.qualHook(n)
+	}
 	b.ident(n.key)
 	b.write(".")
 	b.ident(n.name)

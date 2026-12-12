@@ -3,6 +3,7 @@ package sql2go
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 var cmpMethod = map[string]string{"=": "Eq", "<>": "Ne", "!=": "Ne", "<": "Lt", "<=": "Lte", ">": "Gt", ">=": "Gte"}
@@ -42,6 +43,11 @@ func (c *conv) expr(n any) (val, error) {
 		if arg.lit != nil {
 			return val{}, c.unsupported(f, "NULL test of a literal", "")
 		}
+		if arg.agg || arg.pred {
+			// AggExpr has no IsNull/IsNotNull and a Pred is not a value:
+			// both would emit a call that does not compile.
+			return val{}, c.unsupported(f, "NULL test of an aggregate or predicate", "")
+		}
 		m := "IsNull"
 		if str(f, "nulltesttype") == "IS_NOT_NULL" {
 			m = "IsNotNull"
@@ -52,7 +58,13 @@ func (c *conv) expr(n any) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
-		if str(f, "booltesttype") == "IS_TRUE" && arg.fam == "bool" && arg.col != nil && !arg.col.Nullable {
+		// IS TRUE has its own path here (never asPred): it is never NULL,
+		// so .IsTrue() keeps its meaning under NOT. A bare Expr (EXCLUDED
+		// bool) has no IsTrue method, so it stays refused.
+		if str(f, "booltesttype") == "IS_TRUE" && arg.bare {
+			return val{}, c.unsupported(f, "IS TRUE on a bare expression ("+arg.code+")", "Expr[T] has no IsTrue method")
+		}
+		if str(f, "booltesttype") == "IS_TRUE" && arg.fam == "bool" && arg.col != nil && !arg.col.Nullable && !arg.bare {
 			return val{code: arg.code + ".IsTrue()", pred: true}, nil
 		}
 		return val{}, c.unsupported(f, "boolean test "+str(f, "booltesttype"), "only IS TRUE on a NOT NULL boolean column")
@@ -81,9 +93,9 @@ func (c *conv) expr(n any) (val, error) {
 	case "ParamRef":
 		return val{}, c.unsupported(f, "parameter $n", "declare it with qlx.NewParam[T]() and use the X variants")
 	case "TypeCast":
-		return val{}, c.unsupported(f, "type cast", "use qlx.Cast(x, <type symbol>)")
+		return c.castExpr(f)
 	case "CaseExpr":
-		return val{}, c.unsupported(f, "CASE", "use qlx.Case[T]()")
+		return c.caseExpr(f)
 	}
 	return val{}, c.unsupported(f, "expression "+k, "")
 }
@@ -116,30 +128,64 @@ func (c *conv) existsBody(sf map[string]any) (string, error) {
 }
 
 func (c *conv) asPred(v val, at map[string]any) (string, error) {
+	if v.aggPred {
+		// An AggPred is a HavingCond, not a Pred: only a top-level
+		// HAVING term accepts it (boolExpr, WHERE, ON all take Pred).
+		if c.having {
+			return v.code, nil
+		}
+		return "", c.unsupported(at, "aggregate comparison used as a condition", "AggPred is accepted by HAVING only")
+	}
 	if v.pred {
 		return v.code, nil
 	}
 	if v.fam == "bool" && v.col != nil {
-		if !v.col.Nullable {
-			return v.code + ".IsTrue()", nil
+		// Eq(true), never IsTrue(): under NOT, a NULL from an outer join
+		// must stay NULL (col = true is UNKNOWN, NOT UNKNOWN is
+		// UNKNOWN), whereas IS TRUE turns NULL into false before the
+		// negation and flips the meaning. .IsTrue() is reserved for an
+		// explicit IS TRUE (BooleanTest above, its own path).
+		// litCode wraps the literal in qt.Some[...] for a nullable
+		// column, exactly as a comparison with TRUE would be written.
+		code, err := c.litCode(&litv{kind: "bool", text: "true"}, v.goT, at)
+		if err != nil {
+			return "", err
 		}
-		c.useQt()
-		return v.code + ".Eq(qt.Some[bool](true))", nil
+		return v.code + ".Eq(" + code + ")", nil
 	}
 	return "", c.unsupported(at, "expression used as a condition", "it is not a boolean column or comparison")
 }
 
+// predListCtx converts a condition list with an explicit HAVING context:
+// aggPred operands are accepted only when having is true.
+func (c *conv) predListCtx(n any, having bool) ([]string, error) {
+	outer := c.having
+	c.having = having
+	defer func() { c.having = outer }()
+	return c.predList(n)
+}
+
 // predList flattens a top-level AND into separate Where/Having arguments.
+// A successful result is never empty: degenerate trees (an AND with no
+// arguments) are Unsupported instead of an empty Where() or a ps[0] panic
+// at the call sites.
 func (c *conv) predList(n any) ([]string, error) {
 	k, f := kindOf(n)
 	if k == "BoolExpr" && str(f, "boolop") == "AND_EXPR" {
+		args := list(f, "args")
+		if len(args) == 0 {
+			return nil, c.unsupported(f, "AND with no operands", "")
+		}
 		var out []string
-		for _, a := range list(f, "args") {
+		for _, a := range args {
 			p, err := c.predList(a)
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, p...)
+		}
+		if len(out) == 0 {
+			return nil, c.unsupported(f, "AND with no operands", "")
 		}
 		return out, nil
 	}
@@ -155,11 +201,26 @@ func (c *conv) predList(n any) ([]string, error) {
 }
 
 func (c *conv) boolExpr(f map[string]any) (val, error) {
+	args := list(f, "args")
+	if len(args) == 0 {
+		// Degenerate tree: NOT would index ps[0], AND/OR would emit
+		// q.And()/q.Or() with no operands.
+		return val{}, c.unsupported(f, "boolean operator "+str(f, "boolop")+" with no operands", "")
+	}
+	if str(f, "boolop") == "NOT_EXPR" && len(args) != 1 {
+		return val{}, c.unsupported(f, "NOT with "+fmt.Sprint(len(args))+" operands", "")
+	}
 	var ps []string
-	for _, a := range list(f, "args") {
+	for _, a := range args {
 		v, err := c.expr(a)
 		if err != nil {
 			return val{}, err
+		}
+		if v.aggPred {
+			// q.And/q.Or/q.Not take Pred; an AggPred cannot be
+			// combined inside a boolean operator, only listed as
+			// separate HAVING terms (predList flattens those).
+			return val{}, c.unsupported(f, "aggregate predicate inside "+str(f, "boolop"), "list aggregate comparisons as separate HAVING terms")
 		}
 		_, af := kindOf(a)
 		p, err := c.asPred(v, af)
@@ -183,6 +244,12 @@ func (c *conv) boolExpr(f map[string]any) (val, error) {
 func (c *conv) aExpr(f map[string]any) (val, error) {
 	op := ""
 	if ns := names(list(f, "name")); len(ns) > 0 {
+		// OPERATOR(other.=) names another schema's operator: the
+		// qualifier must not be silently dropped. pg_catalog is the
+		// only qualifier whose operators are the built-ins emitted here.
+		if len(ns) > 1 && strings.Join(ns[:len(ns)-1], ".") != "pg_catalog" {
+			return val{}, c.unsupported(f, "qualified operator "+strings.Join(ns, "."), "only pg_catalog operators are converted")
+		}
 		op = ns[len(ns)-1]
 	}
 	q := c.o.Q
@@ -214,7 +281,11 @@ func (c *conv) aExpr(f map[string]any) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
-		if l.col == nil && !l.agg {
+		if l.agg || l.pred {
+			// AggExpr has no In method (and is not an Operand).
+			return val{}, c.unsupported(f, "IN on an aggregate or predicate", "")
+		}
+		if l.col == nil {
 			return val{}, c.unsupported(f, "IN on a computed expression", "")
 		}
 		var vs []string
@@ -246,6 +317,11 @@ func (c *conv) aExpr(f map[string]any) (val, error) {
 		if err != nil {
 			return val{}, err
 		}
+		if l.bare || l.agg || l.pred {
+			// Like/ILike live on TextExpr only: neither a bare Expr
+			// (EXCLUDED, COALESCE) nor an AggExpr has them.
+			return val{}, c.unsupported(f, "LIKE on a bare or aggregate expression", "")
+		}
 		if l.fam != "text" || r.lit == nil || r.lit.kind != "str" {
 			return val{}, c.unsupported(f, "LIKE needs a text column and a string literal", "")
 		}
@@ -262,6 +338,11 @@ func (c *conv) aExpr(f map[string]any) (val, error) {
 		l, err := c.expr(f["lexpr"])
 		if err != nil {
 			return val{}, err
+		}
+		if l.bare || l.agg || l.pred {
+			// Between (and the Gte/Lte pair used for text) live on the
+			// family wrappers only.
+			return val{}, c.unsupported(f, "BETWEEN on a bare or aggregate expression", "")
 		}
 		it := items(f["rexpr"])
 		if len(it) != 2 || !ordered(l.fam) {
@@ -303,7 +384,19 @@ func (c *conv) unary(op string, f map[string]any) (val, error) {
 		return val{}, c.unsupported(f, "prefix operator "+op, "")
 	}
 	if r.lit != nil && (r.lit.kind == "int" || r.lit.kind == "float") {
-		return val{lit: &litv{kind: r.lit.kind, text: "-" + r.lit.text}}, nil
+		// Flip the sign instead of prefixing: -(-5) is 5, and "--5"
+		// would be a comment in SQL (and invalid Go here).
+		text := r.lit.text
+		if strings.HasPrefix(text, "-") {
+			text = text[1:]
+		} else {
+			text = "-" + text
+		}
+		return val{lit: &litv{kind: r.lit.kind, text: text}}, nil
+	}
+	if r.bare || r.agg || r.pred {
+		// Neg lives on NumExpr only.
+		return val{}, c.unsupported(f, "unary minus on a bare or aggregate expression", "")
 	}
 	if r.fam == "num" {
 		r.code += ".Neg()"
@@ -322,6 +415,9 @@ func (c *conv) compare(m string, l, r val, at map[string]any) (val, error) {
 	if l.lit == nil && l.code == "" {
 		return val{}, c.unsupported(at, "comparison operand", "")
 	}
+	if l.pred {
+		return val{}, c.unsupported(at, "comparison on a predicate", "")
+	}
 	if r.lit != nil {
 		if r.lit.kind == "null" {
 			return val{}, c.unsupported(at, "comparison with NULL", "it is never true; use IS NULL / IS NOT NULL")
@@ -329,11 +425,35 @@ func (c *conv) compare(m string, l, r val, at map[string]any) (val, error) {
 		if m != "Eq" && m != "Ne" && !ordered(l.fam) {
 			return val{}, c.unsupported(at, "ordering comparison on a column of type "+l.goT, "")
 		}
+		if l.bare && m != "Eq" && m != "Ne" {
+			// A bare Expr[T] (EXCLUDED(...), COALESCE(...)) has Eq/Ne
+			// but no Gt/Gte/Lt/Lte: excluded.balance > 100 cannot be
+			// spelled on it.
+			return val{}, c.unsupported(at, "ordering comparison on a bare expression ("+l.code+")", "Expr[T] has no "+m+" method; only Eq/Ne compile on it")
+		}
 		code, err := c.litCode(r.lit, l.goT, at)
 		if err != nil {
 			return val{}, err
 		}
+		if l.agg {
+			// The one AggExpr chaining that compiles: AggExpr has the
+			// literal Eq..Lte, returning an AggPred. asPred accepts
+			// it only as a top-level HAVING term.
+			return val{code: l.code + "." + m + "(" + code + ")", pred: true, aggPred: true}, nil
+		}
 		return val{code: l.code + "." + m + "(" + code + ")", pred: true}, nil
+	}
+	if r.pred || r.agg {
+		// The X forms take an Operand[T]: an AggExpr is deliberately
+		// not one, and a Pred is not a value.
+		return val{}, c.unsupported(at, "column-to-column comparison with an aggregate or predicate operand", "")
+	}
+	if l.agg {
+		// AggExpr has no EqX/NeX/GtX/... methods.
+		return val{}, c.unsupported(at, "column-to-column comparison on an aggregate", "AggExpr supports only literal Eq..Lte comparisons (HAVING)")
+	}
+	if l.bare && m != "Eq" && m != "Ne" {
+		return val{}, c.unsupported(at, "ordering comparison on a bare expression ("+l.code+")", "Expr[T] has no "+m+"X method; only EqX/NeX compile on it")
 	}
 	if l.goT != "" && r.goT != "" && l.goT != r.goT {
 		return val{}, c.unsupported(at, "mismatched column types "+l.goT+" and "+r.goT, "")
@@ -366,6 +486,11 @@ func (c *conv) arith(m, op string, l, r val, at map[string]any) (val, error) {
 	if l.lit != nil || l.fam != "num" {
 		return val{}, c.unsupported(at, "arithmetic needs a numeric column on the left", "")
 	}
+	if l.bare || l.agg {
+		// Add/Sub/... live on NumExpr only: count(*)+1 and
+		// excluded.balance+1 emit calls that do not compile.
+		return val{}, c.unsupported(at, "arithmetic on a bare or aggregate expression ("+l.code+")", "AggExpr and Expr[T] have no "+m+" method")
+	}
 	out := val{goT: l.goT, fam: "num"}
 	if r.lit != nil {
 		code, err := c.litCode(r.lit, l.goT, at)
@@ -374,6 +499,10 @@ func (c *conv) arith(m, op string, l, r val, at map[string]any) (val, error) {
 		}
 		out.code = l.code + "." + m + "(" + code + ")"
 		return out, nil
+	}
+	if r.agg || r.pred {
+		// AddX/SubX take an Operand[T]; an AggExpr is not one.
+		return val{}, c.unsupported(at, "arithmetic with an aggregate or predicate operand", "")
 	}
 	if op != "+" && op != "-" {
 		return val{}, c.unsupported(at, "column "+op+" column", "only + and - have typed column-to-column forms; use qlx.BinaryOp")
@@ -391,10 +520,14 @@ func (c *conv) concat(l, r val, at map[string]any) (val, error) {
 	if l.fam != "text" || l.lit != nil {
 		return val{}, c.unsupported(at, "|| needs a text column on the left", "")
 	}
+	if l.bare || l.agg || l.pred {
+		// Concat/ConcatX live on TextExpr only.
+		return val{}, c.unsupported(at, "|| on a bare or aggregate expression ("+l.code+")", "")
+	}
 	out := val{goT: l.goT, fam: "text"}
 	if r.lit != nil && r.lit.kind == "str" {
 		out.code = fmt.Sprintf("%s.Concat(%q)", l.code, r.lit.text)
-	} else if r.lit == nil && r.fam == "text" && r.goT == l.goT {
+	} else if r.lit == nil && !r.agg && !r.pred && r.fam == "text" && r.goT == l.goT {
 		// ConcatX takes Operand[l.goT] exactly: a nullable or
 		// differently typed text operand would not compile.
 		out.code = l.code + ".ConcatX(" + r.code + ")"
@@ -422,23 +555,228 @@ func (c *conv) coalesce(f map[string]any) (val, error) {
 		return val{}, c.unsupported(f, "COALESCE of a non-nullable or computed value", "")
 	}
 	q := c.o.Q
-	out := val{goT: in, fam: a.fam}
+	// Every Coalesce form returns a bare Expr[T]: Eq/Ne/... compile on
+	// the result, the family methods (Lower, Gt, Add, ...) do not.
+	out := val{goT: in, fam: a.fam, bare: true}
 	switch {
 	case b.lit != nil:
+		// litCode confronts the literal with `in` (inner of a.goT).
 		code, err := c.litCode(b.lit, in, f)
 		if err != nil {
 			return val{}, err
 		}
 		out.code = fmt.Sprintf("%s.Coalesce(%s, %s)", q, a.code, code)
 	case b.col != nil && b.col.Nullable:
+		// CoalesceOp[T](a, b Operand[qt.Null[T]]): exact type equality.
+		if b.goT != a.goT {
+			return val{}, c.unsupported(f, "COALESCE of mismatched types "+a.goT+" and "+b.goT, "")
+		}
 		out.code = fmt.Sprintf("%s.CoalesceOp(%s, %s)", q, a.code, b.code)
 		out.goT = a.goT
 	case b.col != nil:
+		// CoalesceOpDefault[T](a Operand[qt.Null[T]], b Operand[T]):
+		// b.goT must be exactly inner(a.goT).
+		if b.goT != in {
+			return val{}, c.unsupported(f, "COALESCE of mismatched types "+a.goT+" and "+b.goT, "")
+		}
 		out.code = fmt.Sprintf("%s.CoalesceOpDefault(%s, %s)", q, a.code, b.code)
 	default:
 		return val{}, c.unsupported(f, "COALESCE fallback", "")
 	}
 	return out, nil
+}
+
+// pgCastTypes maps a pg_catalog type name to its qlx PgType symbol and the
+// Go type a Cast/CastN produces. User-defined types (enums, domains,
+// composites) have no symbol the converter can name from the schema alone,
+// so casts to them stay refused, as do casts with type modifiers (a
+// varchar(10) length or numeric precision is semantics CAST AS text drops).
+var pgCastTypes = map[string]struct{ sym, goT, fam string }{
+	"int2":        {"PgInt2", "int16", "num"},
+	"int4":        {"PgInt4", "int32", "num"},
+	"int8":        {"PgInt8", "int64", "num"},
+	"float4":      {"PgFloat4", "float32", "num"},
+	"float8":      {"PgFloat8", "float64", "num"},
+	"numeric":     {"PgNumeric", "qt.Numeric", "num"},
+	"text":        {"PgText", "string", "text"},
+	"bool":        {"PgBool", "bool", "bool"},
+	"bytea":       {"PgBytea", "[]byte", ""},
+	"uuid":        {"PgUUID", "uuid.UUID", ""},
+	"timestamptz": {"PgTimestamptz", "time.Time", "time"},
+	"timestamp":   {"PgTimestamp", "qt.LocalTime", "time"},
+	"date":        {"PgDate", "qt.Date", "date"},
+	"interval":    {"PgInterval", "qt.Interval", "time"},
+	"json":        {"PgJSON", "qt.RawJSON", ""},
+	"jsonb":       {"PgJSONB", "qt.RawJSON", ""},
+	"inet":        {"PgInet", "netip.Addr", ""},
+	"xml":         {"PgXML", "qt.XML", ""},
+}
+
+// castExpr converts CAST(x AS type) to q.Cast / q.CastN. The result is a
+// bare Expr (like Coalesce): no family methods chain on it.
+func (c *conv) castExpr(f map[string]any) (val, error) {
+	// TypeName is an embedded struct: the real parser emits it flat
+	// ({"names": [...], ...}), like RangeVar — embedded() accepts both.
+	tf, _ := embedded(f["typeName"], "TypeName")
+	if len(list(tf, "typmods")) > 0 {
+		return val{}, c.unsupported(f, "CAST with type modifiers", "the length or precision is part of the cast's meaning; write it by hand")
+	}
+	tn := names(list(tf, "names"))
+	if len(tn) == 2 && tn[0] == "pg_catalog" {
+		tn = tn[1:]
+	}
+	if len(tn) != 1 {
+		return val{}, c.unsupported(f, "CAST to "+strings.Join(tn, "."), "only pg_catalog scalar types are converted")
+	}
+	spec, ok := pgCastTypes[tn[0]]
+	if !ok {
+		return val{}, c.unsupported(f, "CAST to "+tn[0], "no qlx PgType symbol is known for it here; write the cast by hand")
+	}
+	v, err := c.expr(f["arg"])
+	if err != nil {
+		return val{}, err
+	}
+	if v.lit != nil || v.pred || v.agg || v.aggPred || v.goT == "" {
+		return val{}, c.unsupported(f, "CAST operand", "only a typed column or expression is converted")
+	}
+	sym := c.o.Q + "." + spec.sym
+	goT := spec.goT
+	for range list(tf, "arrayBounds") {
+		sym = c.o.Q + ".ArrayOf(" + sym + ")"
+		goT = "[]" + goT
+	}
+	fn, resT := "Cast", goT
+	if strings.HasPrefix(v.goT, "qt.Null[") {
+		fn, resT = "CastN", "qt.Null["+goT+"]"
+	}
+	fam := spec.fam
+	if len(list(tf, "arrayBounds")) > 0 {
+		fam = ""
+	}
+	return val{code: fmt.Sprintf("%s.%s(%s, %s)", c.o.Q, fn, v.code, sym), goT: resT, fam: fam, bare: true}, nil
+}
+
+// caseExpr converts a searched CASE (CASE WHEN ... THEN ... [ELSE ...] END)
+// to q.Case[T](). The simple form (CASE x WHEN ...) is refused: rewriting
+// it to searched CASE would re-evaluate x per branch. Branch types must
+// match exactly (like COALESCE); literal branches are coded against the
+// inferred result type. Without ELSE the result is qt.Null[T] (End()).
+func (c *conv) caseExpr(f map[string]any) (val, error) {
+	if f["arg"] != nil {
+		return val{}, c.unsupported(f, "simple CASE (CASE x WHEN ...)", "only searched CASE (CASE WHEN ...) is converted; write it by hand")
+	}
+	whens := list(f, "args")
+	if len(whens) == 0 {
+		return val{}, c.unsupported(f, "CASE without WHEN", "")
+	}
+	type branch struct {
+		cond string
+		res  val
+	}
+	var bs []branch
+	resultT, fam := "", ""
+	for _, w := range whens {
+		_, wf := kindOf(w)
+		cv, err := c.expr(wf["expr"])
+		if err != nil {
+			return val{}, err
+		}
+		if cv.aggPred {
+			return val{}, c.unsupported(wf, "aggregate condition in CASE WHEN", "AggPred is a HavingCond, not a Pred")
+		}
+		cond, err := c.asPred(cv, wf)
+		if err != nil {
+			return val{}, err
+		}
+		rv, err := c.expr(wf["result"])
+		if err != nil {
+			return val{}, err
+		}
+		if rv.pred || rv.agg || rv.aggPred {
+			return val{}, c.unsupported(wf, "CASE branch value", "")
+		}
+		if rv.lit == nil {
+			if rv.goT == "" {
+				return val{}, c.unsupported(wf, "CASE branch of unknown type", "")
+			}
+			if resultT == "" {
+				resultT, fam = rv.goT, rv.fam
+			} else if rv.goT != resultT {
+				return val{}, c.unsupported(wf, "CASE branches of mismatched types "+resultT+" and "+rv.goT, "")
+			}
+		}
+		bs = append(bs, branch{cond: cond, res: rv})
+	}
+	var elseVal *val
+	if f["defresult"] != nil {
+		ev, err := c.expr(f["defresult"])
+		if err != nil {
+			return val{}, err
+		}
+		if ev.pred || ev.agg || ev.aggPred {
+			return val{}, c.unsupported(f, "CASE ELSE value", "")
+		}
+		if ev.lit == nil {
+			if ev.goT == "" {
+				return val{}, c.unsupported(f, "CASE ELSE of unknown type", "")
+			}
+			if resultT == "" {
+				resultT, fam = ev.goT, ev.fam
+			} else if ev.goT != resultT {
+				return val{}, c.unsupported(f, "CASE ELSE of mismatched type "+ev.goT, "")
+			}
+		}
+		elseVal = &ev
+	}
+	if resultT == "" {
+		return val{}, c.unsupported(f, "CASE with only literal branches", "the result type cannot be inferred; write the typed value by hand")
+	}
+	// branchCode renders one branch result against the inferred T.
+	branchCode := func(rv val, at map[string]any) (string, bool, error) {
+		if rv.lit != nil {
+			if rv.lit.kind == "null" {
+				in, nullable := inner(resultT)
+				if !nullable {
+					return "", false, c.unsupported(at, "NULL branch in a CASE typed "+resultT, "")
+				}
+				c.useQt()
+				return fmt.Sprintf("qt.None[%s]()", in), false, nil
+			}
+			code, err := c.litCode(rv.lit, resultT, at)
+			return code, true, err
+		}
+		return rv.code, false, nil
+	}
+	q := c.o.Q
+	code := fmt.Sprintf("%s.Case[%s]()", q, resultT)
+	for _, b := range bs {
+		bc, isLit, err := branchCode(b.res, f)
+		if err != nil {
+			return val{}, err
+		}
+		if isLit {
+			code += fmt.Sprintf(".When(%s, %s)", b.cond, bc)
+		} else {
+			code += fmt.Sprintf(".WhenX(%s, %s)", b.cond, bc)
+		}
+	}
+	resT := resultT
+	switch {
+	case elseVal != nil:
+		bc, isLit, err := branchCode(*elseVal, f)
+		if err != nil {
+			return val{}, err
+		}
+		if isLit {
+			code += fmt.Sprintf(".Else(%s)", bc)
+		} else {
+			code += fmt.Sprintf(".ElseX(%s)", bc)
+		}
+	default:
+		code += ".End()"
+		resT = "qt.Null[" + resultT + "]"
+	}
+	return val{code: code, goT: resT, fam: fam, bare: true}, nil
 }
 
 var pgfnHint = "use the typed wrapper from the pg facade or a pgcat area package (names carry the argument type, e.g. num.AbsInt8)"
@@ -448,7 +786,19 @@ func (c *conv) funcCall(f map[string]any) (val, error) {
 	if len(fn) == 0 {
 		return val{}, c.unsupported(f, "function call", "")
 	}
-	name := strings.ToLower(fn[len(fn)-1])
+	rawName := fn[len(fn)-1]
+	// A qualified name must not lose its schema (other.lower(...) is not
+	// lower(...)), and a quoted name keeps its case: folding "Lower" to
+	// lower would call a different function than the SQL names.
+	if len(fn) > 1 && strings.Join(fn[:len(fn)-1], ".") != "pg_catalog" {
+		return val{}, c.unsupported(f, "qualified function "+strings.Join(fn, "."), "only pg_catalog functions are converted")
+	}
+	for _, r := range rawName {
+		if unicode.IsUpper(r) {
+			return val{}, c.unsupported(f, "quoted function name "+rawName, "its case is significant and no wrapper is known for it")
+		}
+	}
+	name := strings.ToLower(rawName)
 	if f["over"] != nil {
 		return val{}, c.unsupported(f, "window function "+name, "use qlx.Over / NewWindow")
 	}
@@ -475,6 +825,12 @@ func (c *conv) funcCall(f map[string]any) (val, error) {
 	}
 	if a.lit != nil || a.code == "" {
 		return val{}, c.unsupported(f, name+" of a literal", "")
+	}
+	if a.pred || a.agg {
+		// Every wrapper below takes an Operand (or a TextExpr): an
+		// AggExpr is not an Operand, so count(sum(x))/lower(max(x))
+		// would not compile.
+		return val{}, c.unsupported(f, name+" of an aggregate or predicate", "")
 	}
 	distinct, _ := f["agg_distinct"].(bool)
 	in, _ := inner(a.goT)
@@ -520,12 +876,20 @@ func (c *conv) funcCall(f map[string]any) (val, error) {
 		}
 		return agg(fnm, "qt.Null["+in+"]", a.fam)
 	case "lower", "upper":
+		if a.bare {
+			// Lower/Upper live on TextExpr only: lower(excluded.email)
+			// and lower(coalesce(...)) have no such method on Expr[T].
+			return val{}, c.unsupported(f, name+" of a bare expression ("+a.code+")", "Expr[T] has no "+name+" wrapper; use a text column")
+		}
 		if a.fam != "text" {
 			return val{}, c.unsupported(f, name+" of a non-text value", "")
 		}
 		m := map[string]string{"lower": "Lower", "upper": "Upper"}[name]
 		return val{code: a.code + "." + m + "()", goT: a.goT, fam: "text"}, nil
 	case "length":
+		if a.bare {
+			return val{}, c.unsupported(f, "length of a bare expression ("+a.code+")", "Expr[T] has no Length wrapper; use a text column")
+		}
 		if a.fam == "text" {
 			return val{code: a.code + ".Length()", goT: "qt.Null[int32]", fam: "num"}, nil
 		}

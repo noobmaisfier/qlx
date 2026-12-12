@@ -16,8 +16,8 @@ const qpagePath = qlxPath + "/qpage"
 // ORDER BY, LIMIT, OFFSET or FETCH FIRST. qpage appends its own ORDER BY after
 // yours, so the cursor predicate would no longer follow the order the rows come
 // in (rows skipped or repeated, silently), and its LIMIT replaces yours.
-// Only a chain written in the call is read: a SELECT built in a variable is
-// not followed.
+// A SELECT held in a variable or returned by a single-return helper is
+// followed to its literal chain, like the other chain checks.
 //
 // V033: qpage.Sorts / Sort / Tiebreak / Asc / Desc errors (missing Tiebreak,
 // duplicate key in Sort/Tiebreak, nullable key column, or ambiguous struct
@@ -205,15 +205,11 @@ func (c *checker) sortsTiebreak(call *ast.CallExpr) {
 }
 
 func (c *checker) pageBase(arg ast.Expr, entry string) {
-	call, ok := ast.Unparen(arg).(*ast.CallExpr)
-	if !ok {
+	qc := c.resolveQueryExpr(arg, 0)
+	if qc.kind != "Select" && qc.kind != "SelectExists" {
 		return
 	}
-	root, links := chain(call)
-	if !isFunc(c.callee(root), "Select") {
-		return
-	}
-	for _, l := range links {
+	for _, l := range qc.links {
 		switch l.name {
 		case "OrderBy", "Limit", "Offset", "FetchFirst":
 			c.report(l.call, "V032", l.name+" on the SELECT given to "+entry+": qpage adds its own ORDER BY and LIMIT after yours, so the cursor no longer follows the order of the rows (rows skipped or repeated); remove it and declare the order with qpage.Sort")

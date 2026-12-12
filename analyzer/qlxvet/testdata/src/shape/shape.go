@@ -24,27 +24,36 @@ func updates() {
 	use(q.Update(Users).Set(tags.At(1).To("a"), tags.At(1).To("b")).Where(Users.ID.Eq(1)))     // fine: elements may repeat
 	use(q.Update(Users).Set(tags.At(1).To("a"), tags.To([]string{"b"})).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
 	use(q.Update(Users).Set(tags.To([]string{"a"}), tags.At(1).To("b")).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
-	u := q.Update(Users).Where(Users.ID.Eq(1))                                                 // assigned: may be completed later
+	// ToIf assignments are conditional at run time (the renderer drops them
+	// when the option is unset), so they never count toward a duplicate.
+	use(q.Update(Users).Set(Users.Balance.ToIf(qt.Of(int64(1))), Users.Balance.To(2)).Where(Users.ID.Eq(1))) // fine: ToIf may be dropped
+	use(q.Update(Users).Set(tags.At(1).ToIf(qt.Of("a")), tags.To([]string{"b"})).Where(Users.ID.Eq(1)))      // fine: conditional subscript
+	u := q.Update(Users).Where(Users.ID.Eq(1))                                                               // assigned: may be completed later
 	use(u.Set(Users.Balance.To(1)))
 }
 
 // ---- INSERT ----
 
 func inserts() {
-	use(q.InsertInto(Users))                                                                                                               // want `V012 INSERT has no row`
-	use(q.InsertInto(Users).Row())                                                                                                         // want `V012 INSERT has no row` `V008`
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).DefaultValues())                                                                      // want `V013 DefaultValues cannot be combined with rows`
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).FromQuery(q.Select(Users.Email).From(Users)).Columns(Users.Email))                    // want `V013 INSERT takes either rows or FromQuery`
-	use(q.InsertInto(Users).FromQuery(q.Select(Users.Email).From(Users)))                                                                  // want `V012 INSERT ... SELECT needs Columns`
-	use(q.InsertInto(Users).Columns(Users.Email, Users.Tier).FromQuery(q.Select(Users.Email).From(Users)))                                 // want `V013 INSERT names 2 columns but the query produces 1`
-	use(q.InsertInto(Users).Columns(Users.Email).FromQuery(q.Select(Users.Email).From(Users)))                                             // fine
-	use(q.InsertInto(Users).Columns(Users.Email).FromQuery(q.Union(q.Select(Users.Email).From(Users), q.Select(Users.Email).From(Users)))) // fine
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Email.To("b")))                                                                 // want `V013 column Users.Email is assigned twice in this row`
-	use(q.InsertInto(Users).Row(tags.At(1).To("a")))                                                                                       // want `V013 column tags is assigned by subscript in an INSERT row`
-	use(q.RowValues(tags.At(1).To("a")))                                                                                                   // want `V013 column tags is assigned by subscript in RowValues`
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).Row(Users.Tier.To("x")))                                                              // want `V013 rows of one INSERT must assign the same columns` `V008`
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.To("x")).Row(Users.Tier.To("y"), Users.Email.To("b")))                     // fine: same set, other order
-	use(q.InsertInto(Users).DefaultValues())                                                                                               // fine for the shape checks (V008 may complain elsewhere)
+	use(q.InsertInto(Users))                                                                                                                    // want `V012 INSERT has no row`
+	use(q.InsertInto(Users).Row())                                                                                                              // want `V012 INSERT has no row` `V008`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).DefaultValues())                                                                           // want `V013 DefaultValues cannot be combined with rows`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).FromQuery(q.Select(Users.Email).From(Users)).Columns(Users.Email))                         // want `V013 INSERT takes either rows or FromQuery`
+	use(q.InsertInto(Users).FromQuery(q.Select(Users.Email).From(Users)))                                                                       // want `V012 INSERT ... SELECT needs Columns`
+	use(q.InsertInto(Users).Columns(Users.Email, Users.Tier).FromQuery(q.Select(Users.Email).From(Users)))                                      // want `V013 INSERT names 2 columns but the query produces 1`
+	use(q.InsertInto(Users).Columns(Users.Email).FromQuery(q.Select(Users.Email).From(Users)))                                                  // fine
+	use(q.InsertInto(Users).Columns(Users.Email).FromQuery(q.Union(q.Select(Users.Email).From(Users), q.Select(Users.Email).From(Users))))      // fine
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Email.To("b")))                                                                      // want `V013 column Users.Email is assigned twice in this row`
+	use(q.InsertInto(Users).Row(tags.At(1).To("a")))                                                                                            // want `V013 column tags is assigned by subscript in an INSERT row`
+	use(q.InsertInto(Users).Row(tags.At(1).ToIf(qt.Of("a"))))                                                                                   // fine: a dropped ToIf subscript never reaches the column list
+	use(q.RowValues(tags.At(1).To("a")))                                                                                                        // want `V013 column tags is assigned by subscript in RowValues`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).Row(Users.Tier.To("x")))                                                                   // want `V013 rows of one INSERT must assign the same columns` `V008`
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.To("x")).Row(Users.Tier.To("y"), Users.Email.To("b")))                          // fine: same set, other order
+	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a")), q.RowValues(Users.Tier.To("x"))))                                          // want `V013 rows of one INSERT must assign the same columns` `V008 INSERT INTO users does not set required column\(s\) email`
+	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a"), Users.Tier.To("x")), q.RowValues(Users.Tier.To("y"), Users.Email.To("b")))) // fine: same set, other order
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).Values(q.RowValues(Users.Tier.To("x"))))                                                   // want `V013 rows of one INSERT must assign the same columns` `V008`
+	use(q.InsertInto(Users).DefaultValues())                                                                                                    // fine for the shape checks (V008 may complain elsewhere)
+	use(q.InsertInto(Users.Only()).Row(Users.Email.To("a")))                                                                                    // want `V013 INSERT does not accept ONLY`
 }
 
 func conflicts() {
@@ -80,6 +89,10 @@ func selects() {
 	use(q.Select(Users.ID).From(Users).CrossJoin(Orders))                                                   // fine
 	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Orders))                                              // want `V016 Of\(Orders\)`
 	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Users))                                               // fine
+	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Users.Only()))                                        // want `V013 FOR UPDATE OF does not accept ONLY`
+	use(q.Select(Users.ID).From(Users).From(Orders))                                                        // want `V006 column Users.ID`
+	use(q.Select(Orders.ID).From(Users).From(Orders))                                                       // fine: the last From wins
+	use(q.Select(Users.ID).From(Orders).From(Users).ForUpdate().Of(Orders))                                 // want `V016 Of\(Orders\)`
 	use(q.Select(Users.ID).From(Users).Join(Orders).On(Orders.UserID.EqX(Users.ID)).ForUpdate().Of(Orders)) // fine
 	use(q.Select(Users.Email, q.CountAll()).From(Users).GroupBy(Orders.Status))                             // want `V014 column Users.Email` `V006`
 	use(q.Select(Users.Email).From(Users).GroupBy(Users.ID))                                                // fine: primary key grouped
@@ -145,6 +158,8 @@ func locks() {
 	use(q.Select(q.MinN(Users.Nickname)).From(Users).ForUpdate())                                             // want `V028 FOR UPDATE is not allowed with aggregate functions`
 	use(q.Select(Users.ID, q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))).From(Users).ForKeyShare()) // want `V028 FOR KEY SHARE is not allowed with window functions`
 	use(q.Select(Users.ID).From(Users).Where(Users.ID.In(1, 2)).ForUpdate().SkipLocked())                     // fine
+	use(q.Select(q.PercentileCont(0.5).WithinGroup(Users.Balance.Asc())).From(Users).ForUpdate())             // want `V028 FOR UPDATE is not allowed with aggregate functions`
+	use(q.Select(q.AggCall[int64](0, 0, "public", "my_agg", Users.Balance)).From(Users).ForShare())           // want `V028 FOR SHARE is not allowed with aggregate functions`
 }
 
 func distinctOrder() {
@@ -164,6 +179,30 @@ func distinctOrder() {
 	use(q.JSONArray(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                                                     // want `V013 OrderBy applies to JSONArrayAgg only`
 	use(q.JSONArrayAgg(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                                                  // fine
 	use(q.ArrayFromQuery(q.Select(Users.ID, Users.Email).From(Users), Users.Email))                                               // want `V013 ArrayFromQuery subquery selects 2 columns`
+}
+
+// Spread DistinctOn / OrderBy arguments are unknown: no V013/V029.
+func distinctSpreads() {
+	ons := []q.Value{Users.Email}
+	terms := []q.OrderTerm{Users.Email.Asc(), Users.ID.Asc()}
+	use(q.Select(Users.ID).From(Users).Distinct().DistinctOn(ons...))                                    // fine: the spread may expand to nothing
+	use(q.Select(Users.ID, Users.Email).From(Users).DistinctOn(Users.Email, Users.ID).OrderBy(terms...)) // fine: the spread may start with the DistinctOn columns
+	use(q.Select(Users.Email).From(Users).Distinct().OrderBy(terms...))                                  // fine: spread order, unknown
+}
+
+// ONLY in a position whose grammar has none: the renderer refuses it.
+func onlyRefusals() {
+	use(q.CopyIn(Users.Only()))                                            // want `V013 COPY does not accept ONLY`
+	use(q.CopyTableOut(Users.Only()))                                      // want `V013 COPY does not accept ONLY`
+	use(q.Cluster(Users.Only(), "users_pkey"))                             // want `V013 CLUSTER does not accept ONLY`
+	use(q.Vacuum(nil, q.Target(Users.Only())))                             // want `V013 VACUUM/ANALYZE target does not accept ONLY`
+	use(q.Truncate(Users.Only()))                                          // want `V013 TRUNCATE does not accept ONLY`
+	use(q.Grant(q.PrivSelect).OnTables(Users.Only()).To(q.NewRole("app"))) // want `V013 GRANT/REVOKE does not accept ONLY`
+	use(q.Truncate(Users).Only())                                          // fine: the statement's own Only
+	use(q.Vacuum(nil, q.Target(Users).Only()))                             // fine: the target's own Only
+
+	onlyU := Users.Only()
+	use(q.InsertInto(onlyU).Row(Users.Email.To("a"))) // want `V013 INSERT does not accept ONLY`
 }
 
 // ---- NULL assignments ----
@@ -232,6 +271,19 @@ func groupChecks() {
 	use(q.Select(Users.Email, q.CountAll()).From(Users).GroupBy(Users.Email))                  // fine
 	use(q.Select(q.RowNumber().Over(q.Window())).From(Users))                                  // fine: window functions are not aggregates
 	use(q.Select(q.SumBig(Users.Balance).Over(q.Window())).From(Users))                        // fine: OVER exempts
+	// Aggregates recognised by type, not by name: AggCall, GroupingFn, a
+	// catalog-style wrapper returning AggExpr, and WithinGroup completions.
+	use(q.Select(Users.Email, q.AggCall[int64](0, 0, "public", "my_agg", Users.Balance)).From(Users))                      // want `V007`
+	use(q.Select(Users.Email, q.GroupingFn(Users.Email)).From(Users))                                                      // want `V007`
+	use(q.Select(Users.Email, customAgg(Users.Balance)).From(Users))                                                       // want `V007`
+	use(q.Select(Users.Email, q.PercentileCont(0.5).WithinGroup(Users.Balance.Asc())).From(Users))                         // want `V007`
+	use(q.Select(Users.Email, q.AggCall[int64](0, 0, "public", "my_agg", Users.Balance)).From(Users).GroupBy(Users.Email)) // fine
+}
+
+// customAgg stands for a pgcat catalog aggregate: another package's function
+// returning q.AggExpr.
+func customAgg(o q.Value) q.AggExpr[int64] {
+	return q.AggCall[int64](0, 0, "public", "custom_agg", o)
 }
 
 // Parentheses around a handed-on chain do not stop it being handed on.

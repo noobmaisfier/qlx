@@ -37,7 +37,9 @@ var negativeTests = map[string]bool{
 	"nilsafety_test.go":      true,                        // typed-nil/empty constructions and PG19-only Checkpoint/Repack, refused or gated on purpose
 	"only_subscript_test.go": true,                        // mixes element and whole-column assignments, which the renderer refuses on purpose
 	"position_test.go":       true, "qpage_test.go": true, // qpage: build SortSets with intentionally invalid/nullable/duplicate keys
-	"dump_test.go": true, "qtest_test.go": true, // package qtest: Register inside tests, duplicate names
+	"keyset_test.go":        true,                        // Chunks on a base already carrying rows, refused on purpose
+	"render_guards_test.go": true,                        // CopyIn on an ONLY table, refused on purpose
+	"dump_test.go":          true, "qtest_test.go": true, // package qtest: Register inside tests, duplicate names
 	"prepare_test.go": true, // pgcat: calls every wrapper, whatever the targets, to PREPARE it
 }
 

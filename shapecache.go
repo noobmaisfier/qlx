@@ -170,7 +170,8 @@ func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, 
 	b.hash, b.err, b.version = true, nil, d.version()
 	b.slots = b.slots[:0]
 	b.h1, b.h2 = hashSeed1, hashSeed2
-	b.scopes, b.windows, b.noWindow, b.colHook, b.aggDepth, b.sawAgg, b.winCall, b.inline = b.scopes[:0], nil, 0, nil, 0, false, false, 0
+	b.scopes, b.windows, b.noWindow, b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.winCall, b.inline = b.scopes[:0], nil, 0, nil, nil, 0, false, false, 0
+	b.noAgg, b.excluded = 0, 0
 	s.render(b)
 	key := shapeKey{b.version, b.h1, b.h2}
 	nslots := len(b.slots)
@@ -374,7 +375,17 @@ func (b *builder) mix(s string) {
 		s = s[8:]
 	}
 	if len(s) > 0 {
-		w := uint64(len(s)) << 56
+		// Mix the length as its own step first, and pack only the bytes:
+		// a 7-byte tail packed with its length in the top byte is
+		// otherwise identical to an 8-byte chunk whose last byte is
+		// that length ("1234567" vs "1234567\x07"), and the tail path
+		// must stay distinguishable from the full-chunk path. The
+		// separate length step also keeps "ab" and "ab\x00" apart.
+		h1 = (h1 ^ uint64(len(s))) * prime1
+		h1 ^= h1 >> 32
+		h2 = (h2 + uint64(len(s)) + 1) * prime2
+		h2 ^= h2 >> 29
+		var w uint64
 		for i := 0; i < len(s); i++ {
 			w |= uint64(s[i]) << (8 * uint(i))
 		}

@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/noobmaisfier/qlx/internal/catalog"
@@ -34,7 +35,11 @@ func newMapper(s *catalog.Schema, cfg Config, warn func(string)) *mapper {
 // The entry is one string, so it cannot say which was meant, and applying it to
 // both would silently give one of them the wrong type or nullability. Bare
 // "table" and "table.column" forms are left alone: matching several schemas is
-// their documented meaning.
+// their documented meaning. Overrides keys get the same protection against
+// types: a key matching more than one type — qualified ("a.b.c" for both
+// schema "a.b" type "c" and schema "a" type "b.c") or bare (one type name
+// in several schemas) — is refused rather than applied to all of them by
+// the mapper's first-hit lookup.
 func checkConfigNames(s *catalog.Schema, cfg Config) error {
 	for _, e := range cfg.Exclude {
 		var hits []string
@@ -73,6 +78,32 @@ func checkConfigNames(s *catalog.Schema, cfg Config) error {
 	for e := range cfg.JSONTypes {
 		if err := checkColumnEntry("json_types", e); err != nil {
 			return err
+		}
+	}
+	// Overrides keys, in sorted order so the refusal is deterministic. A
+	// key matches a type the way mapper.override looks it up: qualified
+	// ("schema.type") or bare (the type name alone).
+	keys := make([]string, 0, len(cfg.Overrides))
+	for k := range cfg.Overrides {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		seen := map[string]bool{}
+		var hits []string
+		for _, t := range s.Types {
+			if k != t.Schema+"."+t.Name && k != t.Name {
+				continue
+			}
+			id := fpkey.Key(t.Schema, t.Name)
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			hits = append(hits, t.Schema+"."+t.Name)
+		}
+		if len(hits) > 1 {
+			return fmt.Errorf("config: overrides %q matches several types (%s): a quoted name contains a dot, so one entry cannot say which, or a bare name matches a type in several schemas; qualify it as schema.type or rename one of them", k, strings.Join(hits, ", "))
 		}
 	}
 	return nil

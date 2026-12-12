@@ -73,12 +73,13 @@ func (o *Opt[T]) UnmarshalJSON(b []byte) error {
 // string, a bool, an integer, a float, a time.Duration, or any T whose pointer
 // implements encoding.TextUnmarshaler (qt.ID, qt.Date, time.Time...). Empty
 // text is a value like any other: an absent parameter is the unset option, and
-// qjson.DecodeQuery never calls UnmarshalText for it. An Opt[Null[T]] is not
-// supported: text has no NULL.
+// qjson.DecodeQuery never calls UnmarshalText for it. An Opt of a type that
+// can hold NULL (Null[T], Range[T], Multirange[T]) is not supported: text
+// has no NULL.
 func (o *Opt[T]) UnmarshalText(b []byte) error {
 	var v T
 	if _, ok := any(&v).(interface{ holdsNull() }); ok {
-		return errors.New("qt: Opt[Null[T]] cannot be read from text")
+		return errors.New("qt: Opt of a nullable type (Null, Range or Multirange) cannot be read from text")
 	}
 	if err := textval.Set(reflect.ValueOf(&v).Elem(), string(b)); err != nil {
 		return err
@@ -245,6 +246,16 @@ func (m *Multirange[T]) UnmarshalJSON(b []byte) error {
 	*m = rs
 	return nil
 }
+
+// holdsNull marks Range as a type that can represent a JSON null (its
+// MarshalJSON writes null for a Null range), so an Opt[Range[T]] sets itself
+// when the key is present with a null, exactly like Opt[Null[T]].
+func (Range[T]) holdsNull() {}
+
+// holdsNull marks Multirange as a type that can represent a JSON null (a nil
+// Multirange marshals as null), so an Opt[Multirange[T]] sets itself when the
+// key is present with a null, exactly like Opt[Null[T]].
+func (Multirange[T]) holdsNull() {}
 
 func isJSONNull(b []byte) bool {
 	return bytes.Equal(bytes.TrimSpace(b), []byte("null"))

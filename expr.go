@@ -133,6 +133,10 @@ func (falseNode) render(b *builder) { b.write("FALSE") }
 type excludedNode struct{ name string }
 
 func (n excludedNode) render(b *builder) {
+	if b.excluded == 0 {
+		b.fail(fmt.Errorf("%w: EXCLUDED.%s is only allowed in ON CONFLICT DO UPDATE", ErrShape, n.name))
+		return
+	}
 	b.write("EXCLUDED.")
 	b.ident(n.name)
 }
@@ -523,18 +527,24 @@ func isNullArg(v any) bool {
 	}
 	switch x := v.(type) {
 	case argValuer:
-		return normalizeArg(x) == nil
+		// normalizeArg may hand back a typed nil (qt.Some[[]byte](nil)
+		// unwraps to a nil slice), which == nil does not catch.
+		return isTypedNil(normalizeArg(x))
 	case qt.RangeReader:
 		return x.RangeIsNull()
 	case qt.MultirangeReader:
 		return x.MultirangeIsNull()
 	}
 	rv := reflect.ValueOf(v)
-	return rv.Kind() == reflect.Pointer && rv.IsNil()
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // splitNullElems separates the NULL elements of a slice of nullable values
-// (qt.Null[T], qt.Range[T], qt.Multirange[T], or pointer types).
+// (qt.Null[T], qt.Range[T], qt.Multirange[T], pointer, slice and map types).
 // ok is false when there is nothing to separate: the elements are not of a
 // nullable type, or none is NULL.
 func splitNullElems[T any](vs []T) (keep []T, ok bool) {
@@ -544,7 +554,7 @@ func splitNullElems[T any](vs []T) (keep []T, ok bool) {
 		nullable = true
 	default:
 		k := reflect.TypeFor[T]().Kind()
-		nullable = k == reflect.Pointer || k == reflect.Interface
+		nullable = k == reflect.Pointer || k == reflect.Interface || k == reflect.Slice || k == reflect.Map
 	}
 	if !nullable {
 		return nil, false

@@ -15,9 +15,9 @@ import (
 	"github.com/noobmaisfier/qlx/internal/pgtool"
 )
 
-// checkFingerprintVersion: a v1 legacy lock (and invalid/too-new versions)
-// is refused with a regenerate message; v0 and the current version proceed.
-// No database is involved.
+// checkFingerprintVersion: an older-format lock (v1 legacy, v2 before enum
+// labels; and invalid/too-new versions) is refused with a regenerate
+// message; v0 and the current version proceed. No database is involved.
 func TestCheckFingerprintVersion(t *testing.T) {
 	for _, v := range []int{0, catalog.FingerprintVersionCurrent} {
 		if err := checkFingerprintVersion(&catalog.Schema{FingerprintVersion: v}); err != nil {
@@ -28,8 +28,9 @@ func TestCheckFingerprintVersion(t *testing.T) {
 		v    int
 		want string
 	}{
-		{1, "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v2 (verify cannot compare across formats)"},
-		{3, "v3 is newer than this verify"},
+		{1, "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v3 (verify cannot compare across formats)"},
+		{2, "schema.lock uses fingerprint format v2; regenerate with `qlx gen` against your database or migrations to upgrade it to v3 (verify cannot compare across formats)"},
+		{4, "v4 is newer than this verify"},
 		{-1, "v-1 is invalid"},
 	}
 	for _, tc := range cases {
@@ -70,7 +71,7 @@ func TestVerifyRefusesV1LockWithoutDB(t *testing.T) {
 	t.Setenv("DATABASE_URL", f.DatabaseURL)
 	var out bytes.Buffer
 	err = cmdVerify(f, dir, &out)
-	want := "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v2 (verify cannot compare across formats)"
+	want := "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v3 (verify cannot compare across formats)"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("cmdVerify error = %v, want containing %q", err, want)
 	}

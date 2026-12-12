@@ -75,6 +75,31 @@ func str(m map[string]any, k string) string {
 	return s
 }
 
+// fieldPresent reports whether m carries a non-empty value for k, in
+// whichever shape the parser writes it: a list, a string or a node object.
+func fieldPresent(m map[string]any, k string) bool {
+	v, ok := m[k]
+	if !ok || v == nil {
+		return false
+	}
+	switch t := v.(type) {
+	case []any:
+		return len(t) > 0
+	case string:
+		return t != ""
+	case map[string]any:
+		if k, f := kindOf(t); k == "List" {
+			return len(list(f, "items")) > 0
+		}
+		if items, ok := t["items"].([]any); ok {
+			return len(items) > 0
+		}
+		return len(t) > 0
+	default:
+		return true
+	}
+}
+
 func list(m map[string]any, k string) []any {
 	l, _ := m[k].([]any)
 	return l

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/noobmaisfier/qlx/internal/textval"
 )
@@ -54,7 +55,10 @@ func KeepEmptyParams() Option {
 // form tag, of its json tag, then the lower-cased field name. A tag without a
 // name (`json:",omitempty"`) is skipped, and `query:"-"` (or form, or json
 // when no earlier tag names the field) leaves the field out. Embedded structs
-// are flattened; unexported fields are ignored.
+// and embedded pointers to structs are flattened — a nil embedded pointer is
+// allocated when one of its parameters is present, and stays nil when none
+// is — including through an unexported embedded type with exported fields.
+// Unexported fields themselves are ignored.
 //
 // A field can be a string, a bool, an integer, a float, a time.Duration ("90s"),
 // any type whose pointer implements encoding.TextUnmarshaler (qt.ID, qt.Date,
@@ -122,7 +126,10 @@ func DecodeQueryInto(dst any, vals url.Values, opts ...Option) error {
 		if len(raw) == 0 {
 			continue
 		}
-		fv := root.FieldByIndex(f.index)
+		fv, err := queryFieldValue(root, f.index)
+		if err != nil {
+			return err
+		}
 		if f.slice {
 			out := reflect.MakeSlice(f.typ, 0, len(raw))
 			for _, s := range raw {
@@ -143,6 +150,40 @@ func DecodeQueryInto(dst any, vals url.Values, opts ...Option) error {
 		}
 	}
 	return nil
+}
+
+// queryFieldValue returns the settable field at index below root, allocating
+// any nil embedded pointer (*Inner) along the way: reflect.FieldByIndex
+// panics through a nil embedded pointer instead. An embedded pointer reached
+// through an unexported embedded type (*inner) cannot be Set with plain
+// reflect — the field is read-only — but its storage is addressable (dst is
+// a pointer to a struct), so it is allocated through an unsafe alias, the
+// way settable values are recovered in similar situations. Without this a
+// *struct embed would not be flattened at all and its parameters would be
+// lost or refused as unknown.
+func queryFieldValue(root reflect.Value, index []int) (reflect.Value, error) {
+	v := root
+	for _, i := range index {
+		for v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				nv := reflect.New(v.Type().Elem())
+				switch {
+				case v.CanSet():
+					v.Set(nv)
+				case v.CanAddr():
+					reflect.NewAt(v.Type(), unsafe.Pointer(v.UnsafeAddr())).Elem().Set(nv)
+				default:
+					return reflect.Value{}, fmt.Errorf("qjson: DecodeQuery: cannot allocate nil embedded pointer of type %s", v.Type())
+				}
+			}
+			v = v.Elem()
+		}
+		if v.Kind() != reflect.Struct {
+			return reflect.Value{}, fmt.Errorf("qjson: DecodeQuery: field path %v does not lead through a struct", index)
+		}
+		v = v.Field(i)
+	}
+	return v, nil
 }
 
 // QueryName returns the query parameter a struct field is read from, or "" for
@@ -228,7 +269,7 @@ func queryPlanOf(t reflect.Type) (*queryPlan, error) {
 		return pe.plan, pe.err
 	}
 	p := &queryPlan{byName: map[string]int{}}
-	err := p.collect(t, nil)
+	err := p.collect(t, nil, map[reflect.Type]bool{})
 	pe := &planEntry{plan: p, err: err}
 	if err != nil {
 		pe.plan = nil
@@ -254,21 +295,34 @@ func embeddedTagMode(f reflect.StructField) (ignored, named bool) {
 	return false, false
 }
 
-func (p *queryPlan) collect(t reflect.Type, prefix []int) error {
+func (p *queryPlan) collect(t reflect.Type, prefix []int, seen map[reflect.Type]bool) error {
+	if seen[t] {
+		// A *struct embed can cycle back to a type on this path; its
+		// fields were already collected at the shallower level.
+		return nil
+	}
+	seen[t] = true
+	defer delete(seen, t)
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		idx := append(append([]int(nil), prefix...), i)
-		if f.Anonymous && f.Type.Kind() == reflect.Struct &&
-			!reflect.PointerTo(f.Type).Implements(textType) {
-			ignored, named := embeddedTagMode(f)
-			if ignored {
-				continue
+		if f.Anonymous {
+			embed := f.Type
+			if embed.Kind() == reflect.Pointer {
+				embed = embed.Elem()
 			}
-			if !named {
-				if err := p.collect(f.Type, idx); err != nil {
-					return err
+			if embed.Kind() == reflect.Struct &&
+				!reflect.PointerTo(embed).Implements(textType) {
+				ignored, named := embeddedTagMode(f)
+				if ignored {
+					continue
 				}
-				continue
+				if !named {
+					if err := p.collect(embed, idx, seen); err != nil {
+						return err
+					}
+					continue
+				}
 			}
 		}
 		name, ok := queryName(f)

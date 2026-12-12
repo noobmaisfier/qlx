@@ -91,7 +91,13 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 	m := pgtype.NewMap()
 	RegisterRangeTypes(m)
 	if qr, ok := db.(queryer); ok {
-		_ = loadTypesInto(ctx, qr, m)
+		// Loading the database's types is part of the check (enum/domain
+		// arrays resolve through it); a failure is reported, wrapped by
+		// loadTypesInto, instead of letting the plan checks below fail
+		// against a half-populated map with misleading errors.
+		if err := loadTypesInto(ctx, qr, m); err != nil {
+			return err
+		}
 	}
 	var errs []error
 	type planUnwrapper interface{ nextPlan() pgtype.ScanPlan }
@@ -189,7 +195,10 @@ func checkNullability(ctx context.Context, db Describer, sd *pgconn.StatementDes
 		if rows != nil {
 			rows.Close()
 		}
-		return nil // no catalog access: the check is best effort
+		// The caller asked for the check (no AllowNullable) and the catalog
+		// could not answer: surface that instead of silently passing a
+		// nullable column read into a plain type.
+		return []error{fmt.Errorf("pgxexec: checking column nullability: %w", err)}
 	}
 	defer rows.Close()
 	type key struct {
@@ -203,15 +212,15 @@ func checkNullability(ctx context.Context, db Describer, sd *pgconn.StatementDes
 		var att int32
 		var nn bool
 		var name string
-		if rows.Scan(&rel, &att, &nn, &name) != nil {
+		if err := rows.Scan(&rel, &att, &nn, &name); err != nil {
 			rows.Close()
-			return nil
+			return []error{fmt.Errorf("pgxexec: checking column nullability: %w", err)}
 		}
 		notNull[key{uint32(rel), uint16(att)}] = nn
 		names[uint32(rel)] = name
 	}
-	if rows.Err() != nil {
-		return nil
+	if err := rows.Err(); err != nil {
+		return []error{fmt.Errorf("pgxexec: checking column nullability: %w", err)}
 	}
 	var errs []error
 	for i, f := range sd.Fields {

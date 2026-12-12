@@ -24,6 +24,13 @@ code that compiled, or produced a value, before behave differently.
   `schema.table`, so `"a.b"."c"` and `"a"."b.c"` no longer share one
   space (and one table's id text was accepted as the other's). Ordinary
   names are unchanged; re-issue ids/links of such tables.
+- **Schema fingerprints now cover enum labels (`schema.lock` fingerprint
+  format v3)**: a column's enum labels (direct, domain base or array
+  element) are part of its fingerprint, so `ALTER TYPE ... ADD VALUE`
+  no longer passes `qlx verify` silently. Locks in the v1/v2 formats are
+  refused by `gen`/`check`/`verify`/`doctor` with the regeneration
+  message; regenerate once. A generated field for a column named `only`
+  is now `OnlyCol` (it previously shadowed `TableRef.Only()`).
 
 ### Added
 
@@ -99,6 +106,70 @@ code that compiled, or produced a value, before behave differently.
   rejects empty inline elements (`[,]`, `[1,,2]`) instead of producing
   empty strings, `gover.Directive` handles devel toolchains, and
   unknown `qlx` subcommands are diagnosed before any config is loaded.
+- Bulletproofing scan (renderer, sql2go, `qlxvet`, codegen, `qt`/`pgxexec`,
+  `qpage`/`qjson`/`qext`): the `ShapeCache` hash no longer collides a
+  7-byte tail with an 8-byte chunk ending in `0x07`; `EXCLUDED` renders
+  only inside `ON CONFLICT DO UPDATE`; aggregates (including via
+  `FuncCall`/`Named` and `JSON_*AGG`) are refused in `WHERE`/`GROUP BY`/
+  `ON`/`SET`/`VALUES`/`RETURNING`/`FILTER`, windows inside aggregate
+  arguments, `OVER` specs and `DISTINCT ON`; `INSERT … VALUES` values no
+  longer see the target table's scope; the grouping check sees derived
+  references; `Eq`/`Ne`/`In` treat typed-nil slices/maps as `IS NULL`;
+  `CopyIn.Target()` refuses `ONLY` like the `COPY` rendering.
+- `sql2go` no longer emits uncompilable code: no family-method chaining
+  on bare `Expr`/`AggExpr` values (aggregates stay usable in a head
+  `HAVING` comparison), `NOT` of a `NOT NULL` boolean is `Eq(true)` not
+  `IsTrue()` (outer-join NULLs preserved), schema-qualified function and
+  operator names are refused instead of truncated, `ON CONFLICT`
+  `collation`/`opclass` targets are refused instead of dropped,
+  `COALESCE` fallback types are checked, emitted types are qualified
+  with their imports registered, `--5` is normalized and unparsable
+  output is an error, and degenerate boolean trees are refused.
+  Searched `CASE` and `CAST` to built-in types now also convert (simple
+  `CASE`, type modifiers and user types remain refused), and a type
+  qualifier whose import path is unknown is refused instead of guessed.
+- `qlxvet`: builder chains rooted in a helper or a single-assignment
+  variable get the same scope/shape checks as literal chains;
+  aggregates are detected by type (`AggCall`, `GroupingFn`, pgcat
+  wrappers, `WithinGroup`), so V007/V028 no longer miss them; table
+  resolution follows copies, `Only()` variables and `TableSample()`;
+  the renderer's `ONLY` refusals are reported (V013); spreads stay
+  silent; outer-join nullability survives variable extension (V018);
+  `Values(RowValues…)` rows are cross-checked; a repeated `From` keeps
+  only the last one, as the renderer does. `ToIf` assignments no longer
+  count toward duplicate/subscript findings, since the renderer drops
+  them when the option is unset.
+- Codegen no longer silently emits uncompilable packages: function
+  parameters cannot shadow a package qualifier used in the generated
+  body, colliding import package names are refused at generation,
+  `RETURNS void/record/trigger` functions are skipped instead of
+  wrapped as `string`, names with newlines are sanitized in comments
+  (with the offending file named in parse errors), `Names()` refuses
+  exactly what `Generate` refuses for foreign-key method collisions,
+  and ambiguous dotted `overrides` keys are refused. `pgcat` merging
+  splits entries whose return/kind/strictness/volatility/schema differ
+  across versions, wrapper names are assigned jointly for functions and
+  operators, and parameters can no longer shadow `append`.
+- `qt`/`pgxexec`: an explicit JSON `null` in `Opt[Range]`/`Opt[Multirange]`
+  decodes as set-to-NULL, not unset; range states with no text form are
+  rejected in binary and OID-text encoding too, not only in the simple
+  protocol; named slice types get the anti-flattening guard (2-D and
+  non-1 lower-bound arrays are no longer silently flattened);
+  multi-dimensional array encoding is no longer poisoned by the literal
+  fallback; `Null[Range]`/`Null[Multirange]` can be scanned;
+  `VerifyRow` propagates catalog load failures instead of answering
+  beside the question; the scan plan cache is bounded; `TimeOfDay`/
+  `TimeTZ` refuse out-of-domain values at bind time, `QLXArg` sending
+  the unclamped text instead of a clamped valid time.
+- `qpage` cursors: recursive key types no longer overflow the stack
+  during declaration checks, nil map keys are refused when minting,
+  `null` bounds and non-canonical float sentinels are refused when
+  opening. `qjson` strict mode visits map values under non-string keys
+  and recognizes pointer-receiver wrappers; `DecodeQuery` flattens
+  pointer embeds. `textsearch.Highlight{MaxWords: 1}` is emitted
+  verbatim and documented as inexprimable (PostgreSQL requires a
+  positive `MinWords` below `MaxWords`), so the server refuses it
+  instead of the excerpt being silently widened to the default.
 
 ## v1.8.0 - 2026-12-11
 

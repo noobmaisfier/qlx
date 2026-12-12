@@ -119,6 +119,72 @@ func TestHashSeedsArePerProcess(t *testing.T) {
 	}
 }
 
+// Regression: a 7-byte tail packed with its length in the top byte used
+// to hash exactly like an 8-byte chunk whose 8th byte is 0x07, so the
+// aliases "1234567" and "1234567\x07" collided and the cache served the
+// wrong SQL for one of them.
+func TestMixTailDoesNotCollideWithFullChunk(t *testing.T) {
+	b1 := &builder{hash: true, h1: hashSeed1, h2: hashSeed2}
+	b2 := &builder{hash: true, h1: hashSeed1, h2: hashSeed2}
+	b1.mix("1234567")
+	b2.mix("1234567\x07")
+	if b1.h1 == b2.h1 && b1.h2 == b2.h2 {
+		t.Fatal("mix collided: 7-byte tail vs 8-byte chunk ending in 0x07")
+	}
+	// "ab" vs "ab\x00" must differ too.
+	b1 = &builder{hash: true, h1: hashSeed1, h2: hashSeed2}
+	b2 = &builder{hash: true, h1: hashSeed1, h2: hashSeed2}
+	b1.mix("ab")
+	b2.mix("ab\x00")
+	if b1.h1 == b2.h1 && b1.h2 == b2.h2 {
+		t.Fatal("mix collided: trailing zero byte lost")
+	}
+}
+
+func TestShapeCacheDistinguishesAliasesThatCollided(t *testing.T) {
+	tr := TableRef{Schema: "public", Name: "users", PK: []string{"id"}}
+	id := NewNumCol[int64](tr, "id")
+	q1 := Select(id.As("1234567")).From(tr)
+	q2 := Select(id.As("1234567\x07")).From(tr)
+	c := NewShapeCache(64)
+	d := Dialect{Version: PG18}
+
+	sql1, _, err := c.Resolve(d, q1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql2, _, err := c.Resolve(d, q2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sql1, `"1234567"`) || strings.Contains(sql1, "1234567\x07") {
+		t.Errorf("first statement served wrong SQL: %q", sql1)
+	}
+	if !strings.Contains(sql2, "\"1234567\x07\"") {
+		t.Errorf("second statement served wrong SQL: %q", sql2)
+	}
+	_, k1 := lookup(c, q1, d)
+	_, k2 := lookup(c, q2, d)
+	if k1 == k2 {
+		t.Fatal("shape keys collided")
+	}
+	// Second pass must hit each entry and still serve its own SQL.
+	sql1b, _, err := c.Resolve(d, q1)
+	if err != nil || sql1b != sql1 {
+		t.Errorf("cached first: %q %v", sql1b, err)
+	}
+	sql2b, _, err := c.Resolve(d, q2)
+	if err != nil || sql2b != sql2 {
+		t.Errorf("cached second: %q %v", sql2b, err)
+	}
+	// Direct mix-level distinction of the two names.
+	e1, _ := lookup(c, q1, d)
+	e2, _ := lookup(c, q2, d)
+	if e1 == nil || e2 == nil || e1.sql != sql1 || e2.sql != sql2 {
+		t.Fatalf("entries: %v / %v", e1, e2)
+	}
+}
+
 func TestMixIntNegative(t *testing.T) {
 	b1 := &builder{hash: true, h1: hashSeed1, h2: hashSeed2}
 	b2 := &builder{hash: true, h1: hashSeed1, h2: hashSeed2}

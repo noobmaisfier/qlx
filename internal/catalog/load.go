@@ -13,13 +13,14 @@ import (
 )
 
 // FingerprintVersionCurrent is the fingerprint algorithm version written by
-// Load into every freshly read schema. A lock written before versioning
-// existed (no field in the file, marked 1 by ParseLock) holds fingerprints
-// from the old algorithm: codegen refuses it outright (forcing a clean live
-// regeneration to the current version) rather than emitting a Spec whose
-// embedded SQL could never reproduce those fingerprints. A version newer
-// than this is likewise refused.
-const FingerprintVersionCurrent = 2
+// Load into every freshly read schema. A lock written with an older version
+// — before versioning existed (no field in the file, marked 1 by ParseLock),
+// or version 2, whose fingerprints did not cover enum labels — holds
+// fingerprints from an old algorithm: codegen and verify refuse it outright
+// (forcing a clean live regeneration to the current version) rather than
+// emitting or comparing a Spec whose embedded SQL could never reproduce
+// those fingerprints. A version newer than this is likewise refused.
+const FingerprintVersionCurrent = 3
 
 // FingerprintSQL returns one row (table, hash) per relation in the schemas
 // passed as $1::text[]. The hash covers every column's name, type,
@@ -34,6 +35,12 @@ const FingerprintVersionCurrent = 2
 // how VerifySchema compares only the tables an application uses. $1 must
 // be bound as a text[] parameter. The (tbl, fp) two-column shape is the
 // contract pgxexec.VerifySchema scans, so it is kept unchanged.
+//
+// Version 3 adds, per column, the labels of its enum type (the column type
+// itself, a domain's base, or an array's element type, resolved one step),
+// length-prefixed and ordered by enumsortorder, so ALTER TYPE ... ADD VALUE
+// (or a rename/reorder) moves the fingerprint of every table using the enum
+// instead of verifying clean against a lock that predates the change.
 //
 // Version 2 length-prefixes the hash input: every leaf field v appears as
 // pg_catalog.octet_length(v)::text || ':' || v, every record (column,
@@ -98,7 +105,8 @@ FROM (
                            pg_catalog.octet_length(rawc.hasdef)::text || ':' || rawc.hasdef ||
                            pg_catalog.octet_length(rawc.identity)::text || ':' || rawc.identity ||
                            pg_catalog.octet_length(rawc.generated)::text || ':' || rawc.generated ||
-                           pg_catalog.octet_length(rawc.updatable)::text || ':' || rawc.updatable AS rec
+                           pg_catalog.octet_length(rawc.updatable)::text || ':' || rawc.updatable ||
+                           pg_catalog.octet_length(rawc.enumlabels)::text || ':' || rawc.enumlabels AS rec
                     FROM (
                         SELECT a.attnum, a.attname::text AS attname,
                                COALESCE(tn.nspname::text, '') AS typns,
@@ -108,9 +116,21 @@ FROM (
                                a.atthasdef::text AS hasdef,
                                a.attidentity::text AS identity,
                                a.attgenerated::text AS generated,
-                               (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, true) ELSE false END)::text AS updatable
+                               (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, true) ELSE false END)::text AS updatable,
+                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(e.enumlabel::text)::text || ':' || e.enumlabel::text, '' ORDER BY e.enumsortorder)
+                                         FROM pg_enum e
+                                         WHERE e.enumtypid = (CASE WHEN t.typtype = 'e' THEN t.oid
+                                                                 WHEN bt.typtype = 'e' THEN bt.oid
+                                                                 WHEN bet.typtype = 'e' THEN bet.oid
+                                                                 WHEN et.typtype = 'e' THEN et.oid
+                                                                 WHEN ebt.typtype = 'e' THEN ebt.oid
+                                                                 ELSE 0 END)), '') AS enumlabels
                         FROM pg_attribute a
                         LEFT JOIN pg_type t ON t.oid = a.atttypid
+                        LEFT JOIN pg_type bt ON bt.oid = t.typbasetype
+                        LEFT JOIN pg_type bet ON bet.oid = bt.typelem
+                        LEFT JOIN pg_type et ON et.oid = t.typelem
+                        LEFT JOIN pg_type ebt ON ebt.oid = et.typbasetype
                         LEFT JOIN pg_namespace tn ON tn.oid = t.typnamespace
                         LEFT JOIN LATERAL (
                             SELECT cnn.convalidated

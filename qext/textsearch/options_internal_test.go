@@ -14,3 +14,24 @@ func TestHighlightSmallMaxWords(t *testing.T) {
 		t.Errorf("options = %q: a large MaxWords needs no MinWords", got)
 	}
 }
+
+func TestHighlightMaxWordsOneIsEmittedVerbatim(t *testing.T) {
+	// MaxWords=1 has no valid MinWords below it (PostgreSQL requires a
+	// positive MinWords < MaxWords), so the server rejects the options.
+	// It is emitted as asked and documented on Highlight, rather than
+	// silently widened to the 35-word default.
+	if got := (Highlight{MaxWords: 1}).options(); !strings.Contains(got, "MaxWords=1") || strings.Contains(got, "MinWords") {
+		t.Errorf("options = %q: MaxWords=1 must be emitted verbatim, with no auto MinWords", got)
+	}
+	got := Highlight{MaxWords: 1, MinWords: 3}.options()
+	if !strings.Contains(got, "MaxWords=1") || !strings.Contains(got, "MinWords=3") {
+		t.Errorf("options = %q: an explicit pair is emitted as-is (and refused by the server)", got)
+	}
+	got = Highlight{MaxWords: 1, HighlightAllTheDocument: true}.options()
+	if !strings.Contains(got, "MaxWords=1") || !strings.Contains(got, "HighlightAll=true") {
+		t.Errorf("options = %q: HighlightAll does not hide MaxWords=1 either", got)
+	}
+	if got := (Highlight{MaxWords: 2}).options(); !strings.Contains(got, "MaxWords=2") || !strings.Contains(got, "MinWords=1") {
+		t.Errorf("options = %q: MaxWords=2 keeps its valid pair", got)
+	}
+}

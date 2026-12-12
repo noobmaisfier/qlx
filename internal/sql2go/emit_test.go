@@ -3,6 +3,7 @@ package sql2go
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,11 @@ func op(o string, l, r any) m {
 }
 func and(a ...any) m { return m{"BoolExpr": m{"boolop": "AND_EXPR", "args": a}} }
 func or(a ...any) m  { return m{"BoolExpr": m{"boolop": "OR_EXPR", "args": a}} }
+func not(a any) m    { return m{"BoolExpr": m{"boolop": "NOT_EXPR", "args": []any{a}}} }
+func countStar() m {
+	return m{"FuncCall": m{"funcname": []any{s("count")}, "agg_star": true}}
+}
+func coalesce2(a, b any) m { return m{"CoalesceExpr": m{"args": []any{a, b}}} }
 func target(v any, alias string) m {
 	t := m{"val": v}
 	if alias != "" {
@@ -612,7 +618,9 @@ func TestSubscriptedAssignment(t *testing.T) {
 	}
 	set := func(ind []any, v any) m { return setCol("tags", ind, v) }
 	conv := func(stmt m) (*Result, error) { return Convert(tree(stmt), sch, Options{}) }
-	idx := func(i int) m { return m{"A_Indices": m{"lidx": m{"A_Const": m{"ival": m{"ival": i}}}}} }
+	// libpg_query puts a single subscript in uidx (gram.y: '[' a_expr ']'
+	// builds A_Indices{uidx}); lidx is only a slice's lower bound.
+	idx := func(i int) m { return m{"A_Indices": m{"uidx": m{"A_Const": m{"ival": m{"ival": i}}}}} }
 	slice := m{"A_Indices": m{"is_slice": true,
 		"lidx": m{"A_Const": m{"ival": m{"ival": 1}}},
 		"uidx": m{"A_Const": m{"ival": m{"ival": 2}}}}}
@@ -624,7 +632,6 @@ func TestSubscriptedAssignment(t *testing.T) {
 		want string
 	}{
 		{"element value", []any{idx(2)}, sval("x"), `Users.Tags.At(2).To("x")`},
-		{"negative index", []any{idx(-1)}, sval("x"), `Users.Tags.At(-1).To("x")`},
 		{"element null", []any{idx(1)}, m{"A_Const": m{"isnull": true}}, `Users.Tags.At(1).ToNull()`},
 		{"element from a column", []any{idx(1)}, col("email"), `Users.Tags.At(1).ToX(Users.Email)`},
 		{"slice from a column", []any{slice}, col("tags"), `Users.Tags.Slice(1, 2).ToX(Users.Tags)`},
@@ -747,5 +754,499 @@ func TestNullAssignmentForNilableColumns(t *testing.T) {
 	var u *Unsupported
 	if !errors.As(err, &u) || !strings.Contains(err.Error(), "NOT NULL") {
 		t.Fatalf("req=NULL: got %v, want a NOT NULL Unsupported", err)
+	}
+}
+
+// upsertTree builds INSERT ... ON CONFLICT (email) DO UPDATE SET <setCol> =
+// <setVal> [WHERE <where>] for the chaining tests below.
+func upsertTree(setCol string, setVal, where any) m {
+	oc := m{"action": "ONCONFLICT_UPDATE",
+		"infer":      m{"indexElems": []any{m{"IndexElem": m{"name": "email"}}}},
+		"targetList": []any{m{"ResTarget": m{"name": setCol, "val": setVal}}}}
+	if where != nil {
+		oc["whereClause"] = where
+	}
+	return m{"InsertStmt": m{
+		"relation":         flat(rv("users", "")),
+		"cols":             []any{m{"ResTarget": m{"name": "email"}}},
+		"selectStmt":       m{"SelectStmt": m{"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}}}},
+		"onConflictClause": oc,
+	}}
+}
+
+// Family-method chaining on an AggExpr or a bare Expr (Excluded(),
+// Coalesce(...)) emits calls that do not compile (AggExpr has no Add/
+// Lower/GtX, Expr[T] has no Gt/Add/Lower/...), so it must be refused.
+// The literal Eq..Lte comparisons on an aggregate are the exception:
+// AggExpr provides them as AggPred, accepted at the top of HAVING only.
+func TestBareAndAggChainingRefused(t *testing.T) {
+	sel := func(extra m) m {
+		base := m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{rv("users", "")}}
+		for k, v := range extra {
+			base[k] = v
+		}
+		return m{"SelectStmt": base}
+	}
+	cases := []struct {
+		name string
+		stmt m
+	}{
+		{"count(*)+1 in select list", sel(m{"targetList": []any{target(op("+", countStar(), ival(1)), "")}})},
+		{"count(*)+1 in having", sel(m{"havingClause": op(">", op("+", countStar(), ival(1)), ival(5))})},
+		{"lower(excluded.email) in set", upsertTree("email", fn("lower", col("excluded", "email")), nil)},
+		{"excluded.balance > 100 guard", upsertTree("tier", col("excluded", "tier"), op(">", col("excluded", "balance"), ival(100)))},
+		{"excluded arith in set", upsertTree("balance", op("+", col("excluded", "balance"), ival(1)), nil)},
+		{"lower(coalesce(...))", sel(m{"whereClause": op("=", fn("lower", coalesce2(col("nickname"), sval("x"))), sval("y"))})},
+		{"count(count(id))", sel(m{"targetList": []any{target(fn("count", fn("count", col("id"))), "")}})},
+		{"agg col-to-col in having", sel(m{"havingClause": op(">", countStar(), col("id"))})},
+		{"agg literal in where", sel(m{"whereClause": op(">", countStar(), ival(5))})},
+		{"agg literal under NOT in having", sel(m{"havingClause": not(op(">", countStar(), ival(5)))})},
+		{"agg literal under OR in having", sel(m{"havingClause": or(op(">", countStar(), ival(5)), op("=", col("id"), ival(1)))})},
+		{"lower(max(email))", sel(m{"targetList": []any{target(fn("lower", fn("max", col("email"))), "")}})},
+		{"excluded.email || 'x' in set", upsertTree("email", op("||", col("excluded", "email"), sval("x")), nil)},
+		{"excluded.email LIKE in guard", upsertTree("tier", col("excluded", "tier"), m{"A_Expr": m{"kind": "AEXPR_LIKE", "name": []any{s("~~")}, "lexpr": col("excluded", "email"), "rexpr": sval("%x")}})},
+		{"excluded.balance BETWEEN in guard", upsertTree("tier", col("excluded", "tier"), m{"A_Expr": m{"kind": "AEXPR_BETWEEN", "name": []any{s("BETWEEN")}, "lexpr": col("excluded", "balance"), "rexpr": m{"List": m{"items": []any{ival(1), ival(9)}}}}})},
+	}
+	for _, c := range cases {
+		_, err := conv1(t, c.stmt)
+		var u *Unsupported
+		if !errors.As(err, &u) {
+			t.Errorf("%s: got %v, want an Unsupported", c.name, err)
+		}
+	}
+	// length(excluded.email) direct.
+	_, err := conv1(t, upsertTree("email", fn("length", col("excluded", "email")), nil))
+	var u *Unsupported
+	if !errors.As(err, &u) {
+		t.Errorf("length(excluded.email): got %v, want an Unsupported", err)
+	}
+}
+
+// The chains that do compile on those wrappers stay emitted: literal
+// Eq..Lte on an aggregate in HAVING (AggPred), Eq/EqX on a bare Expr.
+func TestBareAndAggValidChainingStillEmitted(t *testing.T) {
+	// HAVING count(*) = 0
+	r := must(t, m{"SelectStmt": m{
+		"targetList":   []any{target(col("id"), ""), target(countStar(), "")},
+		"fromClause":   []any{rv("users", "")},
+		"groupClause":  []any{col("id")},
+		"havingClause": op("=", countStar(), ival(0)),
+	}})
+	if w := "Having(q.CountAll().Eq(0))"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("having count(*) = 0:\n%s\nlacks %s", r.Code, w)
+	}
+
+	// A top-level AND in HAVING flattens into separate Having terms, so
+	// an AggPred and a plain Pred side by side both compile.
+	r = must(t, m{"SelectStmt": m{
+		"targetList":   []any{target(col("id"), "")},
+		"fromClause":   []any{rv("users", "")},
+		"groupClause":  []any{col("id")},
+		"havingClause": and(op(">", countStar(), ival(5)), op(">", col("id"), ival(0))),
+	}})
+	if w := "Having(q.CountAll().Gt(5), Users.ID.Gt(0))"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("having AND flatten:\n%s\nlacks %s", r.Code, w)
+	}
+
+	// WHERE coalesce(nickname, 'anon') = 'anon' (Expr.Eq)
+	r = must(t, m{"SelectStmt": m{
+		"targetList":  []any{target(col("id"), "")},
+		"fromClause":  []any{rv("users", "")},
+		"whereClause": op("=", coalesce2(col("nickname"), sval("anon")), sval("anon")),
+	}})
+	if w := `Where(q.Coalesce(Users.Nickname, "anon").Eq("anon"))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("coalesce Eq:\n%s\nlacks %s", r.Code, w)
+	}
+
+	// ON CONFLICT ... WHERE excluded.tier = 'pro' (Expr.Eq on Excluded)
+	r = must(t, upsertTree("tier", col("excluded", "tier"), op("=", col("excluded", "tier"), sval("pro"))))
+	if w := `DoUpdateWhere(Users.Tier.Excluded().Eq("pro"), Users.Tier.ToX(Users.Tier.Excluded()))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("excluded Eq guard:\n%s\nlacks %s", r.Code, w)
+	}
+
+	// ON CONFLICT ... WHERE excluded.tier = tier (Expr.EqX)
+	r = must(t, upsertTree("tier", col("excluded", "tier"), op("=", col("excluded", "tier"), col("tier"))))
+	if w := "Users.Tier.Excluded().EqX(Users.Tier)"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("excluded EqX guard:\n%s\nlacks %s", r.Code, w)
+	}
+}
+
+// A boolean column used as a condition is Eq(true), never IsTrue(): under
+// NOT, IsTrue would turn a join NULL into false before the negation and
+// change the meaning. An explicit IS TRUE keeps .IsTrue() (its own path,
+// not asPred).
+func TestBoolConditionEmitsEqTrueNotIsTrue(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "active", Field: "Active", Family: "bool", GoType: "bool", Nullable: false},
+		codegen.ColumnName{SQL: "archived", Field: "Archived", Family: "bool", GoType: "qt.Null[bool]", Nullable: true})
+	selWhere := func(pred any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(col("id"), "")},
+			"fromClause": []any{rv("users", "")}, "whereClause": pred}}
+	}
+	conv := func(stmt m) *Result {
+		r, err := Convert(tree(stmt), sch, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := conv(selWhere(col("active"))); !strings.Contains(norm(r.Code), "Where(Users.Active.Eq(true))") || strings.Contains(r.Code, "IsTrue") {
+		t.Errorf("bare bool col:\n%s", r.Code)
+	}
+	if r := conv(selWhere(not(col("active")))); !strings.Contains(norm(r.Code), "Where(q.Not(Users.Active.Eq(true)))") || strings.Contains(r.Code, "IsTrue") {
+		t.Errorf("NOT bool col:\n%s", r.Code)
+	}
+	isTrue := m{"BooleanTest": m{"arg": col("active"), "booltesttype": "IS_TRUE"}}
+	if r := conv(selWhere(isTrue)); !strings.Contains(norm(r.Code), "Where(Users.Active.IsTrue())") {
+		t.Errorf("IS TRUE:\n%s", r.Code)
+	}
+	if r := conv(selWhere(not(isTrue))); !strings.Contains(norm(r.Code), "q.Not(Users.Active.IsTrue())") {
+		t.Errorf("NOT IS TRUE:\n%s", r.Code)
+	}
+	if r := conv(selWhere(col("archived"))); !strings.Contains(norm(r.Code), "Users.Archived.Eq(qt.Some[bool](true))") {
+		t.Errorf("nullable bool col:\n%s", r.Code)
+	}
+}
+
+// A qualified function/operator must not lose its schema, and a quoted
+// (uppercase) function name must not be folded to lower case.
+func TestQualifiedNamesAreRefused(t *testing.T) {
+	selWhere := func(pred any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(col("id"), "")},
+			"fromClause": []any{rv("users", "")}, "whereClause": pred}}
+	}
+	qualifiedFn := func(parts ...string) m {
+		var ns []any
+		for _, p := range parts {
+			ns = append(ns, s(p))
+		}
+		return m{"FuncCall": m{"funcname": ns, "args": []any{col("email")}}}
+	}
+	for _, c := range []struct {
+		name string
+		pred any
+		sub  string
+	}{
+		{"other.lower", op("=", qualifiedFn("other", "lower"), sval("a")), "qualified function other.lower"},
+		{"quoted Lower", op("=", qualifiedFn("Lower"), sval("a")), "quoted function name Lower"},
+		{"OPERATOR(other.=)", m{"A_Expr": m{"kind": "AEXPR_OP", "name": []any{s("other"), s("=")}, "lexpr": col("id"), "rexpr": ival(1)}}, "qualified operator other.="},
+	} {
+		_, err := conv1(t, selWhere(c.pred))
+		var u *Unsupported
+		if !errors.As(err, &u) || !strings.Contains(err.Error(), c.sub) {
+			t.Errorf("%s: got %v, want an Unsupported containing %q", c.name, err, c.sub)
+		}
+	}
+	// pg_catalog qualification is the built-in one: it stays converted.
+	r := must(t, selWhere(op("=", qualifiedFn("pg_catalog", "lower"), sval("a"))))
+	if w := `Users.Email.Lower().Eq("a")`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("pg_catalog.lower:\n%s\nlacks %s", r.Code, w)
+	}
+	opCat := m{"A_Expr": m{"kind": "AEXPR_OP", "name": []any{s("pg_catalog"), s("=")}, "lexpr": col("id"), "rexpr": ival(1)}}
+	r = must(t, selWhere(opCat))
+	if w := "Users.ID.Eq(1)"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("OPERATOR(pg_catalog.=):\n%s\nlacks %s", r.Code, w)
+	}
+}
+
+// ON CONFLICT (email text_ops) / COLLATE / opclass options target a
+// specific index: reading only IndexElem.name would silently drop them.
+func TestOnConflictOpclassCollationRefused(t *testing.T) {
+	for field, val := range map[string]any{
+		"opclass":     []any{s("text_ops")},
+		"collation":   []any{s("en_US")},
+		"opclassopts": []any{s("x")},
+	} {
+		elem := m{"name": "email", field: val}
+		stmt := m{"InsertStmt": m{
+			"relation":   flat(rv("users", "")),
+			"cols":       []any{m{"ResTarget": m{"name": "email"}}},
+			"selectStmt": m{"SelectStmt": m{"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}}}},
+			"onConflictClause": m{"action": "ONCONFLICT_NOTHING",
+				"infer": m{"indexElems": []any{m{"IndexElem": elem}}}},
+		}}
+		_, err := conv1(t, stmt)
+		var u *Unsupported
+		if !errors.As(err, &u) || !strings.Contains(err.Error(), field) {
+			t.Errorf("%s: got %v, want an Unsupported naming %s", field, err, field)
+		}
+	}
+	// The parser may wrap the name list in a List node: a populated one
+	// is refused, an empty one is not a collation/opclass at all.
+	mk := func(elem m) m {
+		return m{"InsertStmt": m{
+			"relation":   flat(rv("users", "")),
+			"cols":       []any{m{"ResTarget": m{"name": "email"}}},
+			"selectStmt": m{"SelectStmt": m{"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}}}},
+			"onConflictClause": m{"action": "ONCONFLICT_NOTHING",
+				"infer": m{"indexElems": []any{m{"IndexElem": elem}}}},
+		}}
+	}
+	_, err := conv1(t, mk(m{"name": "email", "opclass": m{"List": m{"items": []any{s("text_ops")}}}}))
+	var u *Unsupported
+	if !errors.As(err, &u) {
+		t.Errorf("wrapped opclass list: got %v, want an Unsupported", err)
+	}
+	if _, err := conv1(t, mk(m{"name": "email", "opclass": m{"List": m{"items": []any{}}}})); err != nil {
+		t.Errorf("empty opclass list: got %v, want conversion", err)
+	}
+}
+
+// COALESCE fallback types must match the first argument exactly:
+// CoalesceOp[T] needs both operands qt.Null[T], CoalesceOpDefault[T]
+// needs the fallback to be exactly T = inner(a).
+func TestCoalesceTypeMismatchRefused(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "score", Field: "Score", Family: "num", GoType: "qt.Null[int32]", Nullable: true},
+		codegen.ColumnName{SQL: "big", Field: "Big", Family: "num", GoType: "qt.Null[int64]", Nullable: true})
+	selTarget := func(v any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(v, "")}, "fromClause": []any{rv("users", "")}}}
+	}
+	for _, c := range []struct {
+		name string
+		v    any
+	}{
+		{"int4 nullable, int8 not null", coalesce2(col("score"), col("balance"))},
+		{"int4 nullable, int8 nullable", coalesce2(col("score"), col("big"))},
+	} {
+		_, err := Convert(tree(selTarget(c.v)), sch, Options{})
+		var u *Unsupported
+		if !errors.As(err, &u) || !strings.Contains(err.Error(), "mismatched types") {
+			t.Errorf("%s: got %v, want a mismatched-types Unsupported", c.name, err)
+		}
+	}
+	for _, c := range []struct {
+		v    any
+		want string
+	}{
+		{coalesce2(col("score"), ival(5)), "q.Coalesce(Users.Score, 5)"},
+		{coalesce2(col("score"), col("score")), "q.CoalesceOp(Users.Score, Users.Score)"},
+		{coalesce2(col("nickname"), col("email")), "q.CoalesceOpDefault(Users.Nickname, Users.Email)"},
+	} {
+		r, err := Convert(tree(selTarget(c.v)), sch, Options{})
+		if err != nil {
+			t.Errorf("%s: %v", c.want, err)
+			continue
+		}
+		if !strings.Contains(norm(r.Code), c.want) {
+			t.Errorf("lacks %s in:\n%s", c.want, r.Code)
+		}
+	}
+}
+
+// Types emitted in qt.Some[...]/qt.None[...] take Options.Pkg when they
+// belong to the generated package, and their external qualifiers register
+// the imports (time, uuid, ...).
+func TestEmittedTypeQualificationAndImports(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "mood", Field: "Mood", Family: "col", GoType: "qt.Null[Mood]", Nullable: true},
+		codegen.ColumnName{SQL: "starts_at", Field: "StartsAt", Family: "time", GoType: "qt.Null[time.Time]", Nullable: true},
+		codegen.ColumnName{SQL: "external_id", Field: "ExternalID", Family: "col", GoType: "qt.Null[uuid.UUID]", Nullable: true})
+	isnull := m{"A_Const": m{"isnull": true}}
+	updNull := func(colName string) m {
+		return m{"UpdateStmt": m{"relation": flat(rv("users", "")),
+			"targetList":  []any{m{"ResTarget": m{"name": colName, "val": isnull}}},
+			"whereClause": op("=", col("id"), ival(1))}}
+	}
+
+	// Enum (generated-package type) with Pkg="db": db.Mood in Some[...]
+	r, err := Convert(tree(m{"SelectStmt": m{
+		"targetList":  []any{target(col("id"), "")},
+		"fromClause":  []any{rv("users", "")},
+		"whereClause": op("=", col("mood"), sval("happy")),
+	}}), sch, Options{Pkg: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `qt.Some[db.Mood]("happy")`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("enum Some:\n%s\nlacks %s", r.Code, w)
+	}
+	// ... and in None[...] on assignment.
+	r, err = Convert(tree(updNull("mood")), sch, Options{Pkg: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := "db.Users.Mood.To(qt.None[db.Mood]())"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("enum None:\n%s\nlacks %s", r.Code, w)
+	}
+	// Nullable timestamptz (stdlib): the emitted time.Time needs "time".
+	r, err = Convert(tree(updNull("starts_at")), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := "Users.StartsAt.To(qt.None[time.Time]())"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("timestamptz None:\n%s\nlacks %s", r.Code, w)
+	}
+	if !slices.Contains(r.Imports, "time") {
+		t.Errorf("timestamptz None imports = %v, want time present", r.Imports)
+	}
+	// Nullable uuid: likewise.
+	r, err = Convert(tree(updNull("external_id")), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := "Users.ExternalID.To(qt.None[uuid.UUID]())"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("uuid None:\n%s\nlacks %s", r.Code, w)
+	}
+	if !slices.Contains(r.Imports, "github.com/google/uuid") {
+		t.Errorf("uuid None imports = %v, want github.com/google/uuid present", r.Imports)
+	}
+}
+
+// -( -5 ) is 5, not --5; and code gofmt cannot parse is an error from
+// tidy/Convert, never a silent pass-through.
+func TestDoubleNegationAndTidyError(t *testing.T) {
+	r := must(t, m{"SelectStmt": m{
+		"targetList":  []any{target(col("id"), "")},
+		"fromClause":  []any{rv("users", "")},
+		"whereClause": op("=", col("balance"), op("-", nil, op("-", nil, ival(5)))),
+	}})
+	if !strings.Contains(r.Code, "Users.Balance.Eq(5)") || strings.Contains(r.Code, "--") {
+		t.Errorf("double negation:\n%s", r.Code)
+	}
+	r = must(t, m{"SelectStmt": m{
+		"targetList":  []any{target(col("id"), "")},
+		"fromClause":  []any{rv("users", "")},
+		"whereClause": op("=", col("balance"), op("-", nil, fval("-5"))),
+	}})
+	if !strings.Contains(r.Code, "Users.Balance.Eq(5)") {
+		t.Errorf("negated negative token:\n%s", r.Code)
+	}
+	if _, err := tidy("stmt := q.Select("); err == nil {
+		t.Error("tidy of unparseable code must return an error")
+	}
+	if _, err := tidy("stmt := q.Select(Users.ID)"); err != nil {
+		t.Errorf("tidy of valid code: %v", err)
+	}
+}
+
+// Degenerate boolean trees (no operands) are Unsupported, not a panic on
+// ps[0] in boolExpr, a JOIN condition or an ON CONFLICT WHERE.
+func TestDegenerateBoolTreesRefused(t *testing.T) {
+	selWhere := func(pred any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(col("id"), "")},
+			"fromClause": []any{rv("users", "")}, "whereClause": pred}}
+	}
+	cases := []struct {
+		name string
+		stmt m
+	}{
+		{"empty AND in where", selWhere(and())},
+		{"empty OR in where", selWhere(or())},
+		{"empty NOT in where", selWhere(m{"BoolExpr": m{"boolop": "NOT_EXPR", "args": []any{}}})},
+		{"empty AND in join quals", m{"SelectStmt": m{
+			"targetList": []any{target(col("id"), "")},
+			"fromClause": []any{m{"JoinExpr": m{"jointype": "JOIN_INNER", "larg": rv("users", ""), "rarg": rv("orders", ""), "quals": and()}}}}}},
+		{"empty AND in conflict where", upsertTree("tier", col("excluded", "tier"), and())},
+	}
+	for _, c := range cases {
+		_, err := conv1(t, c.stmt)
+		var u *Unsupported
+		if !errors.As(err, &u) {
+			t.Errorf("%s: got %v, want an Unsupported", c.name, err)
+		}
+	}
+}
+
+// Searched CASE converts to q.Case[T](): literal branches against the
+// inferred type, operand branches via WhenX, no ELSE via End(). Simple
+// CASE (with operand) and mismatched branch types are refused.
+func TestCaseExprEmission(t *testing.T) {
+	cw := func(cond, res any) m { return m{"CaseWhen": m{"expr": cond, "result": res}} }
+	cs := func(args []any, def any) m {
+		f := m{"args": args}
+		if def != nil {
+			f["defresult"] = def
+		}
+		return m{"CaseExpr": f}
+	}
+	sel := func(e any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(e, "x")}, "fromClause": []any{rv("users", "")}}}
+	}
+	// WHEN tier='pro' THEN 1 (inferred int64 from balance) ELSE balance.
+	// balance is int64 in the fixture schema; use id (int64?) branches on
+	// balance for both-typed, and a literal branch coded to int64.
+	r, err := conv1(t, sel(cs([]any{
+		cw(op("=", col("tier"), sval("pro")), ival(1)),
+	}, col("balance"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[int64]().When(Users.Tier.Eq("pro"), 1).ElseX(Users.Balance)`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("searched CASE:\n%s\nlacks %s", r.Code, w)
+	}
+	// No ELSE: End() and the result type is qt.Null[T].
+	r, err = conv1(t, sel(cs([]any{
+		cw(op("=", col("tier"), sval("pro")), col("balance")),
+	}, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[int64]().WhenX(Users.Tier.Eq("pro"), Users.Balance).End()`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("CASE without ELSE:\n%s\nlacks %s", r.Code, w)
+	}
+	// Simple CASE and mismatched branch types are refused.
+	simple := m{"CaseExpr": m{"arg": col("tier"), "args": []any{cw(sval("pro"), ival(1))}}}
+	if _, err := conv1(t, sel(simple)); err == nil {
+		t.Error("simple CASE was converted")
+	}
+	mismatch := cs([]any{cw(op("=", col("tier"), sval("pro")), col("balance"))}, col("email"))
+	if _, err := conv1(t, sel(mismatch)); err == nil {
+		t.Error("CASE with mismatched branch types was converted")
+	}
+}
+
+// CAST to a pg_catalog builtin converts to q.Cast/q.CastN; typmods,
+// user-schema types, literals and aggregates are refused.
+func TestCastEmission(t *testing.T) {
+	// The real parser emits TypeName flat (an embedded struct).
+	tname := func(parts ...string) m {
+		var ns []any
+		for _, p := range parts {
+			ns = append(ns, m{"String": m{"sval": p}})
+		}
+		return m{"names": ns}
+	}
+	cast := func(arg any, tn m) m { return m{"TypeCast": m{"arg": arg, "typeName": tn}} }
+	sel := func(e any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(e, "x")}, "fromClause": []any{rv("users", "")}}}
+	}
+	r, err := conv1(t, sel(cast(col("balance"), tname("int8"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Cast(Users.Balance, q.PgInt8)`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("cast:\n%s\nlacks %s", r.Code, w)
+	}
+	// Nullable source column -> CastN.
+	r, err = conv1(t, sel(cast(col("nickname"), tname("pg_catalog", "text"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.CastN(Users.Nickname, q.PgText)`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("castN:\n%s\nlacks %s", r.Code, w)
+	}
+	// Array cast.
+	tn := tname("int8")
+	tn["arrayBounds"] = []any{m{"A_Const": m{"ival": m{"ival": -1}}}}
+	r, err = conv1(t, sel(cast(col("balance"), tn)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Cast(Users.Balance, q.ArrayOf(q.PgInt8))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("array cast:\n%s\nlacks %s", r.Code, w)
+	}
+	for name, e := range map[string]m{
+		"typmod":      {"TypeCast": m{"arg": col("email"), "typeName": m{"names": []any{m{"String": m{"sval": "pg_catalog"}}, m{"String": m{"sval": "varchar"}}}, "typmods": []any{m{"A_Const": m{"ival": m{"ival": 10}}}}}}},
+		"user schema": cast(col("balance"), tname("app", "mood")),
+		"literal arg": cast(ival(5), tname("int8")),
+		"unknownpg":   cast(col("balance"), tname("money")),
+	} {
+		if _, err := conv1(t, sel(e)); err == nil {
+			t.Errorf("%s cast was converted", name)
+		}
 	}
 }

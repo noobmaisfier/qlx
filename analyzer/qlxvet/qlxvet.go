@@ -15,7 +15,7 @@
 //	V009 function, method or EXPLAIN option whose PostgreSQL version range does not cover -targets
 //	V010 //qlx:ignore without a reason
 //	V012 statement or clause missing a required part (UPDATE without Set, INSERT without row, MERGE without Using/On/When, ...)
-//	V013 contradictory, duplicated or mismatched parts (column assigned twice, Limit with FetchFirst, set operands of different width, ...)
+//	V013 contradictory, duplicated or mismatched parts (column assigned twice, Limit with FetchFirst, set operands of different width, ONLY where PostgreSQL has none, ...)
 //	V014 bare column next to a GroupBy that does not list its table
 //	V015 EXPLAIN options that need ANALYZE or cannot be combined with it
 //	V016 FOR ... OF a table that is not in the query's FROM/JOIN
@@ -92,6 +92,7 @@ type checker struct {
 	varInits   map[types.Object]ast.Expr // package-level variable initializers (V018)
 	assigns    map[types.Object]ast.Expr // single-assignment variable initializers (V025)
 	selInit    map[types.Object]ast.Expr // variable initializers, for the Select a variable holds (V018)
+	selExt     map[types.Object][]link   // self-extension links of a variable (sel = sel.LeftJoin(...), ...)
 	selBad     map[types.Object]bool     // variables reassigned to something else, or whose address is taken
 	reassigned map[types.Object]bool
 	aliases    map[aliasKey]types.Object // one object per (table variable, alias literal)
@@ -395,22 +396,223 @@ func hasLink(ls []link, names ...string) bool {
 	return false
 }
 
+// ---------------------------------------------------------------------------
+// Resolving a query chain rooted in a helper call or a variable
+// ---------------------------------------------------------------------------
+//
+// chain() unwraps a chain to its innermost call. When that root is written
+// out (q.Select(...), q.Update(...), ...) the chain is literal. When it is a
+// call to a helper that is one `return <chain>`, a variable assigned once
+// (possibly extended with `sel = sel.Where(...)`), or a Tagged/Register
+// wrapper, the chain is resolved to the literal root and the links written
+// at the use site are appended after the links of the definition. When no
+// literal root can be found (a helper of another package, a parameter), the
+// kind is read from the type of the root (SelectQuery, UpdateQuery, ...) and
+// root stays nil: only checks that read the visible links and never guess
+// about the invisible head of the chain may run on it.
+
+type qchain struct {
+	root  *ast.CallExpr // literal q.Select/q.Update/... root, or nil when unresolved
+	links []link
+	kind  string // Select, SelectExists, Update, DeleteFrom, InsertInto, Merge
+}
+
+func queryKindOfFunc(fn *types.Func) string {
+	switch {
+	case isFunc(fn, "Select"):
+		return "Select"
+	case isFunc(fn, "SelectExists"):
+		return "SelectExists"
+	case isFunc(fn, "Update"):
+		return "Update"
+	case isFunc(fn, "DeleteFrom"):
+		return "DeleteFrom"
+	case isFunc(fn, "InsertInto"):
+		return "InsertInto"
+	case isFunc(fn, "Merge"):
+		return "Merge"
+	}
+	return ""
+}
+
+func queryKindOfType(t types.Type) string {
+	if t == nil {
+		return ""
+	}
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != qlxPath {
+		return ""
+	}
+	switch n.Obj().Name() {
+	case "SelectQuery":
+		return "Select"
+	case "UpdateQuery":
+		return "Update"
+	case "InsertQuery":
+		return "InsertInto"
+	case "DeleteQuery":
+		return "DeleteFrom"
+	case "MergeQuery":
+		return "Merge"
+	}
+	return ""
+}
+
+func (c *checker) exprType(e ast.Expr) types.Type {
+	if e == nil {
+		return nil
+	}
+	if t := c.pass.TypesInfo.TypeOf(e); t != nil {
+		return t
+	}
+	if tv, ok := c.pass.TypesInfo.Types[ast.Unparen(e)]; ok {
+		return tv.Type
+	}
+	return nil
+}
+
+func dedupeLinks(ls []link) []link {
+	seen := map[*ast.CallExpr]bool{}
+	out := ls[:0]
+	for _, l := range ls {
+		if seen[l.call] {
+			continue
+		}
+		seen[l.call] = true
+		out = append(out, l)
+	}
+	return out
+}
+
+// varHeadedMethod reports whether call is a builder method on a non-call
+// receiver (sel.Where(...), pkg.Sel.OrderBy(...)): chain() stops at call
+// itself in that case, so call is the first link and its receiver is the base.
+func (c *checker) varHeadedMethod(call *ast.CallExpr) (ast.Expr, link, bool) {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil, link{}, false
+	}
+	fn := c.callee(call)
+	if fn == nil {
+		return nil, link{}, false
+	}
+	sig, _ := fn.Type().(*types.Signature)
+	if sig == nil || sig.Recv() == nil {
+		return nil, link{}, false
+	}
+	recv := ast.Unparen(sel.X)
+	if _, isCall := recv.(*ast.CallExpr); isCall {
+		return nil, link{}, false
+	}
+	return recv, link{sel.Sel.Name, call}, true
+}
+
+func (c *checker) queryVarInit(obj types.Object) ast.Expr {
+	if obj == nil {
+		return nil
+	}
+	if init := c.pkgVarInit(obj); init != nil && !c.selReassigned(obj) {
+		return init
+	}
+	if init := c.selectVarInit(obj); init != nil {
+		return init
+	}
+	return c.singleInit(obj)
+}
+
+func (c *checker) extensionLinks(obj types.Object) []link {
+	if obj == nil {
+		return nil
+	}
+	c.indexSelectVars()
+	ls := c.selExt[obj]
+	if len(ls) == 0 {
+		return nil
+	}
+	out := make([]link, len(ls))
+	copy(out, ls)
+	return out
+}
+
+func (c *checker) resolveQueryChain(call *ast.CallExpr) qchain {
+	return c.resolveQueryExpr(call, 0)
+}
+
+func (c *checker) resolveQueryExpr(e ast.Expr, depth int) qchain {
+	if depth > 5 || e == nil {
+		return qchain{}
+	}
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		// A variable (or other expression) standing for a whole query.
+		if obj := c.varObj(e); obj != nil {
+			if init := c.queryVarInit(obj); init != nil {
+				qc := c.resolveQueryExpr(init, depth+1)
+				if qc.kind != "" {
+					qc.links = dedupeLinks(append(qc.links, c.extensionLinks(obj)...))
+					return qc
+				}
+			}
+		}
+		return qchain{kind: queryKindOfType(c.exprType(e))}
+	}
+	rootCall, links := chain(call)
+	// sel.Where(...).OrderBy(...): chain() stops at the Where call.
+	if base, first, isVar := c.varHeadedMethod(rootCall); isVar {
+		eff := append([]link{first}, links...)
+		if hasLink(eff, "Union", "UnionAll", "Intersect", "IntersectAll", "Except", "ExceptAll") {
+			return qchain{links: eff, kind: queryKindOfType(c.exprType(call))}
+		}
+		bc := c.resolveQueryExpr(base, depth+1)
+		if bc.kind == "" {
+			return qchain{links: eff, kind: queryKindOfType(c.exprType(base))}
+		}
+		return qchain{root: bc.root, links: dedupeLinks(append(bc.links, eff...)), kind: bc.kind}
+	}
+	fn := c.callee(rootCall)
+	if kind := queryKindOfFunc(fn); kind != "" {
+		return qchain{root: rootCall, links: links, kind: kind}
+	}
+	if (isFunc(fn, "Tagged") || isFunc(fn, "Register")) && len(rootCall.Args) == 2 {
+		inner := c.resolveQueryExpr(rootCall.Args[1], depth+1)
+		if inner.kind != "" {
+			return qchain{root: inner.root, links: dedupeLinks(append(inner.links, links...)), kind: inner.kind}
+		}
+	}
+	// A helper that is one `return <chain>`.
+	if lf := c.localFunc(rootCall); lf != nil {
+		if ret := c.helperReturn(lf); ret != nil && !hasLink(links, "Union", "UnionAll", "Intersect", "IntersectAll", "Except", "ExceptAll") {
+			inner := c.resolveQueryExpr(ret, depth+1)
+			if inner.kind != "" {
+				return qchain{root: inner.root, links: dedupeLinks(append(inner.links, links...)), kind: inner.kind}
+			}
+		}
+	}
+	// Unresolved head (another package, a parameter): kind from its type.
+	return qchain{links: links, kind: queryKindOfType(c.exprType(rootCall))}
+}
+
 func (c *checker) unboundedDML(call *ast.CallExpr, stack []ast.Node) {
 	if !outermost(call, stack) {
 		return
 	}
-	root, links := chain(call)
-	fn := c.callee(root)
+	qc := c.resolveQueryChain(call)
+	if qc.root == nil {
+		return // the head is not visible: a Where inside it cannot be told from here
+	}
 	kind := ""
-	switch {
-	case isFunc(fn, "Update"):
+	switch qc.kind {
+	case "Update":
 		kind = "UPDATE"
-	case isFunc(fn, "DeleteFrom"):
+	case "DeleteFrom":
 		kind = "DELETE"
 	default:
 		return
 	}
-	if hasLink(links, "Where", "All") || !c.handedOn(call, stack) {
+	if hasLink(qc.links, "Where", "All") || !c.handedOn(call, stack) {
 		return
 	}
 	c.report(call, "V002", kind+" chain has neither Where nor All; it will not render (add Where, or All() to mean every row)")
@@ -461,8 +663,15 @@ func (c *checker) tableVarDepth(e ast.Expr, depth int) types.Object {
 			return o
 		}
 		// Users.Only() is Users with ONLY: the same table for scope checks.
-		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "Only" && len(x.Args) == 0 {
-			return c.tableVarDepth(sel.X, depth+1)
+		// Users.TableSample(m) (and .Repeatable(seed) on it) samples the same
+		// table: follow those calls to their receiver too.
+		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && len(x.Args) <= 1 {
+			if sel.Sel.Name == "Only" && len(x.Args) == 0 {
+				return c.tableVarDepth(sel.X, depth+1)
+			}
+			if sel.Sel.Name == "TableSample" || sel.Sel.Name == "Repeatable" {
+				return c.tableVarDepth(sel.X, depth+1)
+			}
 		}
 		return nil
 	default:
@@ -472,27 +681,51 @@ func (c *checker) tableVarDepth(e ast.Expr, depth int) types.Object {
 	if !ok {
 		return nil
 	}
-	n, ok := v.Type().(*types.Named)
-	if !ok || !embedsTableRef(n) {
+	n, ok := types.Unalias(v.Type()).(*types.Named)
+	if !ok || !isTableVarType(n) {
 		return nil
 	}
-	// u := Users.As("u"): the variable is that alias.
+	// Follow a single initializer: a copy (var myUsers = fx.Users), an alias
+	// (u := Users.As("u")), an Only() or a TableSample() is the table it was
+	// taken from, under its own identity when it is a known symbol.
 	if depth < 3 && !v.IsField() {
-		if init := c.singleInit(v); init != nil {
-			if call, ok := ast.Unparen(init).(*ast.CallExpr); ok {
-				if a := c.aliasOf(call, depth+1); a != nil {
-					return a
-				}
-			}
-		} else if init := c.pkgVarInit(v); init != nil && !c.selReassigned(v) {
-			if call, ok := ast.Unparen(init).(*ast.CallExpr); ok {
-				if a := c.aliasOf(call, depth+1); a != nil {
-					return a
-				}
+		init := c.singleInit(v)
+		if init == nil && !c.selReassigned(v) {
+			init = c.pkgVarInit(v)
+		}
+		if init != nil {
+			if resolved := c.tableVarDepth(init, depth+1); resolved != nil {
+				return resolved
 			}
 		}
 	}
+	if plainTableRef(n) {
+		// A plain TableRef/SampledTable variable whose initializer did not
+		// resolve (a parameter, a hand-built TableRef{...}) does not name a
+		// known table: leave the scope unknown, as before TableRef counted.
+		return nil
+	}
 	return v
+}
+
+// plainTableRef reports whether n is qlx.TableRef or qlx.SampledTable itself,
+// as opposed to a generated table type embedding TableRef.
+func plainTableRef(n *types.Named) bool {
+	return n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == qlxPath &&
+		(n.Obj().Name() == "TableRef" || n.Obj().Name() == "SampledTable")
+}
+
+// isTableVarType reports whether a named type can stand for a table: a
+// generated table type embedding TableRef, a plain TableRef (Users.Only()
+// returns one), or a SampledTable wrapping a table.
+func isTableVarType(n *types.Named) bool {
+	if embedsTableRef(n) {
+		return true
+	}
+	if n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != qlxPath {
+		return false
+	}
+	return n.Obj().Name() == "TableRef" || n.Obj().Name() == "SampledTable"
 }
 
 // aliasOf resolves `T.As("name")` with a constant name on a table variable.
@@ -556,17 +789,28 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 		c.scopeCheckExistsArgs(call, call.Args[fromIdx:], outer)
 		return
 	}
-	root, links := chain(call)
-	fn := c.callee(root)
-	switch {
-	case isFunc(fn, "Select"), isFunc(fn, "SelectExists"), isFunc(fn, "Update"), isFunc(fn, "DeleteFrom"):
-		c.scopeCheck(root, links, fn, outer)
-	case isFunc(fn, "InsertInto"):
-		c.requiredCheck(root, links)
-		c.nested(root, links, outer)
+	qc := c.resolveQueryChain(call)
+	switch qc.kind {
+	case "Select", "SelectExists", "Update", "DeleteFrom":
+		if qc.root != nil {
+			c.scopeCheck(qc.root, qc.links, qc.kind, outer)
+		} else {
+			// The head is not visible (another package, a parameter): its
+			// FROM/JOIN is unknown, so no column can be judged out of scope.
+			c.nestedLinks(qc.links, outer)
+			return
+		}
+	case "InsertInto":
+		if qc.root != nil {
+			c.requiredCheck(qc.root, qc.links)
+			c.nested(qc.root, qc.links, outer)
+		} else {
+			c.nestedLinks(qc.links, outer)
+		}
 		return
 	default:
-		if isFunc(fn, "Lateral") {
+		root, links := chain(call)
+		if isFunc(c.callee(root), "Lateral") {
 			// A LATERAL subquery may be built before the query that joins it;
 			// the tables it correlates with are not known here.
 			outer = &scope{tables: map[types.Object]bool{}, unknown: true}
@@ -574,22 +818,35 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 		c.nested(root, links, outer)
 		return
 	}
-	if isFunc(fn, "Select") {
-		c.groupByCheck(root, links)
+	if qc.kind == "Select" && qc.root != nil {
+		c.groupByCheck(qc.root, qc.links)
 	}
 }
 
 // nested recurses into chains found in the arguments of a chain.
 func (c *checker) nested(root *ast.CallExpr, links []link, outer *scope) {
-	visit := func(args []ast.Expr) {
-		for _, a := range args {
+	if root != nil {
+		for _, a := range root.Args {
 			c.descend(a, outer)
 		}
 	}
-	visit(root.Args)
+	c.nestedLinks(links, outer)
+}
+
+func (c *checker) nestedLinks(links []link, outer *scope) {
 	for _, l := range links {
-		visit(l.call.Args)
+		for _, a := range l.call.Args {
+			c.descend(a, outer)
+		}
 	}
+}
+
+func isScopeKind(kind string) bool {
+	switch kind {
+	case "Select", "SelectExists", "Update", "DeleteFrom", "InsertInto":
+		return true
+	}
+	return false
 }
 
 func (c *checker) descend(e ast.Expr, outer *scope) {
@@ -598,9 +855,7 @@ func (c *checker) descend(e ast.Expr, outer *scope) {
 		if !ok {
 			return true
 		}
-		r, _ := chain(cl)
-		fn := c.callee(r)
-		if isFunc(fn, "Select") || isFunc(fn, "SelectExists") || isFunc(fn, "Update") || isFunc(fn, "DeleteFrom") || isFunc(fn, "InsertInto") {
+		if c.pgxexecExistsFromIdx(cl) >= 0 || isScopeKind(c.resolveQueryChain(cl).kind) {
 			c.chainChecks(cl, outer)
 			return false
 		}
@@ -608,10 +863,10 @@ func (c *checker) descend(e ast.Expr, outer *scope) {
 	})
 }
 
-func (c *checker) scopeCheck(root *ast.CallExpr, links []link, fn *types.Func, outer *scope) {
+func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, outer *scope) {
 	sc := outer.clone()
-	selectExists := isFunc(fn, "SelectExists")
-	if !isFunc(fn, "Select") && !selectExists && len(root.Args) > 0 {
+	selectExists := kind == "SelectExists"
+	if kind != "Select" && !selectExists && len(root.Args) > 0 {
 		if v := c.tableVar(root.Args[0]); v != nil {
 			sc.tables[v] = true
 			if c.isAliasObj(v) {
@@ -621,8 +876,21 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, fn *types.Func, o
 			sc.unknown = true
 		}
 	}
-	for _, l := range links {
+	// SelectQuery.From overwrites: only the last From of a SELECT is in
+	// effect, earlier ones (in a helper or earlier in the chain) are gone.
+	lastFrom := -1
+	if kind == "Select" || selectExists {
+		for i, l := range links {
+			if l.name == "From" {
+				lastFrom = i
+			}
+		}
+	}
+	for i, l := range links {
 		if !scopeAdders[l.name] {
+			continue
+		}
+		if l.name == "From" && lastFrom >= 0 && i != lastFrom {
 			continue
 		}
 		for _, a := range l.call.Args {
@@ -672,9 +940,7 @@ func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope)
 		ast.Inspect(a, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.CallExpr:
-				r, _ := chain(n)
-				rf := c.callee(r)
-				if isFunc(rf, "Select") || isFunc(rf, "SelectExists") || isFunc(rf, "Update") || isFunc(rf, "DeleteFrom") || isFunc(rf, "InsertInto") || c.pgxexecExistsFromIdx(n) >= 0 {
+				if isScopeKind(c.resolveQueryChain(n).kind) || c.pgxexecExistsFromIdx(n) >= 0 {
 					c.chainChecks(n, sc)
 					return false
 				}
@@ -724,6 +990,126 @@ var aggregates = map[string]bool{
 	"ArrayAgg": true, "StringAgg": true, "JSONObjectAgg": true, "JSONArrayAgg": true,
 }
 
+// isAggType reports whether t is an aggregate builder type (AggExpr or
+// OrderedAgg of package qlx, or a type embedding one). Catalog aggregates
+// of other packages (pgcat) return AggExpr, so their type says what their
+// name does not: q.AggCall, q.GroupingFn and an OrderedAgg completed with
+// WithinGroup are AggExpr values too.
+func isAggType(t types.Type) bool { return isAggTypeDepth(t, 0) }
+
+func isAggTypeDepth(t types.Type, depth int) bool {
+	if t == nil || depth > 4 {
+		return false
+	}
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return false
+	}
+	if n.Obj().Pkg().Path() == qlxPath && (n.Obj().Name() == "AggExpr" || n.Obj().Name() == "OrderedAgg") {
+		return true
+	}
+	if st, ok := n.Underlying().(*types.Struct); ok {
+		for i := 0; i < st.NumFields(); i++ {
+			if f := st.Field(i); f.Embedded() && isAggTypeDepth(f.Type(), depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// methodChain unwinds the method calls of e to their base expression
+// (a plain call, a variable, a column) and lists the method names.
+func (c *checker) methodChain(e ast.Expr) (ast.Expr, []string) {
+	cur := ast.Unparen(e)
+	var methods []string
+	for {
+		call, ok := cur.(*ast.CallExpr)
+		if !ok {
+			break
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		if fn := c.anyCallee(call); fn != nil {
+			if sig, _ := fn.Type().(*types.Signature); sig != nil && sig.Recv() == nil {
+				break // a plain function call is the base
+			}
+		} else if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok {
+			if _, isPkg := c.pass.TypesInfo.Uses[id].(*types.PkgName); isPkg {
+				break
+			}
+		}
+		methods = append(methods, sel.Sel.Name)
+		cur = ast.Unparen(sel.X)
+	}
+	return cur, methods
+}
+
+func (c *checker) hasWindowMethod(e ast.Expr) bool {
+	_, methods := c.methodChain(e)
+	for _, m := range methods {
+		if m == "Over" {
+			return true
+		}
+	}
+	return false
+}
+
+// isAggregateExpr reports whether e denotes an aggregate value: by the name
+// map above for the hand-written qlx aggregates, or by its type (AggExpr /
+// OrderedAgg) for catalog aggregates of any package, AggCall, GroupingFn and
+// WithinGroup completions. A window form (.Over(...)) is not an aggregate.
+func (c *checker) isAggregateExpr(e ast.Expr) bool {
+	if c.hasWindowMethod(e) {
+		return false
+	}
+	if isAggType(c.exprType(e)) {
+		return true
+	}
+	base, _ := c.methodChain(e)
+	if isAggType(c.exprType(base)) {
+		return true
+	}
+	if call, ok := ast.Unparen(base).(*ast.CallExpr); ok {
+		if aggregates[funcName(c, call)] {
+			return true
+		}
+		if isAggType(c.exprType(call)) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOnlyTableExpr reports whether e is a TableRef.Only() call, or a variable
+// whose single initializer is one (directly, or through copies).
+func (c *checker) isOnlyTableExpr(e ast.Expr, depth int) bool {
+	if depth > 3 || e == nil {
+		return false
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CallExpr:
+		fn := c.anyCallee(x)
+		return fn != nil && fn.Name() == "Only" && recvName(fn) == "TableRef"
+	case *ast.Ident, *ast.SelectorExpr:
+		obj := c.varObj(e)
+		if obj == nil {
+			return false
+		}
+		init := c.singleInit(obj)
+		if init == nil && !c.selReassigned(obj) {
+			init = c.pkgVarInit(obj)
+		}
+		return init != nil && c.isOnlyTableExpr(init, depth+1)
+	}
+	return false
+}
+
 func unwrapAs(e ast.Expr) ast.Expr {
 	e = ast.Unparen(e)
 	if call, ok := e.(*ast.CallExpr); ok {
@@ -748,35 +1134,30 @@ func (c *checker) groupByCheck(root *ast.CallExpr, links []link) {
 		a = ast.Unparen(a)
 		switch x := a.(type) {
 		case *ast.CallExpr:
-			if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
-				if sel.Sel.Name == "As" && len(x.Args) == 1 {
-					if col, ok := ast.Unparen(sel.X).(*ast.SelectorExpr); ok && c.isColumn(col) {
-						hasBare = true
-						bare = col
-						continue
-					}
-				}
-				if _, nested := ast.Unparen(sel.X).(*ast.CallExpr); nested {
-					// method on a call (e.g. Sum(...).As("x") or .Over(...)).
-					// FILTER does not stop an aggregate from being one:
-					// only OVER (a window function) exempts it.
-					r, ls := chain(x)
-					if aggregates[funcName(c, r)] && !hasLink(ls, "Over") {
-						hasAgg = true
-					}
-					if aggregates[funcName(c, r)] && hasLink(ls, "Over") {
-						continue
-					}
+			if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "As" && len(x.Args) == 1 {
+				if col, ok := ast.Unparen(sel.X).(*ast.SelectorExpr); ok && c.isColumn(col) {
+					hasBare = true
+					bare = col
 					continue
 				}
 			}
-			if aggregates[funcName(c, x)] {
+			// By name for the hand-written aggregates, by type for the
+			// others (catalog aggregates, AggCall, GroupingFn, WithinGroup).
+			// FILTER does not stop an aggregate from being one: only OVER
+			// (a window function) exempts it, inside isAggregateExpr.
+			if c.isAggregateExpr(x) {
 				hasAgg = true
 			}
 		case *ast.SelectorExpr:
 			if c.isColumn(x) {
 				hasBare = true
 				bare = x
+			} else if isAggType(c.exprType(x)) {
+				hasAgg = true
+			}
+		case *ast.Ident:
+			if isAggType(c.exprType(x)) {
+				hasAgg = true
 			}
 		}
 	}
@@ -840,7 +1221,23 @@ func (c *checker) isKnownTable(o types.Object) bool {
 	if c.isAliasObj(o) {
 		return true
 	}
-	return o.Parent() != nil && o.Parent().Parent() == types.Universe
+	if o.Parent() == nil || o.Parent().Parent() != types.Universe {
+		return false
+	}
+	// A package variable whose single initializer is a copy of another
+	// table (var myUsers = fx.Users, var u = Users.Only()) is that table,
+	// not a symbol of its own: tableVarDepth resolves it, and should the
+	// object itself still surface, it is not identity-known.
+	init := c.singleInit(o)
+	if init == nil && !c.selReassigned(o) {
+		init = c.pkgVarInit(o)
+	}
+	if init != nil {
+		if resolved := c.tableVarDepth(init, 1); resolved != nil && resolved != o {
+			return false
+		}
+	}
+	return true
 }
 
 // V008: INSERT rows must set every column the schema says is required.

@@ -806,16 +806,17 @@ func cmdCheck(f File, base string, out io.Writer) error {
 }
 
 // checkFingerprintVersion refuses a lock whose fingerprints were not
-// computed with the current FingerprintSQL: a v1 (pre-versioning) lock, an
-// invalid negative version, or a version newer than this binary. Comparing
-// such a lock against a live current-version schema would report every table as
-// changed, which is noise, not drift — so verify fails fast, before any
-// database work. Versions 0 (never produced by ParseLock, which marks a
-// field-less lock 1) and the current version proceed.
+// computed with the current FingerprintSQL: any older format (v1
+// pre-versioning, v2 before enum labels), an invalid negative version, or a
+// version newer than this binary. Comparing such a lock against a live
+// current-version schema would report every table as changed, which is
+// noise, not drift — so verify fails fast, before any database work.
+// Versions 0 (never produced by ParseLock, which marks a field-less lock 1)
+// and the current version proceed.
 func checkFingerprintVersion(s *catalog.Schema) error {
 	switch {
-	case s.FingerprintVersion == 1:
-		return fmt.Errorf("schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v%d (verify cannot compare across formats)", catalog.FingerprintVersionCurrent)
+	case s.FingerprintVersion > 0 && s.FingerprintVersion < catalog.FingerprintVersionCurrent:
+		return fmt.Errorf("schema.lock uses fingerprint format v%d; regenerate with `qlx gen` against your database or migrations to upgrade it to v%d (verify cannot compare across formats)", s.FingerprintVersion, catalog.FingerprintVersionCurrent)
 	case s.FingerprintVersion < 0:
 		return fmt.Errorf("schema.lock fingerprint format v%d is invalid; regenerate with `qlx gen` against your database or migrations to upgrade it to v%d (verify cannot compare across formats)", s.FingerprintVersion, catalog.FingerprintVersionCurrent)
 	case s.FingerprintVersion > catalog.FingerprintVersionCurrent:

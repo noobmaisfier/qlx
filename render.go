@@ -59,6 +59,15 @@ type builder struct {
 	winCall  bool     // the next aggNode is a window function call
 	windows  []string // named windows of the SELECT being rendered
 	noWindow int
+	// noAgg > 0 while rendering a clause that forbids aggregates
+	// (WHERE, GROUP BY, ON, SET, VALUES, RETURNING, FILTER).
+	noAgg int
+	// excluded > 0 only while rendering ON CONFLICT DO UPDATE SET / WHERE,
+	// the only place EXCLUDED.<col> may appear.
+	excluded int
+	// qualHook is the qualNode counterpart of colHook, set on probe
+	// builders for the grouping check.
+	qualHook func(qualNode)
 	// hash mode: instead of building SQL text the builder hashes it (the
 	// bytes that would have been written) and collects the argument slots.
 	// This is how a statement finds its cached rendering without rendering.

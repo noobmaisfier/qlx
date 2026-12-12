@@ -52,7 +52,7 @@ func renderReturning(b *builder, items []ReturningItem) {
 		return
 	}
 	b.write(" RETURNING ")
-	b.withoutWindow(func() {
+	b.withoutWindowAgg(func() {
 		joinParts(b, len(items), func(i int) {
 			if isTypedNil(items[i]) {
 				b.fail(fmt.Errorf("%w: nil item in RETURNING", ErrShape))
@@ -69,7 +69,7 @@ func renderWhere(b *builder, ps []Pred) bool {
 		return false
 	}
 	b.write(" WHERE ")
-	b.withoutWindow(func() { w.n.render(b) })
+	b.withoutWindowAgg(func() { w.n.render(b) })
 	return true
 }
 
@@ -409,8 +409,16 @@ func (q InsertQuery) renderRows(b *builder) bool {
 		for _, a := range r {
 			ordered[pos[a.col.name]] = a
 		}
-		b.withoutWindow(func() {
-			joinParts(b, len(ordered), func(i int) { reqNode(ordered[i].val, "INSERT value").render(b) })
+		// A VALUES expression cannot see the target table (it is not
+		// in FROM): cut its scope frame while the values render, as
+		// INSERT ... SELECT does for its source, but keep the outer
+		// scopes (a scalar subquery may still correlate with them).
+		// The assignments themselves are checked by checkAssignTable
+		// above, which does not use scopes.
+		b.withoutWindowAgg(func() {
+			b.withVisible(nil, func() {
+				joinParts(b, len(ordered), func(i int) { reqNode(ordered[i].val, "INSERT value").render(b) })
+			})
 		})
 		b.write(")")
 	}
@@ -460,21 +468,24 @@ func (q InsertQuery) renderConflict(b *builder) bool {
 		}
 		b.write(" DO UPDATE SET ")
 		whole, touched := map[string]bool{}, map[string]bool{}
-		b.withoutWindow(func() {
-			joinParts(b, len(c.sets), func(i int) {
-				if !checkAssignTable(b, q.table, c.sets[i]) {
-					return
+		// EXCLUDED.<col> is legal here and nowhere else.
+		b.withoutWindowAgg(func() {
+			b.withExcluded(func() {
+				joinParts(b, len(c.sets), func(i int) {
+					if !checkAssignTable(b, q.table, c.sets[i]) {
+						return
+					}
+					if !trackAssign(whole, touched, c.sets[i]) {
+						b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, c.sets[i].col.name))
+						return
+					}
+					c.sets[i].renderAssign(b)
+				})
+				if c.where.valid() {
+					b.write(" WHERE ")
+					c.where.n.render(b)
 				}
-				if !trackAssign(whole, touched, c.sets[i]) {
-					b.fail(fmt.Errorf("%w: column %s assigned twice", ErrShape, c.sets[i].col.name))
-					return
-				}
-				c.sets[i].renderAssign(b)
 			})
-			if c.where.valid() {
-				b.write(" WHERE ")
-				c.where.n.render(b)
-			}
 		})
 	case "select":
 		b.need(PG19, "ON CONFLICT DO SELECT")
@@ -558,7 +569,7 @@ func (q UpdateQuery) render(b *builder) {
 	q.table.renderFrom(b)
 	b.write(" SET ")
 	whole, touched := map[string]bool{}, map[string]bool{}
-	b.withoutWindow(func() {
+	b.withoutWindowAgg(func() {
 		joinParts(b, len(q.sets), func(i int) {
 			a := q.sets[i]
 			if !checkAssignTable(b, q.table, a) {

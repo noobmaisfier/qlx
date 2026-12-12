@@ -95,6 +95,44 @@ func TestMultirangeDecode(t *testing.T) {
 	}
 }
 
+// *Null[Range[T]] and *Null[Multirange[T]] implement the writers by
+// delegation: a non-null decode sets Valid and fills the inner range, a
+// NULL decode clears Valid.
+func TestNullRangeAndMultirangeWriters(t *testing.T) {
+	var n Null[Range[int32]]
+	var w RangeWriter = &n
+	fill(w, false, false, true, true, true, false, int32(1), int32(10))
+	if !n.Valid || n.V.Lower == nil || *n.V.Lower != 1 || n.V.Upper == nil || *n.V.Upper != 10 || !n.V.LowerInc || n.V.Null {
+		t.Fatalf("Null[Range] non-null: %+v valid=%v", n.V, n.Valid)
+	}
+	fill(w, false, true, false, false, false, false, nil, nil)
+	if !n.Valid || !n.V.Empty {
+		t.Fatalf("Null[Range] empty: %+v valid=%v", n.V, n.Valid)
+	}
+	fill(w, true, false, false, false, false, false, nil, nil)
+	if n.Valid {
+		t.Fatalf("Null[Range] null: %+v valid=%v, want Valid=false", n.V, n.Valid)
+	}
+
+	var nm Null[Multirange[int32]]
+	var mw MultirangeWriter = &nm
+	mw.MultirangeSetLen(1)
+	if !nm.Valid || len(nm.V) != 1 {
+		t.Fatalf("Null[Multirange] setlen: %+v valid=%v", nm.V, nm.Valid)
+	}
+	r := mw.MultirangeScanIndex(0).(*Range[int32])
+	l, u := r.RangeScanTargets()
+	*(l.(*int32)), *(u.(*int32)) = 2, 9
+	r.RangeSet(true, true, true, false, false)
+	if !nm.Valid || len(nm.V) != 1 || nm.V[0].Lower == nil || *nm.V[0].Lower != 2 || *nm.V[0].Upper != 9 {
+		t.Fatalf("Null[Multirange] element: %+v valid=%v", nm.V, nm.Valid)
+	}
+	mw.MultirangeSetNull()
+	if nm.Valid || nm.V != nil {
+		t.Fatalf("Null[Multirange] null: %+v valid=%v, want Valid=false and nil V", nm.V, nm.Valid)
+	}
+}
+
 // Value refuses the same states MarshalJSON refuses instead of dropping them.
 func TestRangeValueRefusesUnrepresentableStates(t *testing.T) {
 	lo := int32(1)

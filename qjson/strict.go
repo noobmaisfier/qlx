@@ -25,6 +25,8 @@ import (
 //	JSONInner() reflect.Type  // a transparent wrapper: Opt, Null, JSONB
 //	JSONKeys() []string       // an object with a closed set of keys: Range
 //
+// Either method may be declared on a pointer receiver.
+//
 // Any other type with its own UnmarshalJSON or UnmarshalText is opaque and is
 // not looked into, like json.RawMessage or an `any` field.
 
@@ -82,7 +84,34 @@ func computeNeedsWalk(t reflect.Type, seen map[reflect.Type]bool) bool {
 }
 
 func isWrapper(t reflect.Type) bool {
-	return t.Implements(shaperType) || t.Implements(keyedType)
+	// JSONInner/JSONKeys may sit on the pointer receiver: a *T wrapper is
+	// then a wrapper too, even though T itself does not implement them.
+	pt := reflect.PointerTo(t)
+	return t.Implements(shaperType) || t.Implements(keyedType) ||
+		pt.Implements(shaperType) || pt.Implements(keyedType)
+}
+
+// shaperOf returns a JSONInner implementation for t, instantiating *T when
+// the method is on the pointer receiver.
+func shaperOf(t reflect.Type) (shaper, bool) {
+	if s, ok := reflect.Zero(t).Interface().(shaper); ok {
+		return s, true
+	}
+	if s, ok := reflect.New(t).Interface().(shaper); ok {
+		return s, true
+	}
+	return nil, false
+}
+
+// keyedOf is shaperOf for JSONKeys.
+func keyedOf(t reflect.Type) (keyed, bool) {
+	if k, ok := reflect.Zero(t).Interface().(keyed); ok {
+		return k, true
+	}
+	if k, ok := reflect.New(t).Interface().(keyed); ok {
+		return k, true
+	}
+	return nil, false
 }
 
 // opaque reports whether t decodes itself and is not a known wrapper.
@@ -122,15 +151,15 @@ func walk(raw []byte, t reflect.Type, path string) (string, bool) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t.Implements(shaperType) {
-		inner := reflect.Zero(t).Interface().(shaper).JSONInner()
+	if s, ok := shaperOf(t); ok {
+		inner := s.JSONInner()
 		if inner == nil {
 			return "", false
 		}
 		return walk(raw, inner, path)
 	}
-	if t.Implements(keyedType) {
-		keys := reflect.Zero(t).Interface().(keyed).JSONKeys()
+	if k, ok := keyedOf(t); ok {
+		keys := k.JSONKeys()
 		ms, ok := members(raw)
 		if !ok {
 			return "", false
@@ -162,9 +191,10 @@ func walk(raw []byte, t reflect.Type, path string) (string, bool) {
 			}
 		}
 	case reflect.Map:
-		if t.Key().Kind() != reflect.String {
-			return "", false
-		}
+		// Visit the values whatever the key kind: members reports the
+		// JSON object keys as strings even for map[int]T, and an unknown
+		// key inside a wrapped value must not slip through just
+		// because the map's keys are not strings.
 		ms, ok := members(raw)
 		if !ok {
 			return "", false

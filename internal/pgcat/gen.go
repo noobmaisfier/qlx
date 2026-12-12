@@ -564,7 +564,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 	for _, w := range ws {
 		shapes[w.fn.Sig()]++
 	}
-	assignNames(ws, areaFor, func(w *wrapper) (string, string) {
+	fnParts := func(w *wrapper) (string, string) {
 		var parts []string
 		for _, a := range w.fn.Args {
 			parts = append(parts, camel(strings.TrimPrefix(a, "_")+map[bool]string{true: "Array", false: ""}[strings.HasPrefix(a, "_")]))
@@ -573,7 +573,7 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 			parts = append(parts, versionTag(w.fn.Since, w.fn.Until))
 		}
 		return camel(w.fn.Name), strings.Join(parts, "")
-	})
+	}
 
 	// ---- operators
 	var os []*wrapper
@@ -614,14 +614,18 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 		os = append(os, w)
 		res.Report.OpsWrapped++
 	}
-	assignNames(os, areaFor, func(w *wrapper) (string, string) {
+	opParts := func(w *wrapper) (string, string) {
 		o := w.op
 		suffix := camel(strings.TrimPrefix(o.Left, "_")) + camel(strings.TrimPrefix(o.Right, "_"))
 		if strings.HasPrefix(o.Left, "_") {
 			suffix = strings.Replace(suffix, camel(strings.TrimPrefix(o.Left, "_")), camel(strings.TrimPrefix(o.Left, "_"))+"Array", 1)
 		}
 		return "Op" + opName(o.Name), suffix
-	}, true)
+	}
+	// Functions and operators of one area share a package, so their names
+	// are assigned in one joint pass per area: a function and an operator
+	// that would both be called OpPlusInt4Int4 must not collide there.
+	assignNamesJoint(ws, os, areaFor, fnParts, opParts)
 
 	// ---- emit: one sub-package per area; inside it functions by first
 	// letter and operators in one file, plus the type variables it uses and a
@@ -718,24 +722,46 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 	return res, nil
 }
 
-// assignNames gives every wrapper a unique Go name. A name used once stays
-// bare; overloads get their argument types appended. forceSuffix suffixes
-// everything (operators).
-func assignNames(ws []*wrapper, areaFor func(*wrapper) string, parts func(*wrapper) (base, suffix string), force ...bool) {
-	// Names only have to be unique inside their package, so overloads are
-	// told apart per area: text.Lower and ranges.Lower both keep their bare name.
-	byArea := map[string][]*wrapper{}
-	for _, w := range ws {
+// assignNamesJoint gives every function and operator wrapper a unique Go
+// name inside its area package. The two kinds are named in one pass per
+// area over a shared used-set — functions first, with their historical
+// rules (a name used once stays bare; overloads get their argument types
+// appended), then operators, always suffixed — so a name like
+// OpPlusInt4Int4 that a function and an operator would both take is given
+// to the function and the operator is renumbered, instead of two
+// declarations colliding in one package. Names only have to be unique
+// inside their package, so overloads are told apart per area:
+// text.Lower and ranges.Lower both keep their bare name.
+func assignNamesJoint(fns, ops []*wrapper, areaFor func(*wrapper) string, fnParts, opParts func(*wrapper) (base, suffix string)) {
+	byAreaF := map[string][]*wrapper{}
+	for _, w := range fns {
 		a := areaFor(w)
-		byArea[a] = append(byArea[a], w)
+		byAreaF[a] = append(byAreaF[a], w)
 	}
+	byAreaO := map[string][]*wrapper{}
+	for _, w := range ops {
+		a := areaFor(w)
+		byAreaO[a] = append(byAreaO[a], w)
+	}
+	seen := map[string]bool{}
 	var areas []string
-	for a := range byArea {
-		areas = append(areas, a)
+	for a := range byAreaF {
+		if !seen[a] {
+			seen[a] = true
+			areas = append(areas, a)
+		}
+	}
+	for a := range byAreaO {
+		if !seen[a] {
+			seen[a] = true
+			areas = append(areas, a)
+		}
 	}
 	sort.Strings(areas)
 	for _, a := range areas {
-		assignNamesIn(byArea[a], parts, force...)
+		used := map[string]bool{}
+		assignNamesIn(byAreaF[a], fnParts, used)
+		assignNamesIn(byAreaO[a], opParts, used, true)
 	}
 }
 
@@ -755,13 +781,15 @@ func versionTag(since, until int) string {
 	return ""
 }
 
-func assignNamesIn(ws []*wrapper, parts func(*wrapper) (base, suffix string), force ...bool) {
+func assignNamesIn(ws []*wrapper, parts func(*wrapper) (base, suffix string), used map[string]bool, force ...bool) {
 	groups := map[string][]*wrapper{}
 	for _, w := range ws {
 		b, _ := parts(w)
 		groups[b] = append(groups[b], w)
 	}
-	used := map[string]bool{}
+	if used == nil {
+		used = map[string]bool{}
+	}
 	// A set-returning wrapper also emits <Name>Columns and <Name>Cols
 	// (emitOutCols): those symbols are reserved up front, from each
 	// wrapper's preliminary name, so a function actually called e.g.
@@ -871,7 +899,11 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 		name += "N"
 	}
 	var params, args []string
-	taken := map[string]bool{"qlx": true, "qt": true}
+	// Predeclared identifiers a parameter must not shadow: variadic bodies
+	// call append (a parameter named append would capture it in its own
+	// body), and the other builtins are reserved with it, as in codegen's
+	// shadowed set, so no parameter ever takes a builtin's name.
+	taken := map[string]bool{"qlx": true, "qt": true, "append": true, "len": true, "cap": true, "make": true, "new": true, "copy": true}
 	// Package names the body can mention (time, netip, uuid, json, pgtype...)
 	// must not be shadowed by a parameter either.
 	for _, im := range w.ret.imports {

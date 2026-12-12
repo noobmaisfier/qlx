@@ -44,8 +44,14 @@ func list(c *pgxexec.Client, tx *pgxexec.Tx, w qpage.Window) {
 	//qlx:ignore a fixed order is wanted here
 	c.Page(nil, q.Select(Users.ID, Users.CreatedAt).From(Users).OrderBy(Users.ID.Asc()), ok, nil)
 
-	base := q.Select(Users.ID, Users.CreatedAt).From(Users).OrderBy(Users.ID.Asc())
-	c.Page(nil, base, ok, nil) // a SELECT held in a variable is not followed
+	base := q.Select(Users.ID, Users.CreatedAt).From(Users).OrderBy(Users.ID.Asc()) // want `V032 OrderBy on the SELECT given to Page`
+	c.Page(nil, base, ok, nil)
+
+	c.Page(nil, limitedBase(), ok, nil)
+}
+
+func limitedBase() q.SelectQuery {
+	return q.Select(Users.ID, Users.CreatedAt).From(Users).Limit(3) // want `V032 Limit on the SELECT given to Page`
 }
 
 type nullableKeyRow struct {

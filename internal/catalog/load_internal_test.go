@@ -92,7 +92,8 @@ func TestParseFingerprintsDuplicateKeyIsAnError(t *testing.T) {
 // A pre-versioning lock (no fingerprint_version field, version 0) must still
 // verify: Lock() omits the zero field, so the canonical body — and hash —
 // recompute identically to the old lock. ParseLock marks it legacy (1) only
-// after the hash validates. A live (version 2) lock round-trips as 2.
+// after the hash validates. A live (current-version) lock round-trips as
+// the current version.
 func TestParseLockLegacyVersionZeroStillVerifies(t *testing.T) {
 	old := &Schema{Version: 180000, Schemas: []string{"public"}}
 	lock, err := old.Lock()
@@ -118,8 +119,8 @@ func TestParseLockLegacyVersionZeroStillVerifies(t *testing.T) {
 	if sealed.FingerprintVersion != FingerprintVersionCurrent {
 		t.Errorf("sealed live schema version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
 	}
-	if !strings.Contains(string(lock2), `"fingerprint_version": 2`) {
-		t.Errorf("live lock must carry fingerprint_version 2:\n%s", lock2)
+	if !strings.Contains(string(lock2), `"fingerprint_version": 3`) {
+		t.Errorf("live lock must carry fingerprint_version 3:\n%s", lock2)
 	}
 	again, err := ParseLock(lock2)
 	if err != nil {
@@ -146,8 +147,8 @@ func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
 	if sealed.FingerprintVersion != FingerprintVersionCurrent {
 		t.Errorf("sealed version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
 	}
-	if !strings.Contains(string(lock), `"fingerprint_version": 2`) {
-		t.Errorf("sealed lock must carry fingerprint_version 2:\n%s", lock)
+	if !strings.Contains(string(lock), `"fingerprint_version": 3`) {
+		t.Errorf("sealed lock must carry fingerprint_version 3:\n%s", lock)
 	}
 	back, err := ParseLock(lock)
 	if err != nil {
@@ -160,7 +161,8 @@ func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
 
 // The fingerprint encoding is length-prefixed (octet_length(v) || ':' ||
 // v at every level), never chr(30)/chr(31)-separated, and it hashes the
-// ON UPDATE action, exclusion operators/opclasses and NULLS NOT DISTINCT.
+// ON UPDATE action, exclusion operators/opclasses, NULLS NOT DISTINCT and
+// (version 3) enum labels in enumsortorder.
 // It keeps exactly one $1::text[] parameter (Load substitutes the schema
 // array textually; pgxexec binds it) and the md5 32-hex output that
 // parseFingerprints depends on.
@@ -177,6 +179,9 @@ func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
 		"pg_am",
 		"indnullsnotdistinct",
 		"contype IN ('p', 'u', 'f', 'x')",
+		"pg_enum",
+		"enumlabel",
+		"enumsortorder",
 	} {
 		if !strings.Contains(FingerprintSQL, want) {
 			t.Errorf("FingerprintSQL missing %q", want)
