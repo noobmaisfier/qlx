@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 	"github.com/noobmaisfier/qlx/internal/pgtool"
 )
 
@@ -151,7 +152,7 @@ func applyViewNullability(c pgtool.Conn, s *Schema) error {
 	proven := inferViewNotNull(f)
 	byName := map[string]viewDef{}
 	for _, v := range f.Views {
-		byName[v.Schema+"."+v.Name] = v
+		byName[fpkey.Key(v.Schema, v.Name)] = v
 	}
 	base := map[[2]int64]attrFact{}
 	for _, a := range f.Attrs {
@@ -162,7 +163,7 @@ func applyViewNullability(c pgtool.Conn, s *Schema) error {
 		if t.Kind != "v" && t.Kind != "m" {
 			continue
 		}
-		v := byName[t.Schema+"."+t.Name]
+		v := byName[fpkey.Key(t.Schema, t.Name)]
 		cols := proven[v.OID]
 		writable := map[int]bool{}
 		for _, n := range v.Writable {

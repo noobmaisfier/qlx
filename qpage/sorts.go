@@ -2,6 +2,7 @@ package qpage
 
 import (
 	"crypto/sha256"
+	"encoding"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -264,6 +265,9 @@ func newSorts[R any](opts []Option) (*SortSet[R], error) {
 			if isNullType(k.typ) {
 				return fmt.Errorf("qpage: sort %q: %s is nullable (%s); a key must be NOT NULL", ns.name, k.col, k.typ)
 			}
+			if !keyRoundTrips(k.typ) {
+				return fmt.Errorf("qpage: sort %q: %s does not survive the cursor: JSON cannot carry all of it (an unexported struct field, an interface...); use a scalar key or a type with MarshalJSON/UnmarshalJSON", ns.name, k.typ)
+			}
 			if cols != nil {
 				sd.keys = append(sd.keys, k) // the position is known once the SELECT is
 				return nil
@@ -321,6 +325,8 @@ func sortSetSig(sorts []*sortDef) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// isNullType reports whether a key type can hold SQL NULL: a pointer, a qt
+// Null/Opt, a database/sql Null*, or a pgtype with a Valid field.
 func isNullType(t reflect.Type) bool {
 	if t.Kind() == reflect.Pointer {
 		return true
@@ -336,6 +342,47 @@ func isNullType(t reflect.Type) bool {
 		if f, ok := t.FieldByName("Valid"); ok && f.Type.Kind() == reflect.Bool {
 			return true
 		}
+	}
+	return false
+}
+
+var (
+	jsonMarshaler   = reflect.TypeFor[json.Marshaler]()
+	jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
+	textMarshaler   = reflect.TypeFor[encoding.TextMarshaler]()
+	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+)
+
+// keyRoundTrips reports whether a value of t survives the cursor: Page stores
+// each key value with json.Marshal (marshalKeyValue) and Window decodes it with
+// json.Unmarshal into the same type. A struct with an unexported field would
+// come back with that field zeroed, and the keyset predicate would then page
+// from a value that is not the last row's. Types with their own JSON or text
+// methods are trusted (they define the round trip), scalars and containers of
+// round-tripping types are fine, anything else (an interface, a func...) is not.
+func keyRoundTrips(t reflect.Type) bool {
+	pt := reflect.PointerTo(t)
+	if t.Implements(jsonMarshaler) && pt.Implements(jsonUnmarshaler) ||
+		t.Implements(textMarshaler) && pt.Implements(textUnmarshaler) {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64:
+		return true
+	case reflect.Slice, reflect.Array, reflect.Pointer:
+		return keyRoundTrips(t.Elem())
+	case reflect.Map:
+		return t.Key().Kind() == reflect.String && keyRoundTrips(t.Elem())
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			if f := t.Field(i); !f.IsExported() || !keyRoundTrips(f.Type) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }

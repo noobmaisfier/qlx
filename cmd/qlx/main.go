@@ -28,6 +28,7 @@ import (
 
 	"github.com/noobmaisfier/qlx/internal/catalog"
 	"github.com/noobmaisfier/qlx/internal/codegen"
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 	"github.com/noobmaisfier/qlx/internal/miniyaml"
 	"github.com/noobmaisfier/qlx/internal/pgtool"
 )
@@ -851,11 +852,11 @@ func cmdVerify(f File, base string, out io.Writer) error {
 	}
 	have := map[string]string{}
 	for _, t := range live.Tables {
-		have[t.Schema+"."+t.Name] = t.Fingerprint
+		have[fpkey.Key(t.Schema, t.Name)] = t.Fingerprint
 	}
 	var bad []string
 	for _, t := range s.Tables {
-		k := t.Schema + "." + t.Name
+		k := fpkey.Key(t.Schema, t.Name)
 		switch got, ok := have[k]; {
 		case !ok:
 			bad = append(bad, k+": missing from the database")

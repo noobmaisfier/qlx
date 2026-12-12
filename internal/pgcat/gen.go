@@ -871,7 +871,17 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 		name += "N"
 	}
 	var params, args []string
-	taken := map[string]bool{}
+	taken := map[string]bool{"qlx": true, "qt": true}
+	// Package names the body can mention (time, netip, uuid, json, pgtype...)
+	// must not be shadowed by a parameter either.
+	for _, im := range w.ret.imports {
+		taken[importName(im)] = true
+	}
+	for _, p := range w.params {
+		for _, im := range p.imports {
+			taken[importName(im)] = true
+		}
+	}
 	// A parameter may not shadow a type parameter (a PG argument named
 	// "e" would collide with the generated [E any]), the generated
 	// variadic parameter, or a package-level pgX type variable the
@@ -1071,6 +1081,15 @@ func emitOutCols(b *bytes.Buffer, w *wrapper, name string, imports map[string]bo
 // variadicTypeVar names the PgType of the element of a VARIADIC T[] parameter.
 func variadicTypeVar(w *wrapper) string {
 	return "pg" + camel(strings.TrimPrefix(w.fn.Args[len(w.fn.Args)-1], "_"))
+}
+
+// importName is the package name an import path is referred to by in the
+// generated code: Go's default is the last path element.
+func importName(path string) string {
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[i+1:]
+	}
+	return path
 }
 
 // typeVar names the package-level PgType for argument i (see typesFile).

@@ -37,14 +37,15 @@ func Pretty(sql string) string {
 			}
 			out.WriteString(sql[i:min(j+1, n)])
 			i = j + 1
-		case c == '\'' || (c == 'E' && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isWord(sql[i-1]))):
+		case c == '\'' || ((c == 'E' || c == 'e') && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isWord(sql[i-1]))):
 			j := i
-			if c == 'E' {
+			escMode := c == 'E' || c == 'e'
+			if escMode {
 				j++
 			}
 			j++ // opening quote
 			for j < n {
-				if sql[j] == '\\' && c == 'E' {
+				if sql[j] == '\\' && escMode {
 					j += 2
 					continue
 				}
@@ -59,6 +60,25 @@ func Pretty(sql string) string {
 			}
 			out.WriteString(sql[i:min(j+1, n)])
 			i = j + 1
+		case c == '$':
+			// Dollar-quoted string: $tag$ ... $tag$ (the tag is empty or
+			// identifier-like and cannot start with a digit, so $1 stays a
+			// parameter). Its content is copied verbatim.
+			j := i + 1
+			for j < n && isWord(sql[j]) {
+				j++
+			}
+			if j < n && sql[j] == '$' && (j == i+1 || !(sql[i+1] >= '0' && sql[i+1] <= '9')) {
+				tag := sql[i : j+1]
+				if end := strings.Index(sql[j+1:], tag); end >= 0 {
+					stop := j + 1 + end + len(tag)
+					out.WriteString(sql[i:stop])
+					i = stop
+					continue
+				}
+			}
+			out.WriteByte(c)
+			i++
 		case c == '(':
 			depth++
 			out.WriteByte(c)

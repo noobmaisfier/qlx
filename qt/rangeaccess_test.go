@@ -94,3 +94,24 @@ func TestMultirangeDecode(t *testing.T) {
 		t.Fatal("scan index type must be a *Range")
 	}
 }
+
+// Value refuses the same states MarshalJSON refuses instead of dropping them.
+func TestRangeValueRefusesUnrepresentableStates(t *testing.T) {
+	lo := int32(1)
+	for _, r := range []Range[int32]{
+		{Null: true, Lower: &lo},
+		{Empty: true, Upper: &lo},
+		{LowerInc: true},
+		{UpperInc: true},
+	} {
+		if v, err := r.Value(); err == nil {
+			t.Errorf("%+v.Value() = %v, want an error", r, v)
+		}
+	}
+	if v, err := (Range[int32]{Lower: &lo, LowerInc: true}).Value(); err != nil || v != `["1",)` {
+		t.Errorf("valid range: %v %v", v, err)
+	}
+	if _, err := (Multirange[int32]{{LowerInc: true}}).Value(); err == nil {
+		t.Error("multirange with an unbounded inclusive bound must be refused")
+	}
+}

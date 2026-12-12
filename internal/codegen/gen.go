@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/noobmaisfier/qlx/internal/fpkey"
+
 	"github.com/noobmaisfier/qlx/internal/catalog"
 )
 
@@ -189,6 +191,9 @@ func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 	if err := checkFingerprintVersion(s); err != nil {
 		return nil, err
 	}
+	if err := checkConfigNames(s, cfg); err != nil {
+		return nil, err
+	}
 	if err := checkNotNull(s, cfg.NotNull); err != nil {
 		return nil, err
 	}
@@ -221,7 +226,7 @@ func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 		}
 		g := newTableGen(m, nm, t, multiSchema, cfg.JSONTypes)
 		g.all = byKey
-		byKey[t.Schema+"."+t.Name] = g
+		byKey[fpkey.Key(t.Schema, t.Name)] = g
 		gens = append(gens, g)
 	}
 	if nm.err != nil {

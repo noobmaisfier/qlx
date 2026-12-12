@@ -607,3 +607,31 @@ func TestOverrideWithResolverQualifiedMapKey(t *testing.T) {
 		t.Errorf("override imports = %v, want [example.com/app/model example.com/other]", g.imports)
 	}
 }
+
+// Two relations whose qualified names are the same string ("a.b"."c" and
+// "a"."b.c") must not share an ID space: the text form of one table's id
+// would then be accepted as the other's.
+func TestIDSpacesAreDistinctForDottedNames(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types:   []catalog.Type{{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"}},
+		Tables: []catalog.Table{
+			{Schema: "a.b", Name: "c", Kind: "r", Columns: []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}}, PrimaryKey: []string{"id"}},
+			{Schema: "a", Name: "b.c", Kind: "r", Columns: []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}}, PrimaryKey: []string{"id"}},
+		},
+	}
+	cfg := Config{Package: "db", Schemas: []string{"a.b", "a"}, IDs: "string"}
+	m := newMapper(s, cfg, func(string) {})
+	nm := newNamer(cfg)
+	i1 := m.idFor(nm, s.Tables[0], "id", 0)
+	i2 := m.idFor(nm, s.Tables[1], "id", 0)
+	if i1 == nil || i2 == nil {
+		t.Fatalf("idFor returned nil: %v %v", i1, i2)
+	}
+	if i1.space == i2.space {
+		t.Errorf("two relations share the ID space %q", i1.space)
+	}
+	if i1.marker == i2.marker || i1.alias == i2.alias {
+		t.Errorf("two relations share ID names: %q/%q and %q/%q", i1.marker, i1.alias, i2.marker, i2.alias)
+	}
+}

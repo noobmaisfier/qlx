@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/noobmaisfier/qlx/internal/catalog"
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 )
 
 type colGen struct {
@@ -145,7 +146,7 @@ func (g *tableGen) emit(f *file, nm *namer) {
 	}
 
 	// ID space, when this table owns one.
-	if info := g.m.idInfos[t.Schema+"."+t.Name]; info != nil && info.owner == t.Schema+"."+t.Name {
+	if info := g.m.idInfos[fpkey.Key(t.Schema, t.Name)]; info != nil && info.owner == fpkey.Key(t.Schema, t.Name) {
 		f.p("// %s identifies the id space of %s.%s: the key that derives its text form.\ntype %s struct{}\n\n", info.marker, t.Schema, t.Name, info.marker)
 		f.p("// IDSpace implements qt.IDSpace.\nfunc (%s) IDSpace() string { return %q }\n\n", info.marker, info.space)
 		f.p("// %s is the id of a %s.%s row: an integer in the database, an opaque\n// string in JSON, URLs and logs (see qt.ID; set the key with qt.SetIDKey).\ntype %s = qt.ID[%s]\n\n", info.alias, t.Schema, t.Name, info.alias, info.marker)
@@ -319,7 +320,7 @@ func (g *tableGen) emitForeignKeys(f *file, nm *namer) {
 		if k.Type != "f" || len(k.Columns) == 0 || len(k.Columns) != len(k.RefColumns) {
 			continue
 		}
-		ref := g.all[k.RefSchema+"."+k.RefTable]
+		ref := g.all[fpkey.Key(k.RefSchema, k.RefTable)]
 		if ref == nil {
 			continue
 		}

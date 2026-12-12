@@ -2,8 +2,10 @@ package codegen
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/noobmaisfier/qlx/internal/catalog"
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 )
 
 // idInfo names the ID type of one table: the marker that identifies its id
@@ -24,6 +26,56 @@ func newMapper(s *catalog.Schema, cfg Config, warn func(string)) *mapper {
 	}
 	m.notNull = viewNotNull(s, cfg.NotNull)
 	return m
+}
+
+// checkConfigNames refuses a dotted config entry that names more than one
+// relation (or one relation's column): a quoted identifier may itself contain
+// a dot, so "a.b.c" is both schema "a.b" table "c" and schema "a" table "b.c".
+// The entry is one string, so it cannot say which was meant, and applying it to
+// both would silently give one of them the wrong type or nullability. Bare
+// "table" and "table.column" forms are left alone: matching several schemas is
+// their documented meaning.
+func checkConfigNames(s *catalog.Schema, cfg Config) error {
+	for _, e := range cfg.Exclude {
+		var hits []string
+		for _, t := range s.Tables {
+			if e == t.Schema+"."+t.Name {
+				hits = append(hits, t.Schema+"."+t.Name)
+			}
+		}
+		if len(hits) > 1 {
+			return fmt.Errorf("config: exclude %q matches %s: a quoted name contains a dot, so one entry cannot say which; rename one of them", e, strings.Join(hits, " and "))
+		}
+	}
+	checkColumnEntry := func(what, e string) error {
+		seen := map[string]bool{}
+		for _, t := range s.Tables {
+			pre := t.Schema + "." + t.Name + "."
+			if !strings.HasPrefix(e, pre) {
+				continue
+			}
+			for _, c := range t.Columns {
+				if c.Name == e[len(pre):] {
+					seen[fpkey.Key(t.Schema, t.Name)] = true
+				}
+			}
+		}
+		if len(seen) > 1 {
+			return fmt.Errorf("config: %s %q matches a column of several relations: a quoted name contains a dot, so one entry cannot say which; rename one of them", what, e)
+		}
+		return nil
+	}
+	for _, e := range cfg.NotNull {
+		if err := checkColumnEntry("not_null", e); err != nil {
+			return err
+		}
+	}
+	for e := range cfg.JSONTypes {
+		if err := checkColumnEntry("json_types", e); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // viewNotNull resolves the not_null entries to "schema.view.column" keys of
@@ -124,7 +176,9 @@ func (m *mapper) idFor(nm *namer, t catalog.Table, col string, depth int) *idInf
 		}
 	}
 	if len(t.PrimaryKey) == 1 && t.PrimaryKey[0] == col {
-		key := t.Schema + "." + t.Name
+		// The injective relation key, not "schema.table": a quoted name may
+		// contain a dot, and two relations must never share an ID space.
+		key := fpkey.Key(t.Schema, t.Name)
 		if info, ok := m.idInfos[key]; ok {
 			return info
 		}

@@ -95,11 +95,42 @@ func (m *Multirange[T]) MultirangeSetLen(n int)        { *m = make(Multirange[T]
 func (m *Multirange[T]) MultirangeScanIndex(i int) any { return &(*m)[i] }
 func (m *Multirange[T]) MultirangeScanIndexType() any  { return &Range[T]{} }
 
+// checkRange refuses the states with no text form, exactly as MarshalJSON (and
+// UnmarshalJSON) does: an inclusive bound on an unbounded side, and bounds on a
+// NULL or empty range. Value and the multirange text form would otherwise drop
+// them silently.
+func checkRange[T any](r Range[T]) error {
+	if r.Lower == nil && r.LowerInc {
+		return fmt.Errorf("qt: range lower bound is inclusive but unbounded")
+	}
+	if r.Upper == nil && r.UpperInc {
+		return fmt.Errorf("qt: range upper bound is inclusive but unbounded")
+	}
+	if (r.Null || r.Empty) && (r.Lower != nil || r.Upper != nil) {
+		if r.Null {
+			return fmt.Errorf("qt: range is null but has bounds")
+		}
+		return fmt.Errorf("qt: range is empty but has bounds")
+	}
+	return nil
+}
+
+func rangeText[T any](r Range[T]) (string, error) {
+	if err := checkRange(r); err != nil {
+		return "", err
+	}
+	lo, up := r.RangeBounds()
+	return pgtext.RangeLiteral(r.Empty, lo, up, r.LowerInc, r.UpperInc)
+}
+
 // Value implements driver.Valuer with the range's text form, which is what a
 // connection without type information (pgx's simple protocol, database/sql)
 // needs. A binary-protocol pgx connection never calls it: the codec for the
 // range type is chosen from the server's OID.
 func (r Range[T]) Value() (driver.Value, error) {
+	if err := checkRange(r); err != nil {
+		return nil, err
+	}
 	if r.Null {
 		return nil, nil
 	}
@@ -120,18 +151,11 @@ func (m Multirange[T]) Value() (driver.Value, error) {
 		if r.Null {
 			return nil, fmt.Errorf("qt: multirange element %d is NULL", i)
 		}
-		s, err := pgtext.RangeLiteral(r.Empty, boundAny(r.Lower), boundAny(r.Upper), r.LowerInc, r.UpperInc)
+		s, err := rangeText(r)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("qt: multirange element %d: %w", i, err)
 		}
 		parts[i] = s
 	}
 	return "{" + strings.Join(parts, ",") + "}", nil
-}
-
-func boundAny[T any](p *T) any {
-	if p == nil {
-		return nil
-	}
-	return *p
 }

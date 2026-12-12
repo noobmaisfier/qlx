@@ -139,3 +139,15 @@ func TestCachePanicInBuildReleasesWaiters(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Dollar-quoted strings and lower-case escape strings are literals: their
+// content must survive Pretty untouched.
+func TestPrettyKeepsDollarQuotedAndEscapeStrings(t *testing.T) {
+	in := `SELECT $$a SELECT b$$, $tag$c FROM d$tag$, e'it\'s SELECT', $1 FROM t`
+	got := q.Pretty(in)
+	for _, want := range []string{`$$a SELECT b$$`, `$tag$c FROM d$tag$`, `e'it\'s SELECT'`, `$1`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Pretty changed %q:\n%s", want, got)
+		}
+	}
+}

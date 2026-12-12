@@ -373,6 +373,7 @@ func TestGenerateNameCollisions(t *testing.T) {
 		{Name: "foo_cols", Args: []string{"text"}, ArgNames: []string{"a"}, Ret: "text", Volatility: "i"},
 		{Name: "poly", Args: []string{"anyelement"}, ArgNames: []string{"E"}, Ret: "anyelement", Volatility: "i", Strict: true},
 		{Name: "varargs", Args: []string{"text", "any"}, ArgNames: []string{"rest", "rest"}, Ret: "int4", Volatility: "i", Variadic: true},
+		{Name: "shadow", Args: []string{"text", "timestamptz"}, ArgNames: []string{"qlx", "time"}, Ret: "timestamptz", Volatility: "i", Strict: true},
 	}}
 	res, err := pgcat.Generate(l, "pgfn")
 	if err != nil {
@@ -400,6 +401,12 @@ func TestGenerateNameCollisions(t *testing.T) {
 	}
 	if strings.Contains(s, "rest qlx.Operand[string]") {
 		t.Error("parameter rest collides with the generated variadic rest")
+	}
+	if strings.Contains(s, "(qlx qlx.Operand") || strings.Contains(s, " time qlx.Operand") {
+		t.Error("parameter shadows the qlx package or an imported package used by the body")
+	}
+	if !strings.Contains(s, "qlx_ qlx.Operand") || !strings.Contains(s, "time_ qlx.Operand") {
+		t.Error("renamed shadow parameters qlx_/time_ missing")
 	}
 }
 

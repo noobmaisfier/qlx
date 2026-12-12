@@ -19,6 +19,11 @@ code that compiled, or produced a value, before behave differently.
   unsupported instead of emitting code with different semantics or code
   that does not compile. Locking clauses (`FOR UPDATE OF schema.table`)
   now match on schema as well as name.
+- **ID text forms change for a relation whose schema or name contains a
+  dot**: the ID space string is now an injective relation key instead of
+  `schema.table`, so `"a.b"."c"` and `"a"."b.c"` no longer share one
+  space (and one table's id text was accepted as the other's). Ordinary
+  names are unchanged; re-issue ids/links of such tables.
 
 ### Fixed
 
@@ -44,8 +49,15 @@ code that compiled, or produced a value, before behave differently.
   enforces, instead of issuing a cursor the next request must reject.
 - Fingerprint keys are injective for quoted names containing a dot
   (length-prefixed form; ordinary `schema.table` keys unchanged).
+- Relation identity in generated code is keyed by the same injective
+  encoding as the fingerprint keys, not by `schema.table`: ID spaces,
+  foreign-key targets, view facts and `qlx verify` can no longer confuse
+  `"a.b"."c"` with `"a"."b.c"`. A dotted `exclude`, `json_types` or
+  `not_null` entry that matches two relations is refused instead of
+  silently applied to both.
 - A column named `table_ref` and a table named `spec` no longer generate
-  uncompilable code.
+  uncompilable code, and a `pgcat` wrapper renames a PostgreSQL argument
+  that would shadow `qlx`, `qt` or a package its generated body imports.
 - `pgcat` records version-presence holes as one entry per contiguous run
   instead of a single range covering versions that lack the entry.
 - `qlxvet`: JSON columns scan into string/`[]byte`/`json.RawMessage`/
@@ -60,6 +72,12 @@ code that compiled, or produced a value, before behave differently.
   reported (V003); `One[any]` over several columns is reported, and
   text/`bytea` columns scan into `qt.JSONB` without a finding.
 - `planadvice.On` takes a typed-nil table without dereferencing it.
+- `qt.Range.Value` and `qt.Multirange.Value` refuse the states
+  `MarshalJSON` already refuses (an inclusive bound on an unbounded side,
+  bounds on a NULL or empty range) instead of dropping them;
+  `qlx.Pretty` keeps dollar-quoted and lower-case `e'…'` strings verbatim;
+  `qpage` refuses a sort key type whose JSON cursor form cannot carry it
+  (a struct with unexported fields, an interface).
 - Tooling: `regress` statement splitting honours `E'…'` escapes,
   `miniyaml` accepts trailing commas and the `...` end marker and
   rejects empty inline elements (`[,]`, `[1,,2]`) instead of producing
