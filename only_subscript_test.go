@@ -34,6 +34,7 @@ func TestOnlyRendersWherePostgreSQLAcceptsIt(t *testing.T) {
 		{"merge", q.Merge(Users.Only()).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenDelete(), `MERGE INTO ONLY "public"."users"`},
 		{"lock", q.LockTable(q.LockShare, false, Users.Only()), `LOCK TABLE ONLY "public"."users"`},
 		{"tablesample", q.Select(Users.ID).From(Users.Only().TableSample(q.System(10))), `FROM ONLY "public"."users" TABLESAMPLE SYSTEM`},
+		{"tablesample aliased", q.Select(Users.As("u").ID).From(Users.As("u").Only().TableSample(q.System(10))), `FROM ONLY "public"."users" AS "u" TABLESAMPLE SYSTEM`},
 	}
 	for _, c := range cases {
 		sql, _, err := q.SQL(d, c.st)
@@ -109,6 +110,23 @@ func TestSubscriptAssignments(t *testing.T) {
 	}
 	if _, err := q.Render(d, q.Update(docs).Set(tags.At(1).ToIf(qt.Unset[string]())).Where(doc.Eq(1))); !errors.Is(err, q.ErrShape) {
 		t.Errorf("ToIf unset leaves no assignment: got %v, want ErrShape", err)
+	}
+
+	// Element and slice expressions, and a slice set conditionally.
+	label := q.NewTextCol[string](docs, "label")
+	if sql, _, err := q.SQL(d, q.Update(docs).Set(tags.At(1).ToX(label)).Where(doc.Eq(1))); err != nil || !strings.Contains(sql, `"tags"[$1::int4] = "docs"."label"`) {
+		t.Errorf("element ToX: %q %v", sql, err)
+	}
+	if sql, _, err := q.SQL(d, q.Update(docs).Set(tags.Slice(1, 2).ToX(tags)).Where(doc.Eq(1))); err != nil || !strings.Contains(sql, `"tags"[$1::int4:$2::int4] = "docs"."tags"`) {
+		t.Errorf("slice ToX: %q %v", sql, err)
+	}
+	if sql, _, err := q.SQL(d, q.Update(docs).Set(tags.Slice(1, 2).ToIf(qt.Of([]string{"a"}))).Where(doc.Eq(1))); err != nil || !strings.Contains(sql, `"tags"[$1::int4:$2::int4] = $3`) {
+		t.Errorf("slice ToIf set: %q %v", sql, err)
+	}
+	// A nil slice is SQL NULL, which PostgreSQL ignores for a slice
+	// assignment: refused rather than silently doing nothing.
+	if _, err := q.Render(d, q.Update(docs).Set(tags.Slice(1, 2).To(nil)).Where(doc.Eq(1))); !errors.Is(err, q.ErrShape) {
+		t.Errorf("slice To(nil): got %v, want ErrShape", err)
 	}
 
 	// The other assignment lists accept it too.

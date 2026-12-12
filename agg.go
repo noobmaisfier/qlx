@@ -601,7 +601,7 @@ type int4ArgNode struct{ n int64 }
 
 func (a int4ArgNode) render(b *builder) {
 	if a.n < math.MinInt32 || a.n > math.MaxInt32 {
-		b.fail(fmt.Errorf("%w: offset %d overflows int32", ErrParams, a.n))
+		b.fail(fmt.Errorf("%w: integer argument %d overflows int32", ErrParams, a.n))
 		return
 	}
 	b.arg(int32(a.n))

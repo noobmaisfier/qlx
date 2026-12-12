@@ -506,8 +506,10 @@ func (c *conv) subscriptIndex(n any, at map[string]any) (int, error) {
 
 // assignSubscript renders SET col[i] = v, col[i:j] = v or col[i] = NULL.
 func (c *conv) assignSubscript(b binding, col codegen.ColumnName, ind []any, n any, at map[string]any) (string, error) {
-	if !strings.HasPrefix(col.GoType, "[]") {
-		return "", c.unsupported(at, "subscripted assignment to the non-array column "+col.SQL+" ("+col.GoType+")", "")
+	// Family, not the Go type: bytea is []byte but is not an array (its
+	// generated col is a Col[[]byte] without At/Slice).
+	if col.Family != "array" || !strings.HasPrefix(col.GoType, "[]") {
+		return "", c.unsupported(at, "subscripted assignment to the non-array column "+col.SQL+" ("+col.GoType+")", "PostgreSQL refuses to subscript this type too")
 	}
 	elemT := col.GoType[2:]
 	if len(ind) != 1 {

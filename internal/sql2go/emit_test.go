@@ -581,6 +581,13 @@ func TestOnlyIsEmitted(t *testing.T) {
 	if !strings.Contains(norm(r.Code), "Update(Users.Only())") {
 		t.Errorf("update target:\n%s\nlacks Update(Users.Only())", r.Code)
 	}
+	// An alias keeps ONLY on the table: From(u.Only()), columns still u.X.
+	rngA := rv("users", "u")["RangeVar"].(m)
+	delete(rngA, "inh")
+	r = must(t, m{"SelectStmt": m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{m{"RangeVar": rngA}}}})
+	if !strings.Contains(norm(r.Code), "From(u.Only())") {
+		t.Errorf("aliased ONLY:\n%s\nlacks From(u.Only())", r.Code)
+	}
 	// INSERT has no ONLY in PostgreSQL's grammar.
 	_, err := conv1(t, m{"InsertStmt": m{"relation": rng,
 		"cols":       []any{m{"ResTarget": m{"name": "email"}}},
@@ -596,12 +603,14 @@ func TestOnlyIsEmitted(t *testing.T) {
 func TestSubscriptedAssignment(t *testing.T) {
 	sch := schema()
 	sch[0].Columns = append(sch[0].Columns,
-		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true})
-	set := func(ind []any, v any) m {
+		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true},
+		codegen.ColumnName{SQL: "payload", Field: "Payload", Family: "col", GoType: "[]byte", Nullable: true})
+	setCol := func(name string, ind []any, v any) m {
 		return m{"UpdateStmt": m{"relation": flat(rv("users", "")),
-			"targetList":  []any{m{"ResTarget": m{"name": "tags", "indirection": ind, "val": v}}},
+			"targetList":  []any{m{"ResTarget": m{"name": name, "indirection": ind, "val": v}}},
 			"whereClause": op("=", col("id"), ival(1))}}
 	}
+	set := func(ind []any, v any) m { return setCol("tags", ind, v) }
 	conv := func(stmt m) (*Result, error) { return Convert(tree(stmt), sch, Options{}) }
 	idx := func(i int) m { return m{"A_Indices": m{"lidx": m{"A_Const": m{"ival": m{"ival": i}}}}} }
 	slice := m{"A_Indices": m{"is_slice": true,
@@ -615,7 +624,9 @@ func TestSubscriptedAssignment(t *testing.T) {
 		want string
 	}{
 		{"element value", []any{idx(2)}, sval("x"), `Users.Tags.At(2).To("x")`},
+		{"negative index", []any{idx(-1)}, sval("x"), `Users.Tags.At(-1).To("x")`},
 		{"element null", []any{idx(1)}, m{"A_Const": m{"isnull": true}}, `Users.Tags.At(1).ToNull()`},
+		{"element from a column", []any{idx(1)}, col("email"), `Users.Tags.At(1).ToX(Users.Email)`},
 		{"slice from a column", []any{slice}, col("tags"), `Users.Tags.Slice(1, 2).ToX(Users.Tags)`},
 	} {
 		r, err := conv(set(tc.ind, tc.v))
@@ -628,13 +639,20 @@ func TestSubscriptedAssignment(t *testing.T) {
 		}
 	}
 
-	// What ArrayElem cannot express stays refused: a non-literal subscript
-	// and a composite field target.
+	// What the API cannot express stays refused: a non-literal subscript,
+	// a composite field target, a slice set to NULL (a server no-op), and a
+	// subscript on a non-array column (bytea is []byte but not an array).
 	if _, err := conv(set([]any{m{"A_Indices": m{"lidx": col("id")}}}, sval("x"))); err == nil {
 		t.Error("a non-literal subscript was converted")
 	}
 	if _, err := conv(set([]any{m{"String": m{"sval": "x"}}}, sval("x"))); err == nil {
 		t.Error("a composite field target was converted")
+	}
+	if _, err := conv(set([]any{slice}, m{"A_Const": m{"isnull": true}})); err == nil {
+		t.Error("a slice set to NULL was converted")
+	}
+	if _, err := conv(setCol("payload", []any{idx(1)}, ival(65))); err == nil {
+		t.Error("a subscript on bytea was converted")
 	}
 }
 

@@ -32,6 +32,10 @@ var scopeOnlyBad = q.Select(Orders.ID).From(Users.Only()) // want `V006 column O
 
 var scopeOnlyOK = q.Select(Users.ID).From(Users.Only())
 
+// Only() also resolves in an UPDATE target (otherwise the scope would be
+// unknown and V006 silently skipped).
+var onlyUpdateBad = q.Update(Users.Only()).Set(Users.Balance.To(1)).Where(Orders.ID.Eq(1)) // want `V006 column Orders.ID`
+
 var groupBad = q.Select(Users.Tier, q.CountAll()).From(Users) // want `V007`
 
 var groupBadMaxN = q.Select(Users.Nickname, q.MaxN(Users.Nickname)).From(Users) // want `V007 column Users.Nickname is selected next to an aggregate but the query has no GroupBy`

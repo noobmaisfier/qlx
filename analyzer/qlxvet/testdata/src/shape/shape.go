@@ -9,6 +9,8 @@ import (
 
 func use(...any) {}
 
+var tags = q.NewArrayCol[string](Users.TableRef, "tags")
+
 // ---- UPDATE ----
 
 func updates() {
@@ -19,7 +21,6 @@ func updates() {
 	use(q.Update(Users).Set(Users.Balance.To(1), Users.Tier.To("x")).Where(Users.ID.Eq(1)))      // fine
 	// Subscript assignments: elements of one column may repeat (the server
 	// allows it), but an element and the whole column cannot mix.
-	tags := q.NewArrayCol[string](Users.TableRef, "tags")
 	use(q.Update(Users).Set(tags.At(1).To("a"), tags.At(1).To("b")).Where(Users.ID.Eq(1)))     // fine: elements may repeat
 	use(q.Update(Users).Set(tags.At(1).To("a"), tags.To([]string{"b"})).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
 	use(q.Update(Users).Set(tags.To([]string{"a"}), tags.At(1).To("b")).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
@@ -39,6 +40,8 @@ func inserts() {
 	use(q.InsertInto(Users).Columns(Users.Email).FromQuery(q.Select(Users.Email).From(Users)))                                             // fine
 	use(q.InsertInto(Users).Columns(Users.Email).FromQuery(q.Union(q.Select(Users.Email).From(Users), q.Select(Users.Email).From(Users)))) // fine
 	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Email.To("b")))                                                                 // want `V013 column Users.Email is assigned twice in this row`
+	use(q.InsertInto(Users).Row(tags.At(1).To("a")))                                                                                       // want `V013 column tags is assigned by subscript in an INSERT row`
+	use(q.RowValues(tags.At(1).To("a")))                                                                                                   // want `V013 column tags is assigned by subscript in RowValues`
 	use(q.InsertInto(Users).Row(Users.Email.To("a")).Row(Users.Tier.To("x")))                                                              // want `V013 rows of one INSERT must assign the same columns` `V008`
 	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.To("x")).Row(Users.Tier.To("y"), Users.Email.To("b")))                     // fine: same set, other order
 	use(q.InsertInto(Users).DefaultValues())                                                                                               // fine for the shape checks (V008 may complain elsewhere)
@@ -62,6 +65,7 @@ func merges() {
 	use(q.Merge(Users).Using(Orders).On(Users.ID.EqX(Orders.UserID)))                                                                  // want `V012 MERGE needs at least one When clause`
 	use(q.Merge(Users).Using(Orders).On(Users.ID.EqX(Orders.UserID)).WhenMatched().ThenUpdate())                                       // want `V012 ThenUpdate needs at least one assignment`
 	use(q.Merge(Users).Using(Orders).On(Users.ID.EqX(Orders.UserID)).WhenMatched().ThenUpdate(Users.Tier.To("a"), Users.Tier.To("b"))) // want `V013 column Users.Tier is assigned twice in ThenUpdate`
+	use(q.Merge(Users).Using(Orders).On(Users.ID.EqX(Orders.UserID)).WhenNotMatched().ThenInsert(tags.At(1).To("a")))                  // want `V013 column tags is assigned by subscript in ThenInsert`
 	use(q.Merge(Users).Using(Orders).On(Users.ID.EqX(Orders.UserID)).WhenMatched().ThenDelete())                                       // fine
 }
 

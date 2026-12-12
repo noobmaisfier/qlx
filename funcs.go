@@ -803,9 +803,7 @@ func (c ArrayCol[E]) Slice(from, to int) ArraySlice[E] {
 }
 
 // To assigns an array to the slice.
-func (s ArraySlice[E]) To(v []E) Assignment {
-	return Assignment{col: s.col, target: subscriptNode{col: s.col, lo: s.lo, hi: s.hi}, val: clonedArgNode(v)}
-}
+func (s ArraySlice[E]) To(v []E) Assignment { return s.assign(v, false) }
 
 // ToX assigns an array expression to the slice.
 func (s ArraySlice[E]) ToX(o Operand[[]E]) Assignment {
@@ -813,8 +811,21 @@ func (s ArraySlice[E]) ToX(o Operand[[]E]) Assignment {
 }
 
 // ToIf assigns the slice only when the option is set.
-func (s ArraySlice[E]) ToIf(o qt.Opt[[]E]) Assignment {
-	return Assignment{col: s.col, target: subscriptNode{col: s.col, lo: s.lo, hi: s.hi}, val: clonedArgNode(o.V), skip: !o.Set}
+func (s ArraySlice[E]) ToIf(o qt.Opt[[]E]) Assignment { return s.assign(o.V, !o.Set) }
+
+func (s ArraySlice[E]) assign(v []E, skip bool) Assignment {
+	a := Assignment{col: s.col, target: subscriptNode{col: s.col, lo: s.lo, hi: s.hi}, skip: skip}
+	if skip {
+		return a
+	}
+	if v == nil {
+		// A nil slice binds SQL NULL, which PostgreSQL ignores for a slice
+		// assignment; there is no ToNull for slices, so refuse it here.
+		a.val = failNode{fmt.Errorf("%w: a nil slice assigned to a slice of %q is SQL NULL, which PostgreSQL ignores; assign a non-nil array", ErrShape, s.col.name)}
+		return a
+	}
+	a.val = clonedArgNode(v)
+	return a
 }
 
 // subscriptNode is an assignment lvalue: "col"[i] or "col"[i:j]. The target

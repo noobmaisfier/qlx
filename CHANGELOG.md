@@ -35,6 +35,11 @@ code that compiled, or produced a value, before behave differently.
   `Users.Tags.Slice(1, 2).To(vs)` a slice of an array column, in UPDATE,
   ON CONFLICT DO UPDATE and MERGE UPDATE. INSERT rows refuse them
   (PostgreSQL has no subscript in an INSERT column list).
+- Follow-ups on the above: `sql2go` refuses a subscript on a non-array
+  column (`bytea` is `[]byte` but not an array), `qlxvet` reports a
+  subscript assignment in an INSERT row (V013), `ArrayElem`/`ArraySlice`
+  gained `ToIf`, and a nil slice assigned to a slice is refused (SQL NULL
+  is a no-op there).
 
 ### Fixed
 

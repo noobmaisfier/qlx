@@ -600,9 +600,10 @@ q.Update(Orders).
 
 `At(i)` is the SQL subscript (arrays are 1-based unless created with another
 lower bound) and is bound as an `int4` parameter. `ToIf(opt)` leaves the
-assignment out when the option is unset. Several assignments to elements of one
-column are allowed; mixing an element with the whole column, or assigning the
-column twice, is refused (`ErrShape`), as the server does.
+assignment out when the option is unset, and a nil slice is refused (it binds
+SQL NULL, which PostgreSQL ignores for a slice assignment). Several assignments
+to elements of one column are allowed; mixing an element with the whole column,
+or assigning the column twice, is refused (`ErrShape`), as the server does.
 
 A generated patch is the same idea, collected in one struct (generated for
 tables and updatable views). Only the fields you set are written:

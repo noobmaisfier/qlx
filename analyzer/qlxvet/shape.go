@@ -259,6 +259,18 @@ func firstAssignConflict(ts []assignTarget) string {
 	return ""
 }
 
+// firstSubscript is the first target that writes an element or a slice: an
+// INSERT row cannot express it (PostgreSQL has no subscript in an INSERT
+// column list), so the renderer refuses it.
+func firstSubscript(ts []assignTarget) string {
+	for _, t := range ts {
+		if t.sub {
+			return t.col
+		}
+	}
+	return ""
+}
+
 // targetCols is the column names of assignment targets, for comparisons that
 // only care about which columns a row touches.
 func targetCols(ts []assignTarget) []string {
@@ -687,6 +699,9 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			if d := firstAssignConflict(k); d != "" {
 				c.report(l.call, "V013", "column "+d+" is assigned twice in this row")
 			}
+			if d := firstSubscript(k); d != "" {
+				c.report(l.call, "V013", "column "+d+" is assigned by subscript in an INSERT row: assign the whole column")
+			}
 			if !all || spread(l.call) {
 				rowKeysKnown = false
 			}
@@ -806,6 +821,11 @@ func (c *checker) shapeMerge(root *ast.CallExpr, links []link, complete bool) {
 		if d := firstAssignConflict(k); d != "" {
 			c.report(l.call, "V013", "column "+d+" is assigned twice in "+l.name)
 		}
+		if l.name == "ThenInsert" {
+			if d := firstSubscript(k); d != "" {
+				c.report(l.call, "V013", "column "+d+" is assigned by subscript in ThenInsert: assign the whole column")
+			}
+		}
 	}
 }
 
@@ -856,6 +876,9 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 		k, _ := c.assignTargets(call.Args)
 		if d := firstAssignConflict(k); d != "" {
 			c.report(call, "V013", "column "+d+" is assigned twice in this row")
+		}
+		if d := firstSubscript(k); d != "" {
+			c.report(call, "V013", "column "+d+" is assigned by subscript in RowValues: assign the whole column")
 		}
 		inSetPatch := false
 		if len(stack) >= 2 {
