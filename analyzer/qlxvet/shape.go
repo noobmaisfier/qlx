@@ -185,14 +185,47 @@ func findLinks(ls []link, name string) []link {
 
 // assignTarget is one recognised assignment target: the column it writes and
 // whether it is a subscript (an element or a slice). cond marks a ToIf
-// assignment: whether it reaches the statement depends on the option value
-// at run time, which static analysis cannot evaluate, so the duplicate and
-// subscript checks ignore it (the renderer filters unset options and
-// refuses a real duplicate when built).
+// assignment whose option is not visibly set (not a qt.Of(...) literal):
+// whether it reaches the statement depends on the option value at run time,
+// which static analysis cannot evaluate, so the duplicate and subscript
+// checks ignore it (the renderer filters unset options and refuses a real
+// duplicate when built).
 type assignTarget struct {
 	col  string
 	sub  bool
-	cond bool // ToIf: presence at run time is conditional
+	cond bool // conditional ToIf: presence at run time is not certain
+}
+
+// isQtOfCall reports whether e is a qt.Of(...) call: the option it builds
+// is certainly set, so a ToIf over it is an unconditional assignment.
+// (callee() only resolves the qlx package, so resolve qt directly.)
+func (c *checker) isQtOfCall(e ast.Expr) bool {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return false
+	}
+	var id *ast.Ident
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		id = f.Sel
+	case *ast.Ident:
+		id = f
+	case *ast.IndexExpr:
+		if s, ok := ast.Unparen(f.X).(*ast.SelectorExpr); ok {
+			id = s.Sel
+		} else if id2, ok := ast.Unparen(f.X).(*ast.Ident); ok {
+			id = id2
+		}
+	case *ast.IndexListExpr:
+		if s, ok := ast.Unparen(f.X).(*ast.SelectorExpr); ok {
+			id = s.Sel
+		}
+	}
+	if id == nil || id.Name != "Of" {
+		return false
+	}
+	fn, _ := c.pass.TypesInfo.Uses[id].(*types.Func)
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == qtPath
 }
 
 // assignTargets returns one target per recognisable assignment (Col.To, ToX,
@@ -215,7 +248,8 @@ func (c *checker) assignTargets(args []ast.Expr) (ts []assignTarget, all bool) {
 		switch sel.Sel.Name {
 		case "To", "ToX", "ToDefault", "ToNull", "ToIf", "ToOrDefault":
 			col, sub := assignCol(sel.X)
-			ts = append(ts, assignTarget{col: col, sub: sub, cond: sel.Sel.Name == "ToIf"})
+			cond := sel.Sel.Name == "ToIf" && (len(call.Args) == 0 || !c.isQtOfCall(call.Args[0]))
+			ts = append(ts, assignTarget{col: col, sub: sub, cond: cond})
 		default:
 			all = false
 		}

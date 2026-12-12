@@ -58,11 +58,13 @@ const FingerprintVersionCurrent = 3
 // cannot shift a field boundary. Function calls are pg_catalog-qualified
 // so a search_path cannot shadow them.
 //
-// Deliberately NOT hashed: check-constraint definitions (contype 'c' is
-// outside the 'p'/'u'/'f'/'x' scope) and deparsed expressions/predicates
-// generally. Generated code does not rely on them, and deparsed text is
-// search_path-sensitive, so hashing it would make the fingerprint differ
-// between connections that see the same schema identically.
+// Check constraints (contype 'c') contribute their name, columns and
+// validated state only. Deliberately NOT hashed: check expressions and
+// deparsed expressions/predicates generally. Generated code does not rely
+// on them, and deparsed text is search_path-sensitive, so hashing it would
+// make the fingerprint differ between connections that see the same schema
+// identically — an expression-only change to a CHECK (age >= 18 to
+// age >= 21, same name and columns) therefore does not move the fingerprint.
 //
 // Types are named by their schema and typname, not by format_type: format_type
 // leaves out the schema of a type visible on the search_path, so the same
@@ -200,7 +202,7 @@ FROM (
                                COALESCE(ix.indnullsnotdistinct::text, '') AS nullsnotdistinct
                         FROM pg_constraint co
                         LEFT JOIN pg_index ix ON ix.indexrelid = co.conindid
-                        WHERE co.conrelid = c.oid AND co.contype IN ('p', 'u', 'f', 'x')
+                        WHERE co.conrelid = c.oid AND co.contype IN ('p', 'u', 'f', 'x', 'c')
                     ) rawk
                 ) cr
             ), '') AS seg

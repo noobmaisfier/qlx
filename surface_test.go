@@ -18,8 +18,8 @@ func TestColumnFamilySurface(t *testing.T) {
 		"TimeCol":    50, // 38 + ToIf, ToOrDefault, ToNull + the optional predicates (NeIf, InIf, IsNullIf, GtIf, GteIf, LtIf, LteIf, BetweenIf)
 		"BoolCol":    35,
 		"ArrayCol":   38, // + At and Slice: subscripted assignments
-		"ArrayElem":  4,  // To, ToX, ToNull, ToIf
-		"ArraySlice": 3,  // To, ToX, ToIf
+		"ArrayElem":  5,  // To, ToX, ToNull, ToIf + Expr (element read)
+		"ArraySlice": 4,  // To, ToX, ToIf + Expr (slice read)
 		"JSONBCol":   37,
 	}
 	types := map[string]reflect.Type{

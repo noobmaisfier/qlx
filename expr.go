@@ -464,6 +464,13 @@ func (e Expr[T]) outName() string {
 	return ""
 }
 
+func (e Expr[T]) colName() string {
+	if c, ok := e.n.(colRef); ok {
+		return c.name
+	}
+	return ""
+}
+
 // Eq compares with =. A nullable value that holds NULL (qt.None) renders
 // IS NULL, as In does: "= NULL" is never true and would silently match nothing.
 func (e Expr[T]) Eq(v T) Pred {
@@ -625,7 +632,13 @@ type Named[T any] struct{ it selectItem }
 func (a Named[T]) selectNode() selectItem    { return a.it }
 func (a Named[T]) returningNode() selectItem { return a.it }
 func (a Named[T]) outName() string           { return a.it.alias }
-func (Named[T]) typ() (z T)                  { return }
+func (a Named[T]) colName() string {
+	if c, ok := a.it.n.(colRef); ok {
+		return c.name
+	}
+	return ""
+}
+func (Named[T]) typ() (z T) { return }
 
 // ReturningExpr is an OLD or NEW reference (PostgreSQL 18). Only RETURNING
 // accepts it, so using one in WHERE or SELECT does not compile.

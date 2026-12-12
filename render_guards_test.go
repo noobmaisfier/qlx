@@ -225,3 +225,24 @@ func TestJSONAggRefusedOutsideAggClauses(t *testing.T) {
 	_ = wantOK(t, "select list", q.Select(agg).From(Orders))
 	wantErrShape(t, "group by", q.Select(Orders.ID).From(Orders).GroupBy(agg))
 }
+
+// A Ref on a base-table column is functionally dependent like the plain
+// column: grouped by the primary key, or by the column itself, it passes;
+// grouped by neither, it is refused. The equivalence does not extend to
+// derived sources: grouping by one output column of a subquery does not
+// cover another output column of the same underlying column.
+func TestGroupingRefOnBaseTable(t *testing.T) {
+	_ = wantOK(t, "ref grouped by pk",
+		q.Select(q.Ref(Users, Users.Email.As("email")), q.CountAll().As("c")).From(Users).GroupBy(Users.ID))
+	_ = wantOK(t, "ref grouped by its column",
+		q.Select(q.Ref(Users, Users.Email), q.CountAll().As("c")).From(Users).GroupBy(Users.Email))
+	_ = wantOK(t, "ref grouped by ref",
+		q.Select(q.Ref(Users, Users.Email.As("email")), q.CountAll().As("c")).From(Users).GroupBy(q.Ref(Users, Users.Email.As("email"))))
+	wantErrShape(t, "ref grouped by neither",
+		q.Select(q.Ref(Users, Users.Email.As("email")), q.CountAll().As("c")).From(Users).GroupBy(Users.Tier))
+	sub := q.Subquery(q.Select(Users.Email.As("em"), Users.Email.As("email")).From(Users), "sub")
+	wantErrShape(t, "derived sibling output not covered",
+		q.Select(q.Ref(sub, Users.Email.As("em")), q.CountAll().As("c")).From(sub).GroupBy(q.Ref(sub, Users.Email.As("email"))))
+	_ = wantOK(t, "derived grouped by itself",
+		q.Select(q.Ref(sub, Users.Email.As("em")), q.CountAll().As("c")).From(sub).GroupBy(q.Ref(sub, Users.Email.As("em"))))
+}

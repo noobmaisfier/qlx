@@ -352,3 +352,42 @@ CREATE TABLE fpenum.other (id int PRIMARY KEY);
 		t.Errorf("fingerprint for fpenum.other moved (%s -> %s) although it does not use the enum", fpOther, got)
 	}
 }
+
+// Check constraints contribute name, columns and validated state to the
+// fingerprint: adding or dropping one moves it; changing only the check
+// expression (same name and columns) deliberately does not — deparsed
+// text is search_path-sensitive and must not enter the hash.
+func TestFingerprintCoversCheckConstraintsStructurally(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `
+CREATE SCHEMA fpcheck;
+CREATE TABLE fpcheck.t (id int PRIMARY KEY, age int);
+`)
+	load := func() *catalog.Schema {
+		s, err := catalog.Load(c, []string{"fpcheck"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := fingerprintOf(t, load(), "fpcheck", "t")
+
+	execSQL(t, c, `ALTER TABLE fpcheck.t ADD CONSTRAINT adult CHECK (age >= 18)`)
+	withCheck := fingerprintOf(t, load(), "fpcheck", "t")
+	if withCheck == before {
+		t.Errorf("fingerprint unchanged after ADD CONSTRAINT adult CHECK (age >= 18)")
+	}
+
+	execSQL(t, c, `ALTER TABLE fpcheck.t DROP CONSTRAINT adult`)
+	if got := fingerprintOf(t, load(), "fpcheck", "t"); got != before {
+		t.Errorf("fingerprint after DROP CONSTRAINT = %s, want original %s", got, before)
+	}
+
+	execSQL(t, c, `ALTER TABLE fpcheck.t ADD CONSTRAINT adult CHECK (age >= 18)`)
+	execSQL(t, c, `ALTER TABLE fpcheck.t DROP CONSTRAINT adult`)
+	execSQL(t, c, `ALTER TABLE fpcheck.t ADD CONSTRAINT adult CHECK (age >= 21)`)
+	if got := fingerprintOf(t, load(), "fpcheck", "t"); got != withCheck {
+		t.Errorf("expression-only CHECK change moved the fingerprint (%s -> %s); expressions stay unhashed by design", withCheck, got)
+	}
+}

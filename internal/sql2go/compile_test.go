@@ -104,10 +104,12 @@ func TestEmittedCodeCompilesAndRenders(t *testing.T) {
 	arr := q.Update(Docs).
 		Set(Docs.Tags.At(1).To("x"), Docs.Tags.At(2).ToNull(), Docs.Tags.At(3).ToX(Docs.Name), Docs.Tags.Slice(1, 2).ToX(Docs.Tags)).
 		Where(Docs.ID.Eq(1))
+	// Subscript reads: At(i) selectable directly or via .Expr(), slice via .Expr().
+	arrRead := q.Select(Docs.Tags.At(1), Docs.Tags.Slice(1, 2).Expr()).From(Docs).Where(Docs.Tags.At(2).Expr().Eq(qt.Some("x")))
 	// A boolean column used as a condition: Eq(true) (also under Not),
 	// while an explicit IS TRUE spells IsTrue().
 	boolCond := q.Select(Events.Label).From(Events).Where(Events.Active.Eq(true), q.Not(Events.Active.Eq(true)), Events.Active.IsTrue())
-	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2, only, onlyU, sub, subIf, arrOnly, arrOnlyAlias, arr, boolCond} {
+	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2, only, onlyU, sub, subIf, arrOnly, arrOnlyAlias, arr, arrRead, boolCond} {
 		if _, err := q.Render(q.Dialect{Version: q.PG17}, s); err != nil {
 			t.Error(err)
 		}

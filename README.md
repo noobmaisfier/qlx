@@ -605,6 +605,11 @@ SQL NULL, which PostgreSQL ignores for a slice assignment). Several assignments
 to elements of one column are allowed; mixing an element with the whole column,
 or assigning the column twice, is refused (`ErrShape`), as the server does.
 
+Reading uses the same subscript in value position: `Orders.Tags.At(1)`
+(selectable directly, or `.Expr()` for comparisons) is `tags[1]`, typed
+`qt.Null[string]` because a NULL array or an out-of-range subscript reads
+NULL; `Orders.Tags.Slice(1, 2).Expr()` reads the slice as an array value.
+
 A generated patch is the same idea, collected in one struct (generated for
 tables and updatable views). Only the fields you set are written:
 

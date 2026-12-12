@@ -30,6 +30,10 @@ type NameRef interface{ outName() string }
 
 type typedName[T any] interface {
 	outName() string
+	// colName is the underlying column name when the handle wraps a plain
+	// column ("" otherwise): the grouping check matches a Ref on a base
+	// table against GROUP BY on that column, alias aside.
+	colName() string
 	typ() T
 }
 
@@ -43,6 +47,8 @@ type qualNode struct {
 	key  string
 	name string
 	cols []string // known columns of the source, nil when unknown
+	col  string   // underlying column name when the handle wraps a plain column
+	pk   []string // primary key columns when the source is a base table
 }
 
 func (n qualNode) render(b *builder) {
@@ -77,7 +83,11 @@ func refNode[T any](src FromItem, n typedName[T]) node {
 			cols = []string{}
 		}
 	}
-	return qualNode{key: src.scopeKey(), name: n.outName(), cols: cols}
+	qn := qualNode{key: src.scopeKey(), name: n.outName(), cols: cols, col: n.colName()}
+	if tbl, ok := src.(Table); ok {
+		qn.pk = tbl.tableRef().PK
+	}
+	return qn
 }
 
 // Ref is the typed column of a subquery, CTE or VALUES table. The name comes
@@ -116,6 +126,7 @@ type Field[T any] struct{ name string }
 func NewField[T any](name string) Field[T] { return Field[T]{name} }
 
 func (f Field[T]) outName() string { return f.name }
+func (f Field[T]) colName() string { return f.name }
 func (Field[T]) typ() (z T)        { return }
 
 // ---------------------------------------------------------------------------

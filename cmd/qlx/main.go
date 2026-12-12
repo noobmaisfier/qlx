@@ -865,6 +865,9 @@ func cmdVerify(f File, base string, out io.Writer) error {
 			bad = append(bad, k+": changed")
 		}
 	}
+	// Enums reachable only from function signatures move no table
+	// fingerprint; compare their labels directly.
+	bad = append(bad, catalog.EnumDrift(s, live)...)
 	sort.Strings(bad)
 	if len(bad) > 0 {
 		return fmt.Errorf("database differs from %s:\n  %s", f.Lock, strings.Join(bad, "\n  "))

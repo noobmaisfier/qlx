@@ -27,10 +27,14 @@ code that compiled, or produced a value, before behave differently.
 - **Schema fingerprints now cover enum labels (`schema.lock` fingerprint
   format v3)**: a column's enum labels (direct, domain base or array
   element) are part of its fingerprint, so `ALTER TYPE ... ADD VALUE`
-  no longer passes `qlx verify` silently. Locks in the v1/v2 formats are
-  refused by `gen`/`check`/`verify`/`doctor` with the regeneration
-  message; regenerate once. A generated field for a column named `only`
-  is now `OnlyCol` (it previously shadowed `TableRef.Only()`).
+  no longer passes `qlx verify` silently; verify also compares the
+  labels of enums reachable only from function signatures. Check
+  constraints contribute their name, columns and validated state
+  (their expressions stay unhashed: deparsed text is
+  search_path-sensitive). Locks in the v1/v2 formats are refused by
+  `gen`/`check`/`verify`/`doctor` with the regeneration message;
+  regenerate once. A generated field for a column named `only` is now
+  `OnlyCol` (it previously shadowed `TableRef.Only()`).
 
 ### Added
 
@@ -47,6 +51,12 @@ code that compiled, or produced a value, before behave differently.
   subscript assignment in an INSERT row (V013), and a nil slice assigned
   to a slice (with `To` or a set `ToIf`) is refused: SQL NULL is a no-op
   there.
+- Subscript reads: `Users.Tags.At(1)` (directly, or `.Expr()` for
+  comparisons) reads one element as `Expr[qt.Null[E]]` — NULL when the
+  array is NULL or the subscript is out of range — in SELECT, WHERE,
+  RETURNING and as an operand; `Users.Tags.Slice(1, 2).Expr()` reads a
+  slice as an array value. `sql2go` converts subscript reads on array
+  columns; composite field access stays refused.
 
 ### Fixed
 

@@ -514,18 +514,26 @@ func (q SelectQuery) checkGrouping(b *builder) {
 			grouped[c.t.key()+"\x00"+c.name] = true
 		case qualNode:
 			grouped[c.key+"\x00"+c.name] = true
+			if c.col != "" && len(c.pk) > 0 {
+				// A Ref on a base-table column grouped by that column
+				// (or by its output alias) counts as grouped either way.
+				// Derived sources get no such equivalence: PostgreSQL
+				// does not see through a subquery's output names.
+				grouped[c.key+"\x00"+c.col] = true
+			}
 		default:
 			return // expression or grouping sets: do not guess
 		}
 	}
-	pkCovered := func(t TableRef) bool {
-		for _, k := range t.PK {
-			if !grouped[t.key()+"\x00"+k] {
+	pkCoveredKey := func(key string, pk []string) bool {
+		for _, k := range pk {
+			if !grouped[key+"\x00"+k] {
 				return false
 			}
 		}
 		return true
 	}
+	pkCovered := func(t TableRef) bool { return pkCoveredKey(t.key(), t.PK) }
 	for _, c := range uses {
 		if grouped[c.t.key()+"\x00"+c.name] || len(c.t.PK) == 0 || pkCovered(c.t) {
 			continue
@@ -535,8 +543,12 @@ func (q SelectQuery) checkGrouping(b *builder) {
 	}
 	// References into derived tables, CTEs and VALUES carry no primary
 	// key to be functionally dependent on: they must be grouped exactly.
+	// A Ref on a base table is the exception: grouped by its column (by
+	// output alias or by underlying name), or covered by its primary
+	// key like a plain column, it is functionally dependent as well.
 	for _, qn := range quses {
-		if grouped[qn.key+"\x00"+qn.name] {
+		if grouped[qn.key+"\x00"+qn.name] ||
+			(len(qn.pk) > 0 && ((qn.col != "" && grouped[qn.key+"\x00"+qn.col]) || pkCoveredKey(qn.key, qn.pk))) {
 			continue
 		}
 		b.fail(fmt.Errorf("%w: column %s.%s must appear in GROUP BY or be used inside an aggregate", ErrShape, qn.key, qn.name))

@@ -12,9 +12,12 @@ import (
 )
 
 // RegisterRangeTypes teaches a pgx type map to encode and decode qt.Range[T]
-// and qt.Multirange[T] for every range and multirange type the map knows
-// (int4range, tstzrange, daterange, ... and custom ones once registered with
-// pgtype). It rides on pgx's own RangeCodec: the element bounds are scanned
+// and qt.Multirange[T] for every standard range and multirange type the map
+// knows (int4range, tstzrange, daterange, ...). Custom range types defined
+// in the database are registered (with wrapped codecs) by LoadTypes; a
+// custom codec registered by hand keeps its own codec unless LoadTypes
+// wraps it on an already-registered OID. It rides on pgx's own RangeCodec:
+// the element bounds are scanned
 // and encoded by the element type's codec, so T can be anything pgx handles
 // (int32, int64, time.Time, qt.Numeric through its codec, ...).
 //
@@ -185,8 +188,9 @@ func isNullOfNonWriter(target any, iface reflect.Type) bool {
 // still, which is why the standard range codecs are wrapped to claim a
 // qt.RangeWriter target (a *Range, a *Null[Range], or a custom writer)
 // before the embedded codec's sql.Scanner fallback can. The trywrap
-// functions remain the fallback for range types pgx does not register
-// here (custom range OIDs with a plain RangeCodec).
+// functions remain the fallback for range types registered by hand with a
+// plain RangeCodec, bypassing LoadTypes (which registers database-defined
+// custom ranges with wrapped codecs).
 
 type qtRangeCodec struct{ *pgtype.RangeCodec }
 
@@ -236,28 +240,30 @@ var (
 // wrapped, or carrying a user-supplied codec, is left alone.
 func registerRangeCodecs(m *pgtype.Map) {
 	for _, oid := range standardRangeOIDs {
-		dt, ok := m.TypeForOID(oid)
-		if !ok {
-			continue
-		}
-		if _, wrapped := dt.Codec.(qtRangeCodec); wrapped {
-			continue
-		}
-		if rc, ok := dt.Codec.(*pgtype.RangeCodec); ok {
-			m.RegisterType(&pgtype.Type{Name: dt.Name, OID: oid, Codec: qtRangeCodec{rc}})
-		}
+		wrapRangeCodec(m, oid)
 	}
 	for _, oid := range standardMultirangeOIDs {
-		dt, ok := m.TypeForOID(oid)
-		if !ok {
-			continue
-		}
-		if _, wrapped := dt.Codec.(qtMultirangeCodec); wrapped {
-			continue
-		}
-		if mc, ok := dt.Codec.(*pgtype.MultirangeCodec); ok {
-			m.RegisterType(&pgtype.Type{Name: dt.Name, OID: oid, Codec: qtMultirangeCodec{mc}})
-		}
+		wrapRangeCodec(m, oid)
+	}
+}
+
+// wrapRangeCodec replaces the plain pgx range/multirange codec registered
+// for oid with its qt-wrapping counterpart, so *qt.Null[Range[T]] scans
+// reach the RangeWriter delegation instead of the sql.Scanner fallback
+// pgx consults first. Already-wrapped types and user-supplied codecs are
+// left alone. It is a no-op for an unknown OID.
+func wrapRangeCodec(m *pgtype.Map, oid uint32) {
+	dt, ok := m.TypeForOID(oid)
+	if !ok {
+		return
+	}
+	switch c := dt.Codec.(type) {
+	case qtRangeCodec, qtMultirangeCodec:
+		// already wrapped
+	case *pgtype.RangeCodec:
+		m.RegisterType(&pgtype.Type{Name: dt.Name, OID: oid, Codec: qtRangeCodec{c}})
+	case *pgtype.MultirangeCodec:
+		m.RegisterType(&pgtype.Type{Name: dt.Name, OID: oid, Codec: qtMultirangeCodec{c}})
 	}
 }
 

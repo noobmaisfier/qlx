@@ -35,6 +35,7 @@ func TestArraysOfUncodedTypes(t *testing.T) {
 		"CREATE TYPE zmood AS ENUM ('sad', 'ok')",
 		"CREATE DOMAIN zpos AS int4 CHECK (VALUE > 0)",
 		"CREATE DOMAIN zpos2 AS zpos",
+		"CREATE TYPE zcustomrange AS RANGE (subtype = int4)",
 	} {
 		if _, err := tx.Exec(ctx, s); err != nil {
 			t.Fatal(err)
@@ -117,6 +118,25 @@ func TestArraysOfUncodedTypes(t *testing.T) {
 	check("datemultirange", func() (any, any, error) {
 		var o qt.Multirange[qt.Date]
 		return rt("datemultirange", qt.Multirange[qt.Date]{{Lower: &d1, Upper: &d2, LowerInc: true}}, &o)
+	})
+
+	// A database-defined range type (and its auto-created multirange) is
+	// registered by LoadTypes with a wrapped codec, so Null[Range] scans.
+	check("custom range Null[Range]", func() (any, any, error) {
+		var o qt.Null[qt.Range[int32]]
+		in := qt.Range[int32]{Lower: &i1, Upper: &i2, LowerInc: true}
+		err := tx.QueryRow(ctx, "SELECT $1::zcustomrange", in).Scan(&o)
+		return o, qt.Some(in), err
+	})
+	var multiName string
+	if err := tx.QueryRow(ctx, `SELECT t.typname FROM pg_type t
+		JOIN pg_range r ON r.rngmultitypid = t.oid
+		WHERE r.rngtypid = 'zcustomrange'::regtype`).Scan(&multiName); err != nil {
+		t.Fatal(err)
+	}
+	check("custom multirange[]", func() (any, any, error) {
+		var o []qt.Multirange[int32]
+		return rt(multiName+"[]", []qt.Multirange[int32]{{{Lower: &i1, Upper: &i2, LowerInc: true}}}, &o)
 	})
 
 	// int2vector and oidvector are written as qt.Int2Vector / qt.OIDVector in

@@ -133,14 +133,33 @@ WHERE (
   AND t.typarray <> 0
 ORDER BY t.oid`
 
+// userRangesQuery lists the database's own range and multirange types
+// (outside the system schemas) with their subtype and, for a multirange,
+// its range type (a multirange codec's element is the range type, a range
+// codec's element is the subtype).
+const userRangesQuery = `
+SELECT t.oid::int8, t.typname::text, t.typtype::text,
+       COALESCE(r.rngsubtype, mr.rngsubtype)::int8,
+       COALESCE(r.rngtypid, mr.rngtypid)::int8, t.typarray::int8
+FROM pg_catalog.pg_type t
+LEFT JOIN pg_catalog.pg_range r ON r.rngtypid = t.oid
+LEFT JOIN pg_catalog.pg_range mr ON mr.rngmultitypid = t.oid
+WHERE t.typtype IN ('r', 'm')
+  AND t.typnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)
+ORDER BY t.oid`
+
 // LoadTypes registers, on this connection, the enums, domains and extension
 // types of the database together with their array types, so that arrays of
-// them can be read and written (see the note above). AfterConnect does it for
-// every pooled connection; call it yourself on a connection you opened another
-// way, or after a migration created types the connection has not seen.
+// them can be read and written (see the note above). It also registers the
+// database's own range and multirange types with qt-wrapped codecs, so
+// qt.Range/qt.Multirange (including their qt.Null forms) scan and encode
+// for custom OIDs too. AfterConnect does it for every pooled connection;
+// call it yourself on a connection you opened another way, or after a
+// migration created types the connection has not seen.
 //
-// It costs one query. A domain whose base type pgx cannot resolve is skipped
-// (its scalar values still work through text).
+// It costs two queries. A domain whose base type pgx cannot resolve is
+// skipped (its scalar values still work through text), as is a range whose
+// subtype cannot be resolved.
 func LoadTypes(ctx context.Context, c *pgx.Conn) error {
 	return loadTypesInto(ctx, c, c.TypeMap())
 }
@@ -212,6 +231,72 @@ func loadTypesInto(ctx context.Context, q queryer, m *pgtype.Map) error {
 			break
 		}
 		pending = next
+	}
+	// The database's own range and multirange types, registered with the
+	// qt-wrapped codecs (see registerRangeCodecs) so Null[Range] scans do
+	// not fall through to the sql.Scanner path for custom OIDs. Ranges go
+	// first: a multirange's codec elements are its range type, and the
+	// multirange's OID precedes its range's, so OID order alone would
+	// register the multirange first.
+	rrows, err := q.Query(ctx, userRangesQuery, pgx.QueryExecModeSimpleProtocol)
+	if err != nil {
+		if rrows != nil {
+			rrows.Close()
+		}
+		return fmt.Errorf("pgxexec: loading types: %w", err)
+	}
+	defer rrows.Close()
+	type rangeRow struct {
+		oid, subtype, rangeOID, array uint32
+		name, kind                    string
+	}
+	var ranges []rangeRow
+	for rrows.Next() {
+		var oid, subtype, rangeOID, arr int64
+		var rr rangeRow
+		if err := rrows.Scan(&oid, &rr.name, &rr.kind, &subtype, &rangeOID, &arr); err != nil {
+			rrows.Close()
+			return fmt.Errorf("pgxexec: loading types: %w", err)
+		}
+		rr.oid, rr.subtype, rr.rangeOID, rr.array = uint32(oid), uint32(subtype), uint32(rangeOID), uint32(arr)
+		ranges = append(ranges, rr)
+	}
+	if err := rrows.Err(); err != nil {
+		return fmt.Errorf("pgxexec: loading types: %w", err)
+	}
+	for _, wantKind := range []string{"r", "m"} {
+		for _, rr := range ranges {
+			if rr.kind != wantKind {
+				continue
+			}
+			var elem *pgtype.Type
+			var ok bool
+			if rr.kind == "m" {
+				elem, ok = m.TypeForOID(rr.rangeOID) // the range type
+			} else {
+				elem, ok = m.TypeForOID(rr.subtype)
+			}
+			if !ok {
+				continue // element type pgx cannot resolve: leave unregistered
+			}
+			el, known := m.TypeForOID(rr.oid)
+			if !known {
+				var codec pgtype.Codec
+				if rr.kind == "m" {
+					codec = qtMultirangeCodec{&pgtype.MultirangeCodec{ElementType: elem}}
+				} else {
+					codec = qtRangeCodec{&pgtype.RangeCodec{ElementType: elem}}
+				}
+				el = &pgtype.Type{Name: rr.name, OID: rr.oid, Codec: codec}
+				m.RegisterType(el)
+			} else {
+				wrapRangeCodec(m, rr.oid)
+				el, _ = m.TypeForOID(rr.oid)
+			}
+			if rr.array != 0 {
+				registerArray(m, rr.name, el, rr.array)
+			}
+		}
 	}
 	return nil
 }

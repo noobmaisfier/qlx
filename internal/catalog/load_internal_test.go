@@ -178,7 +178,7 @@ func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
 		"pg_opclass",
 		"pg_am",
 		"indnullsnotdistinct",
-		"contype IN ('p', 'u', 'f', 'x')",
+		"contype IN ('p', 'u', 'f', 'x', 'c')",
 		"pg_enum",
 		"enumlabel",
 		"enumsortorder",
@@ -204,5 +204,32 @@ func TestTextArrayHandlesNoSchemas(t *testing.T) {
 	}
 	if expr != "ARRAY[]::text[]" || vars != nil {
 		t.Errorf("textArray(nil) = %q, %v; want ARRAY[]::text[] and no variables", expr, vars)
+	}
+}
+
+// EnumDrift compares lock vs live labels by schema-qualified enum name
+// (OIDs are per-database and must not be the identity).
+func TestEnumDrift(t *testing.T) {
+	mk := func(labels ...string) *Schema {
+		return &Schema{
+			Types: []Type{{OID: 42, Schema: "app", Name: "mood", Kind: "e"}},
+			Enums: []Enum{{TypeOID: 42, Labels: labels}},
+		}
+	}
+	if drift := EnumDrift(mk("sad", "ok"), mk("sad", "ok")); len(drift) != 0 {
+		t.Errorf("identical labels drift = %v, want none", drift)
+	}
+	if drift := EnumDrift(mk("sad", "ok"), mk("sad", "ok", "meh")); len(drift) != 1 || !strings.Contains(drift[0], "app.mood") {
+		t.Errorf("added label drift = %v, want one app.mood entry", drift)
+	}
+	if drift := EnumDrift(mk("sad", "ok"), mk("ok", "sad")); len(drift) != 1 {
+		t.Errorf("reordered labels drift = %v, want one entry", drift)
+	}
+	live := &Schema{Types: []Type{{OID: 7, Schema: "app", Name: "mood", Kind: "e"}}, Enums: []Enum{{TypeOID: 7, Labels: []string{"sad", "ok"}}}}
+	if drift := EnumDrift(mk("sad", "ok"), live); len(drift) != 0 {
+		t.Errorf("same labels under a different OID drift = %v, want none", drift)
+	}
+	if drift := EnumDrift(mk("sad", "ok"), &Schema{}); len(drift) != 1 {
+		t.Errorf("missing enum drift = %v, want one entry", drift)
 	}
 }

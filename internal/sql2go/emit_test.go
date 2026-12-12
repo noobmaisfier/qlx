@@ -1250,3 +1250,42 @@ func TestCastEmission(t *testing.T) {
 		}
 	}
 }
+
+// Subscript reads convert to col.At(i).Expr() / col.Slice(lo, hi).Expr()
+// (single subscript in uidx, as the real parser builds it); composite
+// field indirection stays refused.
+func TestSubscriptReadEmission(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true})
+	aconst := func(i int) m { return m{"A_Const": m{"ival": m{"ival": i}}} }
+	elem := func(i int) m {
+		return m{"A_Indirection": m{"arg": col("tags"), "indirection": []any{m{"A_Indices": m{"uidx": aconst(i)}}}}}
+	}
+	slice := m{"A_Indirection": m{"arg": col("tags"), "indirection": []any{m{"A_Indices": m{"is_slice": true, "lidx": aconst(1), "uidx": aconst(2)}}}}}
+	field := m{"A_Indirection": m{"arg": col("tags"), "indirection": []any{m{"String": m{"sval": "f"}}}}}
+	sel := func(e any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(e, "x")}, "fromClause": []any{rv("users", "")}}}
+	}
+	for name, tc := range map[string]struct {
+		stmt m
+		want string
+	}{
+		"element": {sel(elem(2)), `Users.Tags.At(2).Expr()`},
+		"slice":   {sel(slice), `Users.Tags.Slice(1, 2).Expr()`},
+		"element where": {m{"SelectStmt": m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{rv("users", "")}, "whereClause": op("=", elem(1), sval("x"))}},
+			`Users.Tags.At(1).Expr().Eq(qt.Some[string]("x"))`},
+	} {
+		r, err := Convert(tree(tc.stmt), sch, Options{})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !strings.Contains(norm(r.Code), tc.want) {
+			t.Errorf("%s:\n%s\nlacks %s", name, r.Code, tc.want)
+		}
+	}
+	if _, err := Convert(tree(sel(field)), sch, Options{}); err == nil {
+		t.Error("composite field indirection was converted")
+	}
+}

@@ -24,10 +24,10 @@ func updates() {
 	use(q.Update(Users).Set(tags.At(1).To("a"), tags.At(1).To("b")).Where(Users.ID.Eq(1)))     // fine: elements may repeat
 	use(q.Update(Users).Set(tags.At(1).To("a"), tags.To([]string{"b"})).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
 	use(q.Update(Users).Set(tags.To([]string{"a"}), tags.At(1).To("b")).Where(Users.ID.Eq(1))) // want `V013 column tags is assigned twice`
-	// ToIf assignments are conditional at run time (the renderer drops them
-	// when the option is unset), so they never count toward a duplicate.
-	use(q.Update(Users).Set(Users.Balance.ToIf(qt.Of(int64(1))), Users.Balance.To(2)).Where(Users.ID.Eq(1))) // fine: ToIf may be dropped
-	use(q.Update(Users).Set(tags.At(1).ToIf(qt.Of("a")), tags.To([]string{"b"})).Where(Users.ID.Eq(1)))      // fine: conditional subscript
+	// A ToIf over qt.Of(...) is certainly present and counts toward a
+	// duplicate; over an opaque option variable it does not (see gaps).
+	use(q.Update(Users).Set(Users.Balance.ToIf(qt.Of(int64(1))), Users.Balance.To(2)).Where(Users.ID.Eq(1))) // want `V013 column Users.Balance is assigned twice in this UPDATE`
+	use(q.Update(Users).Set(tags.At(1).ToIf(qt.Of("a")), tags.To([]string{"b"})).Where(Users.ID.Eq(1)))      // want `V013 column tags is assigned twice`
 	u := q.Update(Users).Where(Users.ID.Eq(1))                                                               // assigned: may be completed later
 	use(u.Set(Users.Balance.To(1)))
 }
@@ -45,7 +45,7 @@ func inserts() {
 	use(q.InsertInto(Users).Columns(Users.Email).FromQuery(q.Union(q.Select(Users.Email).From(Users), q.Select(Users.Email).From(Users))))      // fine
 	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Email.To("b")))                                                                      // want `V013 column Users.Email is assigned twice in this row`
 	use(q.InsertInto(Users).Row(tags.At(1).To("a")))                                                                                            // want `V013 column tags is assigned by subscript in an INSERT row`
-	use(q.InsertInto(Users).Row(tags.At(1).ToIf(qt.Of("a"))))                                                                                   // fine: a dropped ToIf subscript never reaches the column list
+	use(q.InsertInto(Users).Row(tags.At(1).ToIf(qt.Of("a"))))                                                                                   // want `V013 column tags is assigned by subscript in an INSERT row`
 	use(q.RowValues(tags.At(1).To("a")))                                                                                                        // want `V013 column tags is assigned by subscript in RowValues`
 	use(q.InsertInto(Users).Row(Users.Email.To("a")).Row(Users.Tier.To("x")))                                                                   // want `V013 rows of one INSERT must assign the same columns` `V008`
 	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.To("x")).Row(Users.Tier.To("y"), Users.Email.To("b")))                          // fine: same set, other order

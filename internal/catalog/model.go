@@ -146,6 +146,54 @@ func (s *Schema) TypeByOID(oid uint32) (Type, bool) {
 	return Type{}, false
 }
 
+// EnumDrift lists the enums whose labels differ between a lock schema and
+// a live schema, keyed by schema-qualified enum name. Table fingerprints
+// cover the labels of enums used by columns (directly, via a domain, or as
+// an array element), but an enum reachable only from a function signature
+// moves no fingerprint, so verify compares the label lists themselves.
+// Only enums present in the lock are reported (mirroring the table check);
+// labels compare in recorded (enumsortorder) sequence.
+func EnumDrift(lock, live *Schema) []string {
+	nameOf := func(s *Schema) map[uint32]string {
+		m := make(map[uint32]string, len(s.Types))
+		for _, t := range s.Types {
+			m[t.OID] = FingerprintKey(t.Schema, t.Name)
+		}
+		return m
+	}
+	liveNames := nameOf(live)
+	have := make(map[string][]string, len(live.Enums))
+	for _, e := range live.Enums {
+		if name, ok := liveNames[e.TypeOID]; ok {
+			have[name] = e.Labels
+		}
+	}
+	lockNames := nameOf(lock)
+	var bad []string
+	for _, e := range lock.Enums {
+		name, ok := lockNames[e.TypeOID]
+		if !ok {
+			continue // unnamed in the lock's types: nothing to key the drift on
+		}
+		got, ok := have[name]
+		switch {
+		case !ok:
+			bad = append(bad, name+": enum missing from the database")
+		case len(got) != len(e.Labels):
+			bad = append(bad, name+": enum labels changed")
+		default:
+			for i := range got {
+				if got[i] != e.Labels[i] {
+					bad = append(bad, name+": enum labels changed")
+					break
+				}
+			}
+		}
+	}
+	sort.Strings(bad)
+	return bad
+}
+
 // EnumByOID returns the labels of an enum type.
 func (s *Schema) EnumByOID(oid uint32) (Enum, bool) {
 	for _, e := range s.Enums {

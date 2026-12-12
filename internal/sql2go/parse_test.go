@@ -95,6 +95,8 @@ func TestRealParserOnlyAndSubscript(t *testing.T) {
 		{`UPDATE users SET tags[1] = NULL WHERE id = 1`, `Users.Tags.At(1).ToNull()`},
 		{`UPDATE users SET tags[1:2] = tags WHERE id = 1`, `Users.Tags.Slice(1, 2).ToX(Users.Tags)`},
 		{`SELECT CASE WHEN balance > 3 THEN email ELSE tier END FROM users`, `q.Case[string]().WhenX(Users.Balance.Gt(3), Users.Email).ElseX(Users.Tier)`},
+		{`SELECT tags[1] FROM users`, `Users.Tags.At(1).Expr()`},
+		{`SELECT tags[1:2] FROM users`, `Users.Tags.Slice(1, 2).Expr()`},
 		{`SELECT CAST(balance AS int8) FROM users`, `q.Cast(Users.Balance, q.PgInt8)`},
 		{`SELECT id FROM users u WHERE id = 1 FOR UPDATE OF u`, `Of(u)`},
 	} {

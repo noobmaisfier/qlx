@@ -96,6 +96,8 @@ func (c *conv) expr(n any) (val, error) {
 		return c.castExpr(f)
 	case "CaseExpr":
 		return c.caseExpr(f)
+	case "A_Indirection":
+		return c.indirectionRead(f)
 	}
 	return val{}, c.unsupported(f, "expression "+k, "")
 }
@@ -777,6 +779,67 @@ func (c *conv) caseExpr(f map[string]any) (val, error) {
 		resT = "qt.Null[" + resultT + "]"
 	}
 	return val{code: code, goT: resT, fam: fam, bare: true}, nil
+}
+
+// elemFam maps an array element's Go type to its value family, for the
+// same checks a plain column of that type gets (ordering refusals name
+// the real reason: a bare Expr has no Gt method).
+func elemFam(goT string) string {
+	if in, nullable := inner(goT); nullable {
+		return elemFam(in)
+	}
+	switch goT {
+	case "string":
+		return "text"
+	case "bool":
+		return "bool"
+	case "int16", "int32", "int64", "float32", "float64", "qt.Numeric":
+		return "num"
+	case "time.Time", "qt.Timestamptz", "qt.LocalTime", "qt.Interval":
+		return "time"
+	case "qt.Date":
+		return "date"
+	}
+	return ""
+}
+
+// indirectionRead converts a subscript read (arr[i], arr[i:j]) to
+// col.At(i).Expr() / col.Slice(lo, hi).Expr(). A single subscript lives in
+// uidx (gram.y: '[' a_expr ']' builds A_Indices{uidx}); slice bounds are
+// lidx/uidx. Field indirection (composite access) stays refused: there is
+// no typed form for it.
+func (c *conv) indirectionRead(f map[string]any) (val, error) {
+	ind := list(f, "indirection")
+	if len(ind) != 1 {
+		return val{}, c.unsupported(f, "multiple indirections", "read the whole column, or write it by hand")
+	}
+	k, af := kindOf(ind[0])
+	if k != "A_Indices" {
+		return val{}, c.unsupported(f, "field indirection", "composite field access has no typed form; write it by hand")
+	}
+	v, err := c.expr(f["arg"])
+	if err != nil {
+		return val{}, err
+	}
+	if v.col == nil || v.col.Family != "array" || !strings.HasPrefix(v.col.GoType, "[]") {
+		return val{}, c.unsupported(f, "subscript read on a non-array value", "")
+	}
+	if isSlice, _ := af["is_slice"].(bool); isSlice {
+		lo, err := c.subscriptIndex(af["lidx"], f)
+		if err != nil {
+			return val{}, err
+		}
+		hi, err := c.subscriptIndex(af["uidx"], f)
+		if err != nil {
+			return val{}, err
+		}
+		return val{code: fmt.Sprintf("%s.Slice(%d, %d).Expr()", v.code, lo, hi), goT: v.col.GoType, fam: v.fam, bare: true}, nil
+	}
+	i, err := c.subscriptIndex(af["uidx"], f)
+	if err != nil {
+		return val{}, err
+	}
+	return val{code: fmt.Sprintf("%s.At(%d).Expr()", v.code, i), goT: "qt.Null[" + v.col.GoType[2:] + "]", fam: elemFam(v.col.GoType[2:]), bare: true}, nil
 }
 
 var pgfnHint = "use the typed wrapper from the pg facade or a pgcat area package (names carry the argument type, e.g. num.AbsInt8)"

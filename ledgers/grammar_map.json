@@ -678,7 +678,7 @@
     },
     "c_expr: '(' a_expr ')' opt_indirection": {
       "status": "supported",
-      "symbol": "table column symbols; parenthesisation is automatic"
+      "symbol": "table column symbols; parenthesisation is automatic; an array subscript reads via ArrayCol.At(i).Expr() / Slice(from, to).Expr()"
     },
     "c_expr: ARRAY array_expr": {
       "status": "supported",

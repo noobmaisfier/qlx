@@ -141,3 +141,57 @@ func TestSubscriptAssignments(t *testing.T) {
 		t.Errorf("merge: %q %v", sql, err)
 	}
 }
+
+// Reading an element or a slice: a qualified subscript in value position.
+// The element is NULL when the array is NULL or the subscript is out of
+// range, hence the qt.Null[E] type; a slice reads as the array itself.
+func TestSubscriptReads(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+
+	sql, args, err := q.SQL(d, q.Select(tags.At(2).Expr()).From(docs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `SELECT "docs"."tags"[$1::int4] FROM "docs"`; sql != want {
+		t.Errorf("element Expr: sql = %q, want %q", sql, want)
+	}
+	if len(args) != 1 || args[0] != int32(2) {
+		t.Errorf("element Expr: args = %v, want [2]", args)
+	}
+	// The element itself is selectable and a usable operand.
+	if sql, _, err := q.SQL(d, q.Select(tags.At(2)).From(docs)); err != nil || !strings.Contains(sql, `"docs"."tags"[$1::int4]`) {
+		t.Errorf("element selectable: %q %v", sql, err)
+	}
+	nick := q.NewTextCol[qt.Null[string]](docs, "nick")
+	if sql, _, err := q.SQL(d, q.Update(docs).Set(nick.ToX(tags.At(1))).Where(doc.Eq(1))); err != nil || !strings.Contains(sql, `"nick" = "docs"."tags"[$1::int4]`) {
+		t.Errorf("element as operand: %q %v", sql, err)
+	}
+	if sql, _, err := q.SQL(d, q.Select(doc).From(docs).Where(tags.At(1).Expr().Eq(qt.Some("x")))); err != nil || !strings.Contains(sql, `"docs"."tags"[$1::int4] = $2`) {
+		t.Errorf("element in WHERE: %q %v", sql, err)
+	}
+	// Slice read.
+	if sql, args, err := q.SQL(d, q.Select(tags.Slice(1, 2).Expr()).From(docs)); err != nil || !strings.Contains(sql, `"docs"."tags"[$1::int4:$2::int4]`) || len(args) != 2 {
+		t.Errorf("slice Expr: %q %v %v", sql, args, err)
+	}
+	// The grouping probe sees the subscripted column like a plain column.
+	label := q.NewTextCol[string](docs, "label")
+	if _, err := q.Render(d, q.Select(tags.At(1).Expr(), q.CountAll().As("c")).From(docs).GroupBy(tags)); err != nil {
+		t.Errorf("element grouped by its column: %v", err)
+	}
+	if _, err := q.Render(d, q.Select(tags.At(1).Expr(), q.CountAll().As("c")).From(docs).GroupBy(label)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("element grouped by another column: got %v, want ErrShape", err)
+	}
+	// Out of scope is refused like any column reference.
+	if _, err := q.Render(d, q.Select(tags.At(1).Expr()).From(q.TableRef{Name: "other"})); !errors.Is(err, q.ErrScope) {
+		t.Errorf("element out of scope: got %v, want ErrScope", err)
+	}
+	// Zero values fail with ErrShape, never a panic.
+	var zeroElem q.ArrayElem[string]
+	if _, err := q.Render(d, q.Select(zeroElem.Expr()).From(docs)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("zero element read: got %v, want ErrShape", err)
+	}
+	var zeroSlice q.ArraySlice[string]
+	if _, err := q.Render(d, q.Select(zeroSlice.Expr()).From(docs)); !errors.Is(err, q.ErrShape) {
+		t.Errorf("zero slice read: got %v, want ErrShape", err)
+	}
+}

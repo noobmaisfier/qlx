@@ -757,8 +757,9 @@ func NewArrayCol[E any](t TableRef, name string) ArrayCol[E] {
 	return ArrayCol[E]{ArrayExpr[E]{Expr[[]E]{r}}, colOps[[]E]{r}}
 }
 
-// ArrayElem is one element of an array column, an assignment target:
-// Users.Tags.At(1).To(v) is SET "tags"[1] = $1. The index is the SQL subscript
+// ArrayElem is one element of an array column: an assignment target
+// (Users.Tags.At(1).To(v) is SET "tags"[1] = $1) and a readable value
+// (Expr, or directly in a SELECT list). The index is the SQL subscript
 // (PostgreSQL arrays are 1-based unless created with another lower bound) and
 // is bound as a parameter.
 type ArrayElem[E any] struct {
@@ -789,6 +790,21 @@ func (e ArrayElem[E]) ToNull() Assignment { return e.assign(nullNode{}) }
 func (e ArrayElem[E]) ToIf(o qt.Opt[E]) Assignment {
 	return Assignment{col: e.col, target: subscriptNode{col: e.col, lo: e.idx}, val: clonedArgNode(o.V), skip: !o.Set}
 }
+
+// Expr reads the element as a typed expression. The result is NULL when
+// the array is NULL or the subscript is out of range, hence qt.Null[E]
+// even for a non-nullable element type. For an array of qt.Null[T]
+// elements the result type is qt.Null[qt.Null[T]]: the outer Null is the
+// read's own nullability, the inner is the element's.
+func (e ArrayElem[E]) Expr() Expr[qt.Null[E]] {
+	return Expr[qt.Null[E]]{readSubscriptNode{col: e.col, lo: e.idx}}
+}
+
+func (e ArrayElem[E]) exprNode() node            { return readSubscriptNode{col: e.col, lo: e.idx} }
+func (e ArrayElem[E]) valueNode() node           { return e.exprNode() }
+func (e ArrayElem[E]) selectNode() selectItem    { return selectItem{n: e.exprNode()} }
+func (e ArrayElem[E]) returningNode() selectItem { return selectItem{n: e.exprNode()} }
+func (ArrayElem[E]) typ() (z qt.Null[E])         { return }
 
 // ArraySlice is a range of an array column, an assignment target:
 // Users.Tags.Slice(1, 2).To(v) is SET "tags"[1:2] = $1.
@@ -828,6 +844,18 @@ func (s ArraySlice[E]) assign(v []E, skip bool) Assignment {
 	return a
 }
 
+// Expr reads the slice as an array value: NULL when the array is NULL,
+// carried as a nil slice like any array column.
+func (s ArraySlice[E]) Expr() Expr[[]E] {
+	return Expr[[]E]{readSubscriptNode{col: s.col, lo: s.lo, hi: s.hi}}
+}
+
+func (s ArraySlice[E]) exprNode() node            { return readSubscriptNode{col: s.col, lo: s.lo, hi: s.hi} }
+func (s ArraySlice[E]) valueNode() node           { return s.exprNode() }
+func (s ArraySlice[E]) selectNode() selectItem    { return selectItem{n: s.exprNode()} }
+func (s ArraySlice[E]) returningNode() selectItem { return selectItem{n: s.exprNode()} }
+func (ArraySlice[E]) typ() (z []E)                { return }
+
 // subscriptNode is an assignment lvalue: "col"[i] or "col"[i:j]. The target
 // is written unqualified, as PostgreSQL requires in a SET list.
 type subscriptNode struct {
@@ -836,7 +864,34 @@ type subscriptNode struct {
 }
 
 func (n subscriptNode) render(b *builder) {
+	if n.lo == nil {
+		b.fail(fmt.Errorf("%w: empty array subscript", ErrShape))
+		return
+	}
 	b.ident(n.col.name)
+	b.write("[")
+	n.lo.render(b)
+	if n.hi != nil {
+		b.write(":")
+		n.hi.render(b)
+	}
+	b.write("]")
+}
+
+// readSubscriptNode is a subscript read in value position: the qualified
+// column with its subscript. Rendering goes through colRef, so scope
+// checking and the grouping probe see it exactly like a plain column.
+type readSubscriptNode struct {
+	col    colRef
+	lo, hi node // hi nil: a single element
+}
+
+func (n readSubscriptNode) render(b *builder) {
+	if n.lo == nil {
+		b.fail(fmt.Errorf("%w: empty array subscript", ErrShape))
+		return
+	}
+	n.col.render(b)
 	b.write("[")
 	n.lo.render(b)
 	if n.hi != nil {

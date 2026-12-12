@@ -305,3 +305,50 @@ func TestPlanCacheIsBounded(t *testing.T) {
 		t.Fatalf("planFor after eviction: %v %v", p, err)
 	}
 }
+
+// A custom range OID registered with a plain pgx RangeCodec becomes
+// scannable into Null[Range] once its codec is wrapped (LoadTypes does
+// this for database-defined ranges).
+func TestWrapRangeCodecCustomOID(t *testing.T) {
+	m := pgtype.NewMap()
+	int4t, ok := m.TypeForOID(pgtype.Int4OID)
+	if !ok {
+		t.Fatal("int4 type missing from a fresh Map")
+	}
+	const customOID = 999001
+	m.RegisterType(&pgtype.Type{Name: "app.my_range", OID: customOID, Codec: &pgtype.RangeCodec{ElementType: int4t}})
+	wrapRangeCodec(m, customOID)
+	dt, ok := m.TypeForOID(customOID)
+	if !ok {
+		t.Fatal("custom range type missing after wrap")
+	}
+	if _, wrapped := dt.Codec.(qtRangeCodec); !wrapped {
+		t.Fatalf("custom range codec after wrap = %T, want qtRangeCodec", dt.Codec)
+	}
+	want := qt.Range[int32]{Lower: p32(1), Upper: p32(5), LowerInc: true}
+	for _, format := range []int16{pgtype.BinaryFormatCode, pgtype.TextFormatCode} {
+		wire, err := m.Encode(customOID, format, qt.Some(want), nil)
+		if err != nil {
+			t.Fatalf("format %d encode: %v", format, err)
+		}
+		var got qt.Null[qt.Range[int32]]
+		if err := m.Scan(customOID, format, wire, &got); err != nil {
+			t.Fatalf("format %d scan: %v", format, err)
+		}
+		if !got.Valid || !reflect.DeepEqual(got.V, want) {
+			t.Errorf("format %d scan = %+v, want %v", format, got, want)
+		}
+	}
+	// NULL round-trips as Valid=false.
+	wire, err := m.Encode(customOID, pgtype.BinaryFormatCode, qt.None[qt.Range[int32]](), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got qt.Null[qt.Range[int32]]
+	if err := m.Scan(customOID, pgtype.BinaryFormatCode, wire, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Valid {
+		t.Errorf("NULL scan = %+v, want Valid=false", got)
+	}
+}
