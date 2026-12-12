@@ -97,7 +97,7 @@ type Ledger struct {
 // Normalize sorts the ledger into a canonical order.
 func (l *Ledger) Normalize() {
 	sort.Ints(l.Versions)
-	sort.Slice(l.Funcs, func(i, j int) bool {
+	sort.SliceStable(l.Funcs, func(i, j int) bool {
 		a, b := l.Funcs[i], l.Funcs[j]
 		if a.Sig() != b.Sig() {
 			return a.Sig() < b.Sig()
@@ -110,7 +110,7 @@ func (l *Ledger) Normalize() {
 		}
 		return a.Until < b.Until
 	})
-	sort.Slice(l.Ops, func(i, j int) bool {
+	sort.SliceStable(l.Ops, func(i, j int) bool {
 		a, b := l.Ops[i], l.Ops[j]
 		if a.Sig() != b.Sig() {
 			return a.Sig() < b.Sig()
@@ -120,7 +120,7 @@ func (l *Ledger) Normalize() {
 		}
 		return a.Until < b.Until
 	})
-	sort.Slice(l.Casts, func(i, j int) bool {
+	sort.SliceStable(l.Casts, func(i, j int) bool {
 		a, b := l.Casts[i], l.Casts[j]
 		if a.Sig() != b.Sig() {
 			return a.Sig() < b.Sig()

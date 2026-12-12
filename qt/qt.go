@@ -19,6 +19,11 @@ import (
 )
 
 // Null is a nullable value. The zero value is NULL.
+//
+// A Valid Null holding a nil slice or map binds as SQL NULL, not as an
+// empty value: that is the usual Go/pgx convention (a nil []byte is
+// NULL, an empty non-nil one is {}), so use an empty non-nil slice for
+// an empty-but-present value.
 type Null[T any] struct {
 	V     T
 	Valid bool

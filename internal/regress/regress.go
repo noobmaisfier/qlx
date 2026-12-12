@@ -42,7 +42,12 @@ func (s Stmt) ID() string {
 
 // Split cuts SQL text into statements the way psql does for these files:
 // semicolons end a statement outside quotes, dollar quotes and comments;
-// backslash meta-commands and comments are dropped.
+// backslash meta-commands and comments are dropped. Escape strings
+// (E'…', where \' and \\ escape) are honoured; plain strings are read
+// with standard_conforming_strings on (the modern default), so a
+// backslash inside one is an ordinary character — under
+// standard_conforming_strings=off a plain 'a\'; b' would end at the \'
+// and split early, a known limitation if this harness ever runs that way.
 func Split(file, src string) []Stmt {
 	var out []Stmt
 	var cur strings.Builder

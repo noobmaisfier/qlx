@@ -23,7 +23,23 @@ code that compiled, or produced a value, before behave differently.
 ### Fixed
 
 - `NewWindow("w2", w.Spec())` renders `WINDOW "w2" AS (w)` instead of
-  `AS ()`; adding `PARTITION BY` to a referencing window is refused.
+  `AS ()`; adding `PARTITION BY` to a referencing window is refused, an
+  `EXCLUDE` without a frame clause is refused instead of dropped, and a
+  WINDOW definition may only reference windows defined before it.
+  Lock modifiers called before the locking clause (`Of`, `NoWait`,
+  `SkipLocked` before `ForUpdate`, ...) are kept instead of dropped;
+  a lock modifier with no locking clause is now an explicit error.
+- The grouping check now sees columns of the enclosing query that are
+  used inside a subquery: selecting an ungrouped outer column through a
+  scalar subquery is refused as PostgreSQL refuses it, while a column
+  inside the subquery's own aggregate stays exempt.
+- `Repack(nil, nil, "")` renders a bare `REPACK` (the table is optional;
+  only `USING INDEX` requires one, and that without a table is refused).
+- `qt.JSONB.Scan` installs a fresh slice instead of reusing the buffer,
+  so scanning into a copied JSONB value no longer overwrites the
+  original's bytes.
+- `sql2go`: in `ON CONFLICT DO UPDATE`, an unqualified column name
+  resolves to the target row, not to `EXCLUDED`.
 - `qpage` refuses to seal a cursor longer than the limit `openCursor`
   enforces, instead of issuing a cursor the next request must reject.
 - Fingerprint keys are injective for quoted names containing a dot
@@ -41,11 +57,14 @@ code that compiled, or produced a value, before behave differently.
   widths are checked; `Checkpoint(opts...)` spreads stay silent; chains
   in parentheses count as handed on; every exported name of a multi-name
   `qt.Opt[qt.Null[T]]` field is checked (V031); `Register("")` is
-  reported (V003).
+  reported (V003); `One[any]` over several columns is reported, and
+  text/`bytea` columns scan into `qt.JSONB` without a finding.
+- `planadvice.On` takes a typed-nil table without dereferencing it.
 - Tooling: `regress` statement splitting honours `E'…'` escapes,
-  `miniyaml` accepts trailing commas and the `...` end marker,
-  `gover.Directive` handles devel toolchains, and unknown `qlx`
-  subcommands are diagnosed before any config is loaded.
+  `miniyaml` accepts trailing commas and the `...` end marker and
+  rejects empty inline elements (`[,]`, `[1,,2]`) instead of producing
+  empty strings, `gover.Directive` handles devel toolchains, and
+  unknown `qlx` subcommands are diagnosed before any config is loaded.
 
 ## v1.8.0 - 2026-12-11
 

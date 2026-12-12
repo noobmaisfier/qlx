@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 	"github.com/noobmaisfier/qlx/internal/pgtool"
 )
 
@@ -63,18 +64,9 @@ const FingerprintVersionCurrent = 2
 // citext or an enum.
 // FingerprintKey is the map key naming one relation's fingerprint, as
 // carried by FingerprintSQL's tbl column and by the generated
-// SchemaSpec.Fingerprints. For ordinary names it is "schema.table". A
-// quoted identifier may itself contain a dot ("a.b"."c" and "a"."b.c"
-// would both read "a.b.c"), so when either part contains a dot the key
-// is length-prefixed — "<bytes>:<schema>.<bytes>:<table>" — which
-// cannot collide with the plain form (exactly one dot) or within
-// itself. The SQL below builds the same key.
-func FingerprintKey(schema, table string) string {
-	if !strings.Contains(schema, ".") && !strings.Contains(table, ".") {
-		return schema + "." + table
-	}
-	return fmt.Sprintf("%d:%s.%d:%s", len(schema), schema, len(table), table)
-}
+// SchemaSpec.Fingerprints (see internal/fpkey for the encoding; the
+// public qlx.FingerprintKey is the same function).
+func FingerprintKey(schema, table string) string { return fpkey.Key(schema, table) }
 
 const FingerprintSQL = `SELECT q.tbl, pg_catalog.md5(q.hash_input) AS fp
 FROM (

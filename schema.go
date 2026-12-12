@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 )
 
 // SchemaSpec is what generated code expects of the live database. The
@@ -18,16 +20,9 @@ type SchemaSpec struct {
 	FingerprintSQL string            // $1 is a text[] of schemas
 }
 
-// FingerprintKey is the Fingerprints key of one relation: "schema.table"
-// for ordinary names, and a length-prefixed "<bytes>:<schema>.<bytes>:<table>"
-// when a quoted name itself contains a dot, so that "a.b"."c" and
-// "a"."b.c" stay distinct. FingerprintSQL produces the same key.
-func FingerprintKey(schema, table string) string {
-	if !strings.Contains(schema, ".") && !strings.Contains(table, ".") {
-		return schema + "." + table
-	}
-	return fmt.Sprintf("%d:%s.%d:%s", len(schema), schema, len(table), table)
-}
+// FingerprintKey is the Fingerprints key of one relation (see
+// internal/fpkey for the encoding); FingerprintSQL produces the same key.
+func FingerprintKey(schema, table string) string { return fpkey.Key(schema, table) }
 
 // Check compares the fingerprints read from a live database with the ones the
 // code was generated from. With no tables named it checks all of them; naming
