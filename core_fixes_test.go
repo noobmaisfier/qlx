@@ -502,3 +502,18 @@ func TestHardeningFixes(t *testing.T) {
 		t.Errorf("InlineArgs Date/LocalTime: %s (%v)", st.SQL, err)
 	}
 }
+
+// REPACK takes an optional table; only USING INDEX needs one.
+func TestRepackWithoutTable(t *testing.T) {
+	d := q.Dialect{Version: q.PG19}
+	sql, _, err := q.SQL(d, q.Repack(nil, nil, ""))
+	if err != nil || sql != "REPACK" {
+		t.Fatalf("Repack(nil): %q %v", sql, err)
+	}
+	if _, _, err := q.SQL(d, q.Repack(nil, nil, "idx")); !errors.Is(err, q.ErrShape) {
+		t.Fatalf("Repack(nil, usingIndex): got %v, want ErrShape", err)
+	}
+	if sql, _, err := q.SQL(d, q.Repack(nil, Users, "users_pkey")); err != nil || !strings.Contains(sql, `REPACK "public"."users" USING INDEX "users_pkey"`) {
+		t.Fatalf("Repack with a table: %q %v", sql, err)
+	}
+}

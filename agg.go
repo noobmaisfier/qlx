@@ -448,7 +448,7 @@ func (w WindowSpec) render(b *builder) {
 		b.fail(fmt.Errorf("%w: window with an empty name", ErrShape))
 		return
 	}
-	if w.ref != "" {
+	if w.ref != "" && len(w.partition) == 0 && len(w.order) == 0 && w.mode == "" && w.exclude == "" {
 		if !b.hasWindow(w.ref) {
 			b.fail(fmt.Errorf("%w: window %q is not defined by this query's WINDOW clause", ErrScope, w.ref))
 			return
@@ -464,14 +464,33 @@ func (w WindowSpec) renderBody(b *builder) {
 		b.fail(fmt.Errorf("%w: window with an empty name", ErrShape))
 		return
 	}
+	if w.exclude != "" && w.mode == "" {
+		// PostgreSQL only accepts EXCLUDE after a frame clause.
+		b.fail(fmt.Errorf("%w: EXCLUDE needs a frame clause (ROWS, RANGE or GROUPS)", ErrShape))
+		return
+	}
 	b.write("(")
 	first := true
-	if w.base != "" {
-		if !b.hasWindow(w.base) {
-			b.fail(fmt.Errorf("%w: window %q is not defined by this query's WINDOW clause", ErrScope, w.base))
+	// A spec may build on a named window: Spec() (ref) used as a WINDOW
+	// definition body — WINDOW w2 AS (w) — or Extend() (base). Both render
+	// the name inside the parentheses. PostgreSQL then forbids PARTITION BY.
+	ref := w.base
+	if ref == "" {
+		ref = w.ref
+	} else if w.ref != "" {
+		b.fail(fmt.Errorf("%w: window spec references both %q and %q", ErrShape, w.ref, w.base))
+		return
+	}
+	if ref != "" {
+		if !b.hasWindow(ref) {
+			b.fail(fmt.Errorf("%w: window %q is not defined by this query's WINDOW clause", ErrScope, ref))
 			return
 		}
-		b.ident(w.base)
+		if len(w.partition) > 0 {
+			b.fail(fmt.Errorf("%w: PARTITION BY cannot be added to a window that references %q", ErrShape, ref))
+			return
+		}
+		b.ident(ref)
 		first = false
 	}
 	sep := func() {

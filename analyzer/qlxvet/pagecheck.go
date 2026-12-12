@@ -134,7 +134,7 @@ func isQPageNullableType(t types.Type) bool {
 	if _, null := isNullType(t); null {
 		return true
 	}
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil {
 		return false
 	}

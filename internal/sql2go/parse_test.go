@@ -77,6 +77,31 @@ func TestRealParserDeleteWithoutWhereWarns(t *testing.T) {
 	}
 }
 
+// ONLY and subscripted assignments must be refused on real trees too:
+// the parser omits "inh" for ONLY and puts the subscript in the
+// ResTarget's indirection list.
+func TestRealParserOnlyAndSubscriptRefused(t *testing.T) {
+	for name, sql := range map[string]string{
+		"only select":     `SELECT id FROM ONLY users`,
+		"only update":     `UPDATE ONLY users SET email = 'x' WHERE id = 1`,
+		"only delete":     `DELETE FROM ONLY users WHERE id = 1`,
+		"subscript set":   `UPDATE users SET email[1] = 'x' WHERE id = 1`,
+		"subscript null":  `UPDATE users SET email[1] = NULL WHERE id = 1`,
+		"lock of in from": `SELECT id FROM users u WHERE id = 1 FOR UPDATE OF u`,
+	} {
+		_, err := fromSQL(t, sql)
+		if name == "lock of in from" { // resolves through the alias: converted
+			if err != nil {
+				t.Errorf("%s: got %v, want a conversion", name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: got a conversion, want a refusal", name)
+		}
+	}
+}
+
 func TestRealParserErrorsCarryPositions(t *testing.T) {
 	_, err := fromSQL(t, "SELECT id\nFROM users\nWHERE zzz = 1")
 	if err == nil || !strings.HasPrefix(err.Error(), "3:7:") {

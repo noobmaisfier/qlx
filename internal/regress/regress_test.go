@@ -31,6 +31,24 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+// In an E'...' string a backslash escapes the quote and the semicolon
+// inside stays inside; in a plain string a backslash is ordinary.
+func TestSplitEscapeStrings(t *testing.T) {
+	ss := Split("f", "SELECT E'it\\'s; ok', 'a\\'; SELECT 2;\n")
+	if len(ss) != 2 {
+		for _, s := range ss {
+			t.Logf("%d: %q", s.Index, s.SQL)
+		}
+		t.Fatalf("got %d statements, want 2", len(ss))
+	}
+	if !strings.Contains(ss[0].SQL, `E'it\'s; ok'`) || !strings.Contains(ss[0].SQL, `'a\'`) {
+		t.Fatalf("first statement mangled: %q", ss[0].SQL)
+	}
+	if ss[1].SQL != "SELECT 2" {
+		t.Fatalf("second statement = %q", ss[1].SQL)
+	}
+}
+
 func TestBuildAndRegressions(t *testing.T) {
 	tr := func(sql string) (string, []string, error) {
 		if strings.Contains(sql, "'a;b'") {

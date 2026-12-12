@@ -37,7 +37,7 @@ type AdviceTarget struct {
 
 // On targets a table of the query by its alias (or its name when unaliased).
 func On(t Table) AdviceTarget {
-	if t == nil {
+	if isTypedNil(t) {
 		return AdviceTarget{}
 	}
 	r := t.tableRef()

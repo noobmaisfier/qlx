@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/noobmaisfier/qlx"
 	"github.com/noobmaisfier/qlx/internal/catalog"
 )
 
@@ -269,6 +270,20 @@ func TestHostileSchemaAndTableNamesLoad(t *testing.T) {
 	for _, want := range []string{"nl-test", " lead", "my schema", "schéma-ü", "nl\nschema"} {
 		if !have[want] {
 			t.Errorf("ResolveSchemas(\"*\") missed %q (got %q)", want, strings.Join(got, "|"))
+		}
+	}
+}
+
+// The public qlx.FingerprintKey and the generator's catalog.FingerprintKey
+// must agree: the generated SchemaSpec.Fingerprints keys are compared with
+// the ones FingerprintSQL returns at run time.
+func TestFingerprintKeyMatchesRuntime(t *testing.T) {
+	for _, p := range [][2]string{
+		{"public", "users"}, {"a.b", "c"}, {"a", "b.c"}, {"a.b", "c.d"},
+		{"", "x"}, {"x", ""}, {"1:x", "y"}, {"x", "1:y"},
+	} {
+		if got, want := catalog.FingerprintKey(p[0], p[1]), qlx.FingerprintKey(p[0], p[1]); got != want {
+			t.Errorf("FingerprintKey(%q, %q) = %q in catalog, %q in qlx", p[0], p[1], got, want)
 		}
 	}
 }

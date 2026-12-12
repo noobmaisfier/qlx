@@ -402,7 +402,7 @@ func emitSpec(f *file, s *catalog.Schema, cfg Config) {
 	}
 	f.p("},\n\tHash: %q,\n\tFingerprints: map[string]string{\n", s.Hash)
 	for _, t := range s.Tables {
-		f.p("\t\t%q: %q,\n", t.Schema+"."+t.Name, t.Fingerprint)
+		f.p("\t\t%q: %q,\n", catalog.FingerprintKey(t.Schema, t.Name), t.Fingerprint)
 	}
 	f.p("\t},\n\tFingerprintSQL: %q,\n}\n", catalog.FingerprintSQL)
 }

@@ -516,7 +516,7 @@ func (c *checker) pkgVarInit(obj types.Object) ast.Expr {
 // Expr[T], Named[T], AggExpr[T], and every column or expression type that
 // embeds one of them.
 func valueType(t types.Type) types.Type {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != qlxPath {
 		return nil
 	}
@@ -556,7 +556,7 @@ func (c *checker) itemOf(a ast.Expr) item {
 		}
 	case *ast.SelectorExpr:
 		if v := c.tableVar(x.X); v != nil {
-			if n, ok := v.Type().(*types.Named); ok {
+			if n, ok := types.Unalias(v.Type()).(*types.Named); ok {
 				var tf TableFact
 				if c.pass.ImportObjectFact(n.Obj(), &tf) {
 					if col := tf.Cols[x.Sel.Name]; col != "" {
@@ -619,8 +619,8 @@ func (c *checker) mapResult(call *ast.CallExpr, r types.Type, items []item) {
 
 	st, isStruct := r.Underlying().(*types.Struct)
 	if !isStruct {
-		switch r.Underlying().(type) {
-		case *types.Interface:
+		if _, isParam := r.(*types.TypeParam); isParam {
+			// A type parameter: R may be a struct or a single value, unknown.
 			return
 		}
 		if len(items) != 1 {
@@ -744,7 +744,7 @@ func isSingleValueType(r types.Type, fields []field) bool {
 	if _, null := isNullType(r); null {
 		return true
 	}
-	if n, ok := r.(*types.Named); ok && n.Obj().Pkg() != nil {
+	if n, ok := types.Unalias(r).(*types.Named); ok && n.Obj().Pkg() != nil {
 		pkg := n.Obj().Pkg().Path()
 		if pkg == "database/sql" || (strings.HasPrefix(pkg, "github.com/jackc/pgx/") && strings.HasSuffix(pkg, "/pgtype")) {
 			return true
@@ -765,7 +765,7 @@ func isSingleValueType(r types.Type, fields []field) bool {
 }
 
 func isNullType(t types.Type) (types.Type, bool) {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != qtPath || n.Obj().Name() != "Null" {
 		return t, false
 	}
@@ -778,7 +778,7 @@ func isNullType(t types.Type) (types.Type, bool) {
 // classOf buckets a type for the scan rules that matter; "" means unknown,
 // and unknown never produces a finding.
 func classOf(t types.Type) string {
-	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil {
+	if n, ok := types.Unalias(t).(*types.Named); ok && n.Obj().Pkg() != nil {
 		switch pkg, name := n.Obj().Pkg().Path(), n.Obj().Name(); {
 		case pkg == "time" && name == "Time", pkg == qtPath && name == "Timestamptz":
 			return "time"
@@ -892,6 +892,19 @@ func mismatch(it item, y types.Type) string {
 	}
 	if (a == "json" || b == "json") && (num(a) || num(b) || a == "bool" || b == "bool") {
 		return "" // a JSON value may be a scalar
+	}
+	if a == "json" && (b == "string" || b == "bytes" || b == "slice" || b == "time") {
+		// pgx's JSON codec hands the raw JSON to a string, []byte or
+		// json.RawMessage, unmarshals it into slices and structs, and
+		// into time.Time when the JSON value is a quoted timestamp:
+		// the payload shape is data, not something the column type
+		// alone can refuse.
+		return ""
+	}
+	if b == "json" && (a == "string" || a == "bytes") {
+		// The other way: qt.JSONB implements sql.Scanner, so its text codec
+		// hands the text or bytes to it and it parses the JSON itself.
+		return ""
 	}
 	switch {
 	case num(a) && num(b):

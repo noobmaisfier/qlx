@@ -186,6 +186,26 @@ func TestJSONObjectAndXMLForestCloneArguments(t *testing.T) {
 	}
 }
 
+// FingerprintKey stays plain for ordinary names but must keep
+// dot-containing quoted names distinct: "a.b"."c" and "a"."b.c" are
+// different relations and must not share a map key.
+func TestFingerprintKeyIsInjective(t *testing.T) {
+	if got, want := q.FingerprintKey("public", "users"), "public.users"; got != want {
+		t.Errorf("plain key = %q, want %q", got, want)
+	}
+	seen := map[string]string{}
+	for _, p := range [][2]string{{"a.b", "c"}, {"a", "b.c"}, {"a.b.c", "d"}, {"a", "b"}, {"1:x", "y"}, {"x", "1:y"}} {
+		k := q.FingerprintKey(p[0], p[1])
+		if prev, dup := seen[k]; dup {
+			t.Errorf("key %q for %v collides with %s", k, p, prev)
+		}
+		seen[k] = p[0] + "/" + p[1]
+	}
+	if got := q.FingerprintKey("a.b", "c"); got != "3:a.b.1:c" {
+		t.Errorf("dotted key = %q, want 3:a.b.1:c", got)
+	}
+}
+
 func TestSchemaCheckDoesNotSortCallerSlice(t *testing.T) {
 	spec := q.SchemaSpec{Fingerprints: map[string]string{"public.b": "x", "public.a": "x"}}
 	tables := []string{"public.b", "public.a"}

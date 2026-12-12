@@ -95,6 +95,15 @@ func run(args []string, out, errw io.Writer) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
+	// An unknown subcommand is reported before any config is loaded:
+	// otherwise a typo'd command in a directory without qlx.yaml
+	// complains about the missing config instead of the command.
+	switch cmd {
+	case "gen", "check", "verify", "doctor", "watch", "prepare", "regress", "sql2go":
+	default:
+		fmt.Fprintf(errw, "qlx: unknown command %q\n", cmd)
+		return 2
+	}
 	if *cfgPath == "" {
 		*cfgPath = findConfig(".")
 	}

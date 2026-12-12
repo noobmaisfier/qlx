@@ -755,7 +755,7 @@ q.Select(Users.Email).From(Users).Where(
 ### 9.8 Functions & Procedures (Built-in and User-Defined)
 - **Built-in Catalog Functions**: `import "github.com/noobmaisfier/qlx/pg"` (`pg.Lower`, `pg.Abs`, `pg.Now`, etc.) or domain packages `pgcat/text`, `pgcat/num`, `pgcat/datetime`, `pgcat/jsonb`, `pgcat/network`, `pgcat/ext/...`.
 - **User-Defined Functions (`qlx gen`)**:
-  - Plain scalar functions with `IN` parameters generate typed Go wrappers returning `qlx.Expr[T]` (wrapped in `qt.Null[T]` unless `STRICT`).
+  - Plain scalar functions with `IN` parameters generate typed Go wrappers returning `qlx.Expr[qt.Null[T]]` (STRICT only promises NULL-in ⇒ NULL-out, so the result may still be NULL; arrays/bytea carry NULL as nil instead of the wrapper).
   - `VARIADIC` generates a Go variadic wrapper (`JoinAll(sep, parts ...qlx.Operand[string])`).
   - Default arguments generate two wrappers: omitting trailing defaults (`Greet(who)`) and all arguments (`GreetAll(who, greeting, punct)`).
   - Set-returning functions (`SETOF` scalar or `TABLE`/`OUT` columns) generate a `qlx.TableFunc` with `<Name>Columns` and `<Name>Cols`.

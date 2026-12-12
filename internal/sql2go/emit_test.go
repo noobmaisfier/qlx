@@ -168,6 +168,20 @@ func TestInsertUpdateDelete(t *testing.T) {
 		t.Fatalf("insert:\n%s\nwant\n%s", ins.Code, want)
 	}
 
+	// An unqualified name in DO UPDATE SET is the target row, not EXCLUDED
+	// (PostgreSQL resolves it that way; only excluded.col is the proposed row).
+	insUnqual := must(t, m{"InsertStmt": m{
+		"relation":   flat(rv("users", "")),
+		"cols":       []any{m{"ResTarget": m{"name": "email"}}},
+		"selectStmt": m{"SelectStmt": m{"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}}}},
+		"onConflictClause": m{"action": "ONCONFLICT_UPDATE",
+			"infer":      m{"indexElems": []any{m{"IndexElem": m{"name": "email"}}}},
+			"targetList": []any{m{"ResTarget": m{"name": "tier", "val": col("tier")}}}},
+	}})
+	if w := `DoUpdate(Users.Tier.ToX(Users.Tier))`; !strings.Contains(norm(insUnqual.Code), w) {
+		t.Fatalf("unqualified DO UPDATE:\n%s\nlacks %s", insUnqual.Code, w)
+	}
+
 	upd := must(t, m{"UpdateStmt": m{"relation": flat(rv("users", "")),
 		"targetList":  []any{m{"ResTarget": m{"name": "balance", "val": op("+", col("balance"), ival(5))}}},
 		"whereClause": op("=", col("id"), ival(7))}})
@@ -542,6 +556,101 @@ func TestSchemaQualifiedColumns(t *testing.T) {
 	}
 	if n := norm(rStar.Code); !strings.Contains(n, "q.Select(Users.ID)") || strings.Contains(n, "OtherUsers.ID") {
 		t.Fatalf("public.users.* alone:\n%s", rStar.Code)
+	}
+}
+
+// ONLY must never be dropped: it changes which rows the query sees.
+// libpg_query's JSON omits "inh" for ONLY (protobuf omits false), so both
+// the absent and the explicit-false shapes are refused.
+func TestOnlyIsRefused(t *testing.T) {
+	for name, mutate := range map[string]func(m){"absent": func(r m) { delete(r, "inh") }, "false": func(r m) { r["inh"] = false }} {
+		rng := rv("users", "")["RangeVar"].(m)
+		mutate(rng)
+		_, err := conv1(t, m{"SelectStmt": m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{m{"RangeVar": rng}}}})
+		var u *Unsupported
+		if !errors.As(err, &u) || !strings.Contains(err.Error(), "ONLY") {
+			t.Errorf("%s: got %v, want an ONLY Unsupported", name, err)
+		}
+	}
+	// UPDATE/DELETE targets go through the same binding.
+	rng := rv("users", "")["RangeVar"].(m)
+	delete(rng, "inh")
+	_, err := conv1(t, m{"UpdateStmt": m{"relation": rng, "targetList": []any{m{"ResTarget": m{"name": "tier", "val": sval("x")}}}}})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "ONLY") {
+		t.Errorf("update target: got %v, want an ONLY Unsupported", err)
+	}
+}
+
+// Subscripted assignment (SET arr[1] = x, SET arr[1] = NULL) must not
+// degrade into a whole-column assignment.
+func TestSubscriptedAssignmentIsRefused(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true})
+	sub := m{"A_Const": m{"ival": m{"ival": 1}}}
+	for name, val := range map[string]any{"value": sval("x"), "null": m{"A_Const": m{"isnull": true}}} {
+		_, err := Convert(tree(m{"UpdateStmt": m{"relation": flat(rv("users", "")),
+			"targetList":  []any{m{"ResTarget": m{"name": "tags", "indirection": []any{sub}, "val": val}}},
+			"whereClause": op("=", col("id"), ival(1))}}), sch, Options{})
+		var u *Unsupported
+		if !errors.As(err, &u) || !strings.Contains(err.Error(), "subscripted assignment") {
+			t.Errorf("%s: got %v, want a subscripted-assignment Unsupported", name, err)
+		}
+	}
+}
+
+// FOR UPDATE OF public.users must lock public.users, not the first
+// same-named table in scope.
+func TestLockingOfIsSchemaQualified(t *testing.T) {
+	sch := []codegen.TableName{
+		{Schema: "public", SQL: "users", Symbol: "Users", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+		{Schema: "other", SQL: "users", Symbol: "OtherUsers", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+	}
+	lock := m{"LockingClause": m{"strength": "LCS_FORUPDATE",
+		"lockedRels": []any{rvS("other", "users", "")}}}
+	r, err := Convert(tree(m{"SelectStmt": m{
+		"targetList":    []any{target(col("public", "users", "id"), "")},
+		"fromClause":    []any{rvS("public", "users", ""), rvS("other", "users", "")},
+		"lockingClause": []any{lock},
+	}}), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(norm(r.Code), "Of(OtherUsers)") || strings.Contains(norm(r.Code), "Of(Users)") {
+		t.Fatalf("schema-qualified lock picked the wrong table:\n%s", r.Code)
+	}
+}
+
+// Type-mismatched operands must be refused instead of emitting calls
+// whose Go types do not line up (ConcatX/AddX/ToX are exact-typed).
+func TestTypeMismatchesAreRefused(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "small", Field: "Small", Family: "num", GoType: "int32", Nullable: false})
+	cases := []struct {
+		name string
+		stmt m
+	}{
+		{"concat nullable", m{"SelectStmt": m{"targetList": []any{target(op("||", col("email"), col("nickname")), "")},
+			"fromClause": []any{rv("users", "")}}}},
+		{"arith widths", m{"SelectStmt": m{"targetList": []any{target(op("+", col("id"), col("small")), "")},
+			"fromClause": []any{rv("users", "")}}}},
+		{"assign int to text", m{"UpdateStmt": m{"relation": flat(rv("users", "")),
+			"targetList":  []any{m{"ResTarget": m{"name": "email", "val": col("id")}}},
+			"whereClause": op("=", col("id"), ival(1))}}},
+		{"assign narrow to wide", m{"UpdateStmt": m{"relation": flat(rv("users", "")),
+			"targetList":  []any{m{"ResTarget": m{"name": "balance", "val": col("small")}}},
+			"whereClause": op("=", col("id"), ival(1))}}},
+	}
+	for _, tc := range cases {
+		_, err := Convert(tree(tc.stmt), sch, Options{})
+		var u *Unsupported
+		if !errors.As(err, &u) {
+			t.Errorf("%s: got %v, want an Unsupported", tc.name, err)
+		}
 	}
 }
 

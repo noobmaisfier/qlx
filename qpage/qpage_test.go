@@ -500,6 +500,34 @@ func TestOversizedCursorRejected(t *testing.T) {
 	}
 }
 
+// A key value too large for a cursor must fail when the page is sealed,
+// not on the next request, which would reject the cursor openCursor
+// cannot read back.
+func TestOversizedCursorKeyFailsAtSeal(t *testing.T) {
+	setup(t)
+	s := Sorts[row](Sort("email", Asc(Users.Email)), Tiebreak(Asc(Users.ID)))
+	w, err := s.Window(Request{Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Page(w, []row{{Email: strings.Repeat("x", 13_000)}, {}})
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("expected a too-large error at seal time, got %v", err)
+	}
+	// A large-but-fitting key still seals and reopens.
+	w2, err := s.Window(Request{Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Page(w2, []row{{ID: 7, Email: strings.Repeat("y", 1_000)}, {}})
+	if err != nil || p.Next == "" {
+		t.Fatalf("fitting key must seal: err=%v next=%q", err, p.Next)
+	}
+	if _, err := s.Window(Request{Cursor: p.Next}); err != nil {
+		t.Fatalf("sealed cursor must reopen: %v", err)
+	}
+}
+
 func TestQPageFixes(t *testing.T) {
 	setup(t)
 

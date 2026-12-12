@@ -138,20 +138,22 @@ func locks() {
 }
 
 func distinctOrder() {
-	use(q.Select(Users.Email).From(Users).Distinct().OrderBy(Users.Email.Asc()))                              // fine
-	use(q.Select(Users.Email).From(Users).Distinct().OrderBy(Users.ID.Asc()))                                 // want `V029 SELECT DISTINCT needs its ORDER BY expressions in the select list, and Users.ID.Asc\(\) is not selected`
-	use(q.Select(Users.Email, Users.ID).From(Users).Distinct().OrderBy(Users.ID.Desc()))                      // fine
-	use(q.Select(Users.Email.As("e")).From(Users).Distinct().OrderBy(Users.Email.Asc()))                      // fine: the expression is selected, whatever its alias
-	use(q.Select(q.CountAll()).From(Users).Distinct().OrderBy(Users.ID.Asc()))                                // fine: not a list of plain columns, unknown
-	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.Email.Asc(), Users.ID.Asc())) // fine
-	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.ID.Asc()))                    // want `V029 DISTINCT ON expressions must match the leading ORDER BY expressions`
-	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email))                                            // fine: no ORDER BY
-	use(q.Select(Users.ID).From(Users).Distinct().DistinctOn(Users.Email))                                    // want `V013 Distinct and DistinctOn cannot be combined`
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoNothing().ForUpdate())         // want `V013 ForUpdate applies to ON CONFLICT DO SELECT only`
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).ForShare())                                              // want `V013 ForShare on INSERT requires OnConflict`
-	use(q.JSONArray(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                                 // want `V013 OrderBy applies to JSONArrayAgg only`
-	use(q.JSONArrayAgg(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                              // fine
-	use(q.ArrayFromQuery(q.Select(Users.ID, Users.Email).From(Users), Users.Email))                           // want `V013 ArrayFromQuery subquery selects 2 columns`
+	use(q.Select(Users.Email).From(Users).Distinct().OrderBy(Users.Email.Asc()))                                                  // fine
+	use(q.Select(Users.Email).From(Users).Distinct().OrderBy(Users.ID.Asc()))                                                     // want `V029 SELECT DISTINCT needs its ORDER BY expressions in the select list, and Users.ID.Asc\(\) is not selected`
+	use(q.Select(Users.Email, Users.ID).From(Users).Distinct().OrderBy(Users.ID.Desc()))                                          // fine
+	use(q.Select(Users.Email.As("e")).From(Users).Distinct().OrderBy(Users.Email.Asc()))                                          // fine: the expression is selected, whatever its alias
+	use(q.Select(q.CountAll()).From(Users).Distinct().OrderBy(Users.ID.Asc()))                                                    // fine: not a list of plain columns, unknown
+	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.Email.Asc(), Users.ID.Asc()))                     // fine
+	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.ID.Asc()))                                        // want `V029 DISTINCT ON expressions must match the leading ORDER BY expressions`
+	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email))                                                                // fine: no ORDER BY
+	use(q.Select(Users.Email, Users.ID).From(Users).DistinctOn(Users.Email, Users.ID).OrderBy(Users.ID.Asc(), Users.Email.Asc())) // want `V029 .*Users\.ID\.Asc\(\) is not the DISTINCT ON` `V029 .*Users\.Email\.Asc\(\) is not the DISTINCT ON`
+	use(q.Select(Users.Email, Users.ID).From(Users).DistinctOn(Users.Email, Users.ID).OrderBy(Users.Email.Asc()))                 // want `V029 .*shorter than the DISTINCT ON list`
+	use(q.Select(Users.ID).From(Users).Distinct().DistinctOn(Users.Email))                                                        // want `V013 Distinct and DistinctOn cannot be combined`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoNothing().ForUpdate())                             // want `V013 ForUpdate applies to ON CONFLICT DO SELECT only`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).ForShare())                                                                  // want `V013 ForShare on INSERT requires OnConflict`
+	use(q.JSONArray(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                                                     // want `V013 OrderBy applies to JSONArrayAgg only`
+	use(q.JSONArrayAgg(Users.ID).OrderBy(Users.ID.Asc()).Expr())                                                                  // fine
+	use(q.ArrayFromQuery(q.Select(Users.ID, Users.Email).From(Users), Users.Email))                                               // want `V013 ArrayFromQuery subquery selects 2 columns`
 }
 
 // ---- NULL assignments ----
@@ -210,4 +212,33 @@ func bulkAndErgonomics(cl *pgxexec.Client, tx *pgxexec.Tx, rows []q.RowAssigner)
 	_, _ = pgxexec.Exists(nil, nil, nil, Users, Orders.ID.Eq(1))                                                // want `V006`
 	_, _ = cl.Exists(nil, Users, Orders.ID.Eq(1))                                                               // want `V006`
 	_, _ = cl.Exists(nil, Users, q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID)))) // fine: correlated subquery
+}
+
+// ---- V007 exemptions that are not exemptions ----
+
+func groupChecks() {
+	use(q.Select(Users.Email, q.CountAll().Filter(Users.ID.Gt(0))).From(Users))                // want `V007`
+	use(q.Select(Users.Email, q.CountAll()).From(Users).Windows(q.NewWindow("g", q.Window()))) // want `V007`
+	use(q.Select(Users.Email, q.CountAll()).From(Users).GroupBy(Users.Email))                  // fine
+	use(q.Select(q.RowNumber().Over(q.Window())).From(Users))                                  // fine: window functions are not aggregates
+	use(q.Select(q.SumBig(Users.Balance).Over(q.Window())).From(Users))                        // fine: OVER exempts
+}
+
+// Parentheses around a handed-on chain do not stop it being handed on.
+func parenHanded() {
+	use((q.InsertInto(Users))) // want `V012 INSERT has no row`
+}
+
+// Subquery width for the quantified / IN forms, like Scalar.
+func subqueryWidths() {
+	use(q.Select(Users.ID).From(Users).Where(q.AnySelect(Users.ID, q.OpEq, q.Select(Users.ID, Users.Email).From(Users)))) // want `V013 AnySelect subquery selects 2 columns`
+	use(q.Select(Users.ID).From(Users).Where(q.AllSelect(Users.ID, q.OpEq, q.Select(Users.ID).From(Users))))              // fine
+	use(q.Select(Users.ID).From(Users).Where(q.InSelect(q.Expr[int64]{}, q.Select(Users.ID, Users.Email).From(Users))))   // want `V013 InSelect subquery selects 2 columns`
+}
+
+// Checkpoint(opts...) may expand to nothing: spread is unknown, silent.
+func checkpointSpread(opts []q.CheckpointOption) {
+	use(q.Checkpoint(opts...))          // fine: may be empty (plain CHECKPOINT)
+	use(q.Checkpoint(q.CheckpointFast)) // want `V009 Checkpoint options requires PostgreSQL 19`
+	use(q.Checkpoint())                 // fine
 }

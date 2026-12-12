@@ -2,6 +2,7 @@ package qlx_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	q "github.com/noobmaisfier/qlx"
@@ -33,6 +34,37 @@ func TestUndefinedNamedWindowIsRefused(t *testing.T) {
 	_, _, err := q.SQL(q.Dialect{Version: q.PG19}, q.Select(q.RowNumber().Over(w.Spec())).From(Orders))
 	if err == nil {
 		t.Fatal("window used without being defined must fail")
+	}
+}
+
+// A Spec() used as the body of another named window is a reference, not an
+// empty window: WINDOW "w2" AS ("w"), never WINDOW "w2" AS ().
+func TestWindowDefinedFromAnotherWindowSpec(t *testing.T) {
+	w := q.NewWindow("w", q.Window().PartitionBy(Orders.UserID))
+	w2 := q.NewWindow("w2", w.Spec())
+	sql, _, err := q.SQL(q.Dialect{Version: q.PG18}, q.Select(q.RowNumber().Over(w2.Spec())).From(Orders).Windows(w, w2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"w2" AS ("w")`; !strings.Contains(sql, want) {
+		t.Fatalf("sql = %s, want it to contain %s", sql, want)
+	}
+	if strings.Contains(sql, `"w2" AS ()`) {
+		t.Fatalf("sql = %s, the reference to w was dropped", sql)
+	}
+	// Adding ORDER BY to a Spec() in OVER keeps the reference.
+	sql, _, err = q.SQL(q.Dialect{Version: q.PG18}, q.Select(q.RowNumber().Over(w.Spec().OrderBy(Orders.ID.Desc()))).From(Orders).Windows(w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `OVER ("w" ORDER BY "orders"."id" DESC)`; !strings.Contains(sql, want) {
+		t.Fatalf("sql = %s, want it to contain %s", sql, want)
+	}
+	// PARTITION BY on a referencing window is refused by PostgreSQL, so it
+	// is refused here instead of being dropped or emitted.
+	_, err = q.Render(q.Dialect{Version: q.PG18}, q.Select(q.RowNumber().Over(w.Spec().PartitionBy(Orders.UserID))).From(Orders).Windows(w))
+	if !errors.Is(err, q.ErrShape) {
+		t.Fatalf("PARTITION BY on a referencing window: got %v, want ErrShape", err)
 	}
 }
 

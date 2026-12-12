@@ -24,6 +24,7 @@ func Parse(src []byte) (any, error) {
 	var lines []line
 	// Editors on Windows often save a UTF-8 byte order mark; it is not part of the first key.
 	text := strings.TrimPrefix(string(src), "\ufeff")
+	ended := false // a "..." end-of-document marker was seen
 	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		if strings.Contains(raw, "\t") && strings.TrimLeft(raw, " ") != strings.TrimLeft(raw, " \t") {
 			return nil, fmt.Errorf("line %d: tabs cannot indent YAML", i+1)
@@ -32,11 +33,18 @@ func Parse(src []byte) (any, error) {
 		if strings.TrimSpace(t) == "" {
 			continue
 		}
-		if strings.TrimSpace(t) == "---" || strings.TrimSpace(t) == "..." {
-			if len(lines) == 0 {
-				continue
-			}
+		if strings.TrimSpace(t) == "..." {
+			// End-of-document marker: it closes this document, so
+			// anything (other than blank/comment lines) after it
+			// would be a second document.
+			ended = true
+			continue
+		}
+		if ended || strings.TrimSpace(t) == "---" && len(lines) > 0 {
 			return nil, fmt.Errorf("line %d: multiple documents are not supported", i+1)
+		}
+		if strings.TrimSpace(t) == "---" {
+			continue
 		}
 		ind := len(t) - len(strings.TrimLeft(t, " "))
 		lines = append(lines, line{i + 1, ind, strings.TrimLeft(t, " ")})
@@ -287,6 +295,16 @@ func parseInlineList(s string, pos *int, no, depth int) ([]any, error) {
 		skipInlineWS(s, pos)
 		if *pos >= len(s) {
 			return nil, fmt.Errorf("line %d: unterminated inline list", no)
+		}
+		if s[*pos] == ']' {
+			// A trailing comma is legal in flow sequences:
+			// [1, 2,] has two elements, not a third empty one.
+			*pos++
+			return out, nil
+		}
+		if s[*pos] == ',' {
+			// [,] or [1,,2]: an empty element is not a value.
+			return nil, fmt.Errorf("line %d: empty element in inline list", no)
 		}
 		var v any
 		var err error

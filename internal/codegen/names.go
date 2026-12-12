@@ -180,12 +180,21 @@ type namer struct {
 	used      map[string]bool
 	principal string
 	multi     bool
-	tableSym  map[string]string // table symbol -> the schema.table that owns it
+	tableSym  map[string]tableOwner // table symbol -> the (schema, table) that owns it
 	err       error
 }
 
+// tableOwner keeps schema and table apart rather than joined by a dot:
+// a quoted name may itself contain a dot, and "a.b.c" must not be read
+// back as schema "a".
+type tableOwner struct{ schema, table string }
+
+func (o tableOwner) String() string { return o.schema + "." + o.table }
+
 func newNamer(cfg Config) *namer {
-	n := &namer{used: map[string]bool{}, tableSym: map[string]string{}}
+	// Spec is taken by register.go's `var Spec = qlx.SchemaSpec{...}` in
+	// the same package: a table called "spec" must not claim it.
+	n := &namer{used: map[string]bool{"Spec": true}, tableSym: map[string]tableOwner{}}
 	if len(cfg.Schemas) > 1 {
 		n.multi, n.principal = true, cfg.Schemas[0]
 	}
@@ -213,13 +222,13 @@ func (n *namer) localSingular(schema, name string) string {
 // tables of different schemas that end up with the same name are an error: the
 // generator does not pick a winner, because the winner would depend on order.
 func (n *namer) claimTable(sym, schema, table string) {
-	owner := schema + "." + table
+	owner := tableOwner{schema, table}
 	prev, ok := n.tableSym[sym]
 	if !ok {
 		n.tableSym[sym] = owner
 		return
 	}
-	if n.err == nil && strings.SplitN(prev, ".", 2)[0] != schema {
+	if n.err == nil && prev.schema != schema {
 		n.err = fmt.Errorf("tables %s and %s would both be called %s in Go: rename one, or leave one out with exclude", prev, owner, sym)
 	}
 }

@@ -158,8 +158,13 @@ func TestMergeSplitsRecordShapes(t *testing.T) {
 	// A ledger read before columns were recorded adopts a known shape.
 	old := recFn(20)
 	old.Funcs[0].Outs = nil
-	if m2 := pgcat.Merge(m, old); len(m2.Funcs) != 3 {
-		t.Fatalf("a ledger without OUT columns must not add a shape: %d", len(m2.Funcs))
+	m2 := pgcat.Merge(m, old)
+	shapes := map[int]bool{}
+	for _, f := range m2.Funcs {
+		shapes[len(f.Outs)] = true
+	}
+	if len(shapes) != 3 {
+		t.Fatalf("a ledger without OUT columns must not add a shape: %d entries, %v shapes", len(m2.Funcs), shapes)
 	}
 }
 
@@ -254,6 +259,147 @@ func TestGenerateExtensionRespectsVersionRange(t *testing.T) {
 	// An unbounded function carries no gate at all.
 	if i := strings.Index(src, `"similarity"`); i < 0 || strings.Contains(src[i-80:i], "Since") || strings.Contains(src[i-80:i], "Range") {
 		t.Errorf("similarity must not be version-gated")
+	}
+}
+
+// An entry present in 16 and 19 but absent in 17 and 18 is two entries,
+// not one range covering the hole.
+func TestMergeVersionHoleSplitsRuns(t *testing.T) {
+	m := pgcat.Merge(
+		fns([]int{16}, "hole", "keep"),
+		fns([]int{17}, "keep"),
+		fns([]int{18}, "keep"),
+		fns([]int{19}, "hole", "keep"),
+	)
+	var hole [][2]int
+	for _, f := range m.Funcs {
+		if f.Name == "hole" {
+			hole = append(hole, [2]int{f.Since, f.Until})
+		}
+	}
+	if len(hole) != 2 || hole[0] != [2]int{0, 17} || hole[1] != [2]int{19, 0} {
+		t.Fatalf("hole runs = %v, want [{0 17} {19 0}]", hole)
+	}
+	// At() sees the hole correctly on both sides.
+	if n := len(m.At(17).Funcs); n == 0 {
+		t.Fatal("At(17) must still list keep")
+	}
+	for _, f := range m.At(17).Funcs {
+		if f.Name == "hole" {
+			t.Fatal("At(17) must not list hole")
+		}
+	}
+	// Merging the hole ledger again without 17/18 ledgers keeps the runs;
+	// supplying 17 with the entry joins them into one.
+	m2 := pgcat.Merge(m, fns([]int{20}, "keep"))
+	n := 0
+	for _, f := range m2.Funcs {
+		if f.Name == "hole" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("re-merge: %d hole entries, want 2", n)
+	}
+	// Supplying 17 joins the first run to {16,17}; 18 is still missing.
+	m3 := pgcat.Merge(m, fns([]int{17}, "hole", "keep"))
+	var runs3 [][2]int
+	for _, f := range m3.Funcs {
+		if f.Name == "hole" {
+			runs3 = append(runs3, [2]int{f.Since, f.Until})
+		}
+	}
+	if len(runs3) != 2 || runs3[0] != [2]int{0, 18} || runs3[1] != [2]int{19, 0} {
+		t.Fatalf("partially joined hole = %v, want [{0 18} {19 0}]", runs3)
+	}
+	// Supplying 18 as well joins everything into one unbounded entry.
+	m4 := pgcat.Merge(m3, fns([]int{18}, "hole", "keep"))
+	n = 0
+	for _, f := range m4.Funcs {
+		if f.Name == "hole" {
+			n++
+			if f.Since != 0 || f.Until != 0 {
+				t.Errorf("fully joined hole = {%d %d}, want {0 0}", f.Since, f.Until)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("fully joined merge: %d hole entries, want 1", n)
+	}
+}
+
+// The two runs of a hole generate two gated wrappers, never one
+// ungated wrapper that the missing versions would fail on.
+func TestGenerateVersionHoleGatesBothRuns(t *testing.T) {
+	l := &pgcat.Ledger{Versions: []int{16, 17, 18, 19}, Funcs: []pgcat.Fn{
+		{Name: "hole", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i", Until: 17},
+		{Name: "hole", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i", Since: 19},
+	}}
+	res, err := pgcat.Generate(l, "pgfn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	for _, f := range res.Files {
+		src.Write(f)
+	}
+	s := src.String()
+	for _, want := range []string{
+		`func HoleInt4UpTo16(`,
+		`func HoleInt4From19(`,
+		`FuncCallRange[int32](0, 17, "pg_catalog", "hole"`,
+		`FuncCallSince[int32](19, "pg_catalog", "hole"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("generated code lacks %s", want)
+		}
+	}
+	if strings.Contains(s, `FuncCall[int32]("pg_catalog", "hole"`) {
+		t.Error("hole must not be emitted ungated")
+	}
+}
+
+// A set-returning wrapper's <Name>Columns/<Name>Cols symbols are
+// reserved, so a function literally named FooCols cannot collide with
+// Foo's columns variable; and a parameter named like a generated type
+// parameter (or the generated variadic) is renamed.
+func TestGenerateNameCollisions(t *testing.T) {
+	// foo and foo_cols both take text, so both land in the text area
+	// package, where FooCols (the function) would collide with Foo's
+	// emitted columns variable.
+	l := &pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{
+		{Name: "foo", Kind: "f", Args: []string{"text"}, ArgNames: []string{"a"}, Ret: "record", RetSet: true, OutModes: true, Volatility: "v",
+			Outs: []pgcat.Out{{Name: "x", Type: "int4"}}},
+		{Name: "foo_cols", Args: []string{"text"}, ArgNames: []string{"a"}, Ret: "text", Volatility: "i"},
+		{Name: "poly", Args: []string{"anyelement"}, ArgNames: []string{"E"}, Ret: "anyelement", Volatility: "i", Strict: true},
+		{Name: "varargs", Args: []string{"text", "any"}, ArgNames: []string{"rest", "rest"}, Ret: "int4", Volatility: "i", Variadic: true},
+	}}
+	res, err := pgcat.Generate(l, "pgfn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	for _, f := range res.Files {
+		src.Write(f)
+	}
+	s := src.String()
+	if !strings.Contains(s, "var FooCols =") {
+		t.Error("Foo's columns var FooCols missing")
+	}
+	if !strings.Contains(s, "func FooColsText2(") {
+		t.Error("foo_cols must be renumbered away from FooCols")
+	}
+	if strings.Contains(s, "func FooCols(") {
+		t.Error("func FooCols collides with var FooCols")
+	}
+	if strings.Contains(s, "(E qlx.Operand") {
+		t.Error("parameter E collides with type parameter E")
+	}
+	if !strings.Contains(s, "E_ qlx.Operand") {
+		t.Error("renamed poly parameter E_ missing")
+	}
+	if strings.Contains(s, "rest qlx.Operand[string]") {
+		t.Error("parameter rest collides with the generated variadic rest")
 	}
 }
 

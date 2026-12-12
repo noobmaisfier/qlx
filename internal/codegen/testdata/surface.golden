@@ -7137,3 +7137,51 @@ var Spec
 var TblCols
 var UnnamedCols
 
+== spec_and_table_ref/def
+field SpecGold105T.ID qlx.NumCol[int64]
+field SpecGold105T.Spec qlx.TextCol[qt.Null[string]]
+field SpecGold105T.TableRefCol qlx.NumCol[qt.Null[int32]]
+field SpecRow.ID int64
+field SpecRow.Spec qt.Null[string]
+field SpecRow.TableRefCol qt.Null[int32]
+field SpecRow2.ID int64
+field SpecRow2.SpecID qt.Null[int64]
+field SpecRow2Patch.ID qt.Opt[int64]
+field SpecRow2Patch.SpecID qt.Opt[qt.Null[int64]]
+field SpecRowPatch.ID qt.Opt[int64]
+field SpecRowPatch.Spec qt.Opt[qt.Null[string]]
+field SpecRowPatch.TableRefCol qt.Opt[qt.Null[int32]]
+field SpecsT.ID qlx.NumCol[int64]
+field SpecsT.SpecID qlx.NumCol[qt.Null[int64]]
+func (*SpecRow) ScanTargets() []any
+func (*SpecRow2) ScanTargets() []any
+func (SpecGold105T) All() []qlx.Selectable
+func (SpecGold105T) As(alias string) SpecGold105T
+func (SpecGold105T) ReturningAll() []qlx.ReturningItem
+func (SpecRow2Insert) Assignments() []qlx.Assignment
+func (SpecRow2Insert) SpecID(v qt.Null[int64]) SpecRow2Insert
+func (SpecRow2Patch) Assignments() []qlx.Assignment
+func (SpecRowInsert) Assignments() []qlx.Assignment
+func (SpecRowInsert) Spec(v qt.Null[string]) SpecRowInsert
+func (SpecRowInsert) TableRefCol(v qt.Null[int32]) SpecRowInsert
+func (SpecRowPatch) Assignments() []qlx.Assignment
+func (SpecsT) All() []qlx.Selectable
+func (SpecsT) As(alias string) SpecsT
+func (SpecsT) FKSpecsSpecIDFkey(to SpecGold105T) qlx.ForeignKey
+func (SpecsT) ReturningAll() []qlx.ReturningItem
+func NewSpecRow2Insert(id int64) SpecRow2Insert
+func NewSpecRowInsert(id int64) SpecRowInsert
+type SpecGold105T struct
+type SpecRow struct
+type SpecRow2 struct
+type SpecRow2Insert struct
+type SpecRow2Patch struct
+type SpecRowInsert struct
+type SpecRowPatch struct
+type SpecsT struct
+var Spec
+var SpecGold105
+var SpecGold105SpecPkey
+var Specs
+var SpecsSpecsPkey
+

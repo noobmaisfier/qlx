@@ -1,27 +1,29 @@
-// Package gover tells tests which "go" directive to put in the scratch
-// modules they create (fixtures for compile-fail, vet and generator tests).
 package gover
 
 import (
+	"regexp"
 	"runtime"
-	"strings"
 )
 
 // Min is the oldest language version QLX supports.
 const Min = "1.27"
 
+var versionRe = regexp.MustCompile(`go([0-9]+)\.([0-9]+)`)
+
 // Directive returns the go directive for a scratch module: the running
 // toolchain's major.minor, never older than Min unless the toolchain itself is
 // older (so a developer on an older toolchain still gets a buildable module).
 func Directive() string {
-	v := strings.TrimPrefix(runtime.Version(), "go")
-	parts := strings.SplitN(v, ".", 3)
-	if len(parts) < 2 {
+	return directiveFor(runtime.Version())
+}
+
+// directiveFor is Directive over an explicit version string, for tests:
+// a devel toolchain reports "devel go1.28-..." (or "go1.28-devel_..."),
+// neither of which may leak into a go.mod as "go devel" or similar.
+func directiveFor(v string) string {
+	m := versionRe.FindStringSubmatch(v)
+	if m == nil {
 		return Min
 	}
-	mm := parts[0] + "." + parts[1]
-	if i := strings.IndexAny(mm, " -+"); i >= 0 { // devel, rc suffixes
-		mm = mm[:i]
-	}
-	return mm
+	return m[1] + "." + m[2]
 }

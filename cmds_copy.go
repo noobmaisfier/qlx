@@ -492,16 +492,16 @@ func Repack(opts []RepackOption, t Table, usingIndex string) Command {
 			b.write(")")
 		}
 		if isTypedNil(t) {
-			b.fail(fmt.Errorf("%w: REPACK received a nil table", ErrShape))
+			if usingIndex != "" {
+				b.fail(fmt.Errorf("%w: REPACK USING INDEX needs a table", ErrShape))
+			}
 			return
 		}
-		if t != nil {
-			b.write(" ")
-			t.tableRef().renderNoAlias(b, "REPACK")
-			if usingIndex != "" {
-				b.write(" USING INDEX ")
-				b.ident(usingIndex)
-			}
+		b.write(" ")
+		t.tableRef().renderNoAlias(b, "REPACK")
+		if usingIndex != "" {
+			b.write(" USING INDEX ")
+			b.ident(usingIndex)
 		}
 	})
 }

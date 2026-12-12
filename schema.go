@@ -14,8 +14,19 @@ type SchemaSpec struct {
 	Schemas        []string
 	Targets        []int             // PostgreSQL majors the code was generated for
 	Hash           string            // hash of the whole schema.lock
-	Fingerprints   map[string]string // "schema.table" -> fingerprint
+	Fingerprints   map[string]string // relation -> fingerprint (see FingerprintKey)
 	FingerprintSQL string            // $1 is a text[] of schemas
+}
+
+// FingerprintKey is the Fingerprints key of one relation: "schema.table"
+// for ordinary names, and a length-prefixed "<bytes>:<schema>.<bytes>:<table>"
+// when a quoted name itself contains a dot, so that "a.b"."c" and
+// "a"."b.c" stay distinct. FingerprintSQL produces the same key.
+func FingerprintKey(schema, table string) string {
+	if !strings.Contains(schema, ".") && !strings.Contains(table, ".") {
+		return schema + "." + table
+	}
+	return fmt.Sprintf("%d:%s.%d:%s", len(schema), schema, len(table), table)
 }
 
 // Check compares the fingerprints read from a live database with the ones the

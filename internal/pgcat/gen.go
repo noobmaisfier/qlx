@@ -762,6 +762,22 @@ func assignNamesIn(ws []*wrapper, parts func(*wrapper) (base, suffix string), fo
 		groups[b] = append(groups[b], w)
 	}
 	used := map[string]bool{}
+	// A set-returning wrapper also emits <Name>Columns and <Name>Cols
+	// (emitOutCols): those symbols are reserved up front, from each
+	// wrapper's preliminary name, so a function actually called e.g.
+	// FooCols cannot collide with Foo's columns variable.
+	for _, w := range ws {
+		if len(w.outs) == 0 {
+			continue
+		}
+		b, s := parts(w)
+		prelim := b
+		if len(groups[b]) > 1 || (len(force) > 0 && force[0]) {
+			prelim = b + s
+		}
+		used[prelim+"Columns"] = true
+		used[prelim+"Cols"] = true
+	}
 	var keys []string
 	for k := range groups {
 		keys = append(keys, k)
@@ -781,6 +797,10 @@ func assignNamesIn(ws []*wrapper, parts func(*wrapper) (base, suffix string), fo
 			used[name] = true
 			if w.nulls {
 				used[name+"N"] = true
+			}
+			if len(w.outs) > 0 {
+				used[name+"Columns"] = true
+				used[name+"Cols"] = true
 			}
 			w.name = name
 		}
@@ -852,6 +872,22 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 	}
 	var params, args []string
 	taken := map[string]bool{}
+	// A parameter may not shadow a type parameter (a PG argument named
+	// "e" would collide with the generated [E any]), the generated
+	// variadic parameter, or a package-level pgX type variable the
+	// body refers to.
+	for _, tp := range w.tparam {
+		taken[tp] = true
+	}
+	if w.variadic != "" {
+		taken["rest"] = true
+	}
+	for i := range w.params {
+		taken[typeVar(w, i)] = true
+	}
+	if w.variadic == "operand" && w.fn != nil {
+		taken[variadicTypeVar(w)] = true
+	}
 	pname := func(i int) string {
 		n := fmt.Sprintf("a%d", i+1)
 		if w.fn != nil && i < len(w.fn.ArgNames) && w.fn.ArgNames[i] != "" && isIdent(w.fn.ArgNames[i]) {

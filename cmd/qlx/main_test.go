@@ -224,6 +224,19 @@ func TestInitScaffoldsAndGenWorks(t *testing.T) {
 	}
 }
 
+// An unknown subcommand must be diagnosed as such even where no config
+// file exists (the test runs outside any module with a qlx.yaml).
+func TestUnknownCommandBeforeConfigLoad(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := run([]string{"frobnicate"}, &out, &errb)
+	if code != 2 || !strings.Contains(errb.String(), `unknown command "frobnicate"`) {
+		t.Fatalf("code %d err %q, want the unknown-command diagnosis", code, errb.String())
+	}
+	if strings.Contains(errb.String(), "reading") && !strings.Contains(errb.String(), "unknown") {
+		t.Fatalf("config error leaked before the command check: %q", errb.String())
+	}
+}
+
 func TestVetPointsToTheAnalyzer(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run([]string{"vet", "./..."}, &out, &errb)

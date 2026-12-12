@@ -105,8 +105,21 @@ func Split(file, src string) []Stmt {
 				}
 			}
 		case c == '\'' || c == '"':
+			// E'...' escape strings: a backslash escapes the next
+			// character there (E'it\'s; ok' is one string), unlike in
+			// plain strings where only '' doubles. The E must start
+			// its own token, not end an identifier.
+			esc := c == '\'' && i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') &&
+				(i < 2 || !(src[i-2] == '_' || src[i-2] >= 'a' && src[i-2] <= 'z' || src[i-2] >= 'A' && src[i-2] <= 'Z' || src[i-2] >= '0' && src[i-2] <= '9' || src[i-2] >= 0x80))
 			j := i + 1
 			for j < n {
+				if esc && src[j] == '\\' && j+1 < n {
+					if src[j+1] == '\n' {
+						line++
+					}
+					j += 2
+					continue
+				}
 				if src[j] == c {
 					if j+1 < n && src[j+1] == c {
 						j += 2

@@ -15,6 +15,9 @@ func TestEdgeCases(t *testing.T) {
 		"a: \"say \\\"hi\\\"\" # c\n": map[string]any{"a": `say "hi"`},
 		"a: \"x # y\"\n":              map[string]any{"a": "x # y"},
 		"a: x#y\n":                    map[string]any{"a": "x#y"},
+		"a: [1, 2,]\n":                map[string]any{"a": []any{int64(1), int64(2)}},
+		"a: 1\n...\n":                 map[string]any{"a": int64(1)},
+		"a: 1\n... # end\n":           map[string]any{"a": int64(1)},
 	} {
 		got, err := Parse([]byte(src))
 		if err != nil || !reflect.DeepEqual(got, want) {

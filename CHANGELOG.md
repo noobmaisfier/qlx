@@ -3,6 +3,50 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## Unreleased
+
+### Breaking
+
+- **User-function wrappers are nullable even when `STRICT`** (`qlx gen`):
+  STRICT promises only NULL-in ⇒ NULL-out, so a strict function can still
+  return NULL for non-NULL input. Generated scalar wrappers now return
+  `qlx.Expr[qt.Null[T]]` whenever the return type can be wrapped, instead of
+  claiming a non-NULL result that fails at scan time on the first NULL.
+  Regenerate with `qlx gen` and adjust call sites.
+- **`sql2go` refuses what it used to mistranslate**: `ONLY` table
+  references, subscripted assignments (`SET arr[1] = …`), and mismatched
+  operand types for `||`, `+`/`-` and assignments are now reported as
+  unsupported instead of emitting code with different semantics or code
+  that does not compile. Locking clauses (`FOR UPDATE OF schema.table`)
+  now match on schema as well as name.
+
+### Fixed
+
+- `NewWindow("w2", w.Spec())` renders `WINDOW "w2" AS (w)` instead of
+  `AS ()`; adding `PARTITION BY` to a referencing window is refused.
+- `qpage` refuses to seal a cursor longer than the limit `openCursor`
+  enforces, instead of issuing a cursor the next request must reject.
+- Fingerprint keys are injective for quoted names containing a dot
+  (length-prefixed form; ordinary `schema.table` keys unchanged).
+- A column named `table_ref` and a table named `spec` no longer generate
+  uncompilable code.
+- `pgcat` records version-presence holes as one entry per contiguous run
+  instead of a single range covering versions that lack the entry.
+- `qlxvet`: JSON columns scan into string/`[]byte`/`json.RawMessage`/
+  `time.Time` without a finding; Go type aliases are unfolded for
+  nullability and class checks; `DISTINCT ON` is compared positionally;
+  `FILTER` and `WINDOW` no longer exempt ungrouped aggregates (V007);
+  copied named windows and copied/parameter tables no longer draw false
+  V020/V006/V026 findings; `AnySelect`/`AllSelect`/`InSelect` subquery
+  widths are checked; `Checkpoint(opts...)` spreads stay silent; chains
+  in parentheses count as handed on; every exported name of a multi-name
+  `qt.Opt[qt.Null[T]]` field is checked (V031); `Register("")` is
+  reported (V003).
+- Tooling: `regress` statement splitting honours `E'…'` escapes,
+  `miniyaml` accepts trailing commas and the `...` end marker,
+  `gover.Directive` handles devel toolchains, and unknown `qlx`
+  subcommands are diagnosed before any config is loaded.
+
 ## v1.8.0 - 2026-12-11
 
 ### Breaking

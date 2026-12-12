@@ -30,8 +30,9 @@ type tableGen struct {
 }
 
 // Names that a column field must not take: the generated types (or the
-// embedded qlx.TableRef) have these methods, and a field of the same name would not compile.
-var reservedField = map[string]bool{"As": true, "Assignments": true, "All": true, "ReturningAll": true, "ScanTargets": true, "TableSample": true}
+// embedded qlx.TableRef) have these methods or this embedded field name,
+// and a field of the same name would not compile.
+var reservedField = map[string]bool{"As": true, "Assignments": true, "All": true, "ReturningAll": true, "ScanTargets": true, "TableSample": true, "TableRef": true}
 
 func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTypes map[string]string) *tableGen {
 	g := &tableGen{t: t, m: m, usedFld: map[string]bool{}}

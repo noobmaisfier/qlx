@@ -537,7 +537,14 @@ func sealCursor(sig, sortName string, vals []json.RawMessage) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(append(out, tag...)), nil
+	encoded := base64.RawURLEncoding.EncodeToString(append(out, tag...))
+	if len(encoded) > maxCursorLen {
+		// openCursor rejects anything over maxCursorLen, so sealing a
+		// longer cursor would hand the client a token the next request
+		// must refuse: fail here, where the sort key is still in hand.
+		return "", fmt.Errorf("qpage: cursor exceeds %d bytes encoded (the sort key values are too large to page by cursor)", maxCursorLen)
+	}
+	return encoded, nil
 }
 
 // maxCursorLen bounds the encoded cursor length to prevent unbounded memory

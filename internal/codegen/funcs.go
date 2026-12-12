@@ -218,15 +218,24 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 		rt := w.m.resolve(fn.ReturnType)
 		f.use(rt.imports...)
 		ret := rt.expr
-		if !fn.Strict && rt.nullOK && rt.fam != famArray {
+		// STRICT only promises NULL-in ⇒ NULL-out; a strict function can
+		// still return NULL for non-NULL input (nullif(x, 0) is strict),
+		// and the catalog has no "returns NOT NULL" fact for user
+		// functions. Typing the result qt.Null[...] is the only sound
+		// default; arrays and bytea carry NULL as the nil slice instead.
+		if rt.nullOK && rt.fam != famArray {
 			ret = "qt.Null[" + rt.expr + "]"
 		}
 		if strings.Contains(ret, "qt.") {
 			f.use("github.com/noobmaisfier/qlx/qt")
 		}
 		f.p("// %s calls %s.", goName, w.qual)
-		if !fn.Strict {
-			f.p(" It is not STRICT, so the result may be NULL.")
+		if rt.nullOK && rt.fam != famArray {
+			if fn.Strict {
+				f.p(" It is STRICT (NULL input gives NULL), but the result may still be NULL.")
+			} else {
+				f.p(" It is not STRICT, so the result may be NULL.")
+			}
 		}
 		f.p("%s\nfunc %s(%s) qlx.Expr[%s] {\n%s\treturn qlx.FuncCall[%s](%q, %q%s)\n}\n\n",
 			note, goName, strings.Join(params, ", "), ret, prelude, ret, fn.Schema, fn.Name, call)

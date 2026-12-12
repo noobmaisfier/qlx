@@ -227,8 +227,27 @@ func (c *conv) table(schema, name string, n map[string]any) (codegen.TableName, 
 	return codegen.TableName{}, c.unsupported(n, "relation "+name+" exists in several schemas", "qualify it with a schema")
 }
 
+// rangeOnly reports whether a RangeVar carries ONLY. libpg_query's
+// protobuf JSON omits false fields, so ONLY appears as an absent "inh"
+// (verified against the real parser: plain table references print
+// "inh":true, ONLY prints nothing); older C-shaped JSON prints false
+// explicitly. Both must be refused: QLX table references have no ONLY
+// form, and silently dropping it would widen the query to child tables.
+func rangeOnly(f map[string]any) bool {
+	v, ok := f["inh"]
+	if !ok {
+		return true
+	}
+	b, _ := v.(bool)
+	return !b
+}
+
 // bindRange adds a RangeVar to the scope and returns its Go expression.
 func (c *conv) bindRange(f map[string]any) (binding, error) {
+	if rangeOnly(f) {
+		name := strings.Trim(str(f, "schemaname")+"."+str(f, "relname"), ".")
+		return binding{}, c.unsupported(f, "ONLY "+name, "qlx table references have no ONLY form yet; write this query by hand")
+	}
 	t, err := c.table(str(f, "schemaname"), str(f, "relname"), f)
 	if err != nil {
 		return binding{}, err
@@ -302,6 +321,9 @@ func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error
 	for s := sc; s != nil; s = s.parent {
 		var found []val
 		for _, b := range s.b {
+			if qual == "" && b.excluded {
+				continue // an unqualified name is the target row, never EXCLUDED
+			}
 			if schema != "" && b.tbl.Schema != schema {
 				continue
 			}

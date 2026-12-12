@@ -72,7 +72,10 @@ func TestRejectsWhatItDoesNotUnderstand(t *testing.T) {
 		"dup key":      "a: 1\na: 2\n",
 		"bad indent":   "a: 1\n   b: 2\n",
 		"two docs":     "a: 1\n---\nb: 2\n",
+		"after end":    "a: 1\n...\nb: 2\n",
 		"open list":    "a: [1, 2\n",
+		"empty elem":   "a: [,]\n",
+		"double comma": "a: [1,,2]\n",
 	} {
 		if _, err := Parse([]byte(src)); err == nil {
 			t.Errorf("%s: want an error", name)

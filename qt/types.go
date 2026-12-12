@@ -166,7 +166,9 @@ func (j *JSONB[T]) Scan(src any) error {
 		if !json.Valid(b) {
 			return fmt.Errorf("qt: invalid JSON %s", rawJSONPreview(b))
 		}
-		*raw = append((*raw)[:0], b...)
+		// A fresh slice, not append((*raw)[:0], ...): the JSONB value may
+		// have been copied, and two copies share one backing array.
+		*raw = append(json.RawMessage(nil), b...)
 		return nil
 	}
 	return json.Unmarshal(b, &j.V)

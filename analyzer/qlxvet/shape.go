@@ -80,7 +80,19 @@ func (c *checker) handedOn(call *ast.CallExpr, stack []ast.Node) bool {
 	if len(stack) < 2 {
 		return false
 	}
-	switch parent := stack[len(stack)-2].(type) {
+	// Parentheses around the chain are transparent: use((q.Select(...)))
+	// hands the chain over exactly like use(q.Select(...)).
+	pi := len(stack) - 2
+	for pi >= 0 {
+		if _, ok := stack[pi].(*ast.ParenExpr); !ok {
+			break
+		}
+		pi--
+	}
+	if pi < 0 {
+		return false
+	}
+	switch parent := stack[pi].(type) {
 	case *ast.CallExpr:
 		for _, a := range parent.Args {
 			if ast.Unparen(a) == ast.Expr(call) {
@@ -469,18 +481,24 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 		return
 	}
 	if on := findLinks(links, "DistinctOn"); len(on) > 0 {
-		set := map[key]bool{}
+		// PostgreSQL compares DISTINCT ON with the leading ORDER BY
+		// expressions position by position, not as a set:
+		// DISTINCT ON (a, b) ORDER BY b, a is rejected by the server.
+		var want []key
 		for _, a := range on[0].call.Args {
 			t, n, ok := c.plainColumn(a)
 			if !ok {
 				return
 			}
-			set[key{t, n}] = true
+			want = append(want, key{t, n})
 		}
-		limit := min(len(on[0].call.Args), len(order))
-		for i := 0; i < limit; i++ {
-			if t, n, ok := c.plainColumn(order[i]); ok && !set[key{t, n}] {
-				c.report(order[i], "V029", "DISTINCT ON expressions must match the leading ORDER BY expressions, and ORDER BY term "+types.ExprString(ast.Unparen(order[i]))+" is not one of them")
+		if len(order) < len(want) {
+			c.report(on[0].call, "V029", "DISTINCT ON expressions must match the leading ORDER BY expressions, but the ORDER BY list is shorter than the DISTINCT ON list")
+			return
+		}
+		for i := range want {
+			if t, n, ok := c.plainColumn(order[i]); ok && (t != want[i].t || n != want[i].n) {
+				c.report(order[i], "V029", "DISTINCT ON expressions must match the leading ORDER BY expressions in order, and ORDER BY term "+types.ExprString(ast.Unparen(order[i]))+" is not the DISTINCT ON expression at this position")
 			}
 		}
 	}
@@ -803,6 +821,18 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 				c.report(call, "V013", fn.Name()+" subquery selects "+strconv.Itoa(n)+" columns; expected 1")
 			}
 		}
+	case isFunc(fn, "InSelect"), isFunc(fn, "NotInSelect"):
+		if len(call.Args) == 2 {
+			if n, ok := c.outWidth(call.Args[1]); ok && n != 1 {
+				c.report(call, "V013", fn.Name()+" subquery selects "+strconv.Itoa(n)+" columns; expected 1")
+			}
+		}
+	case isFunc(fn, "AnySelect"), isFunc(fn, "AllSelect"):
+		if len(call.Args) == 3 {
+			if n, ok := c.outWidth(call.Args[2]); ok && n != 1 {
+				c.report(call, "V013", fn.Name()+" subquery selects "+strconv.Itoa(n)+" columns; expected 1")
+			}
+		}
 	case isFunc(fn, "Truncate"):
 		if noArgs(call) {
 			c.report(call, "V012", "Truncate needs at least one table")
@@ -821,7 +851,10 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 			c.report(call, "V012", fn.Name()+" needs at least one argument")
 		}
 	case isFunc(fn, "Checkpoint"):
-		if !noArgs(call) {
+		// Checkpoint(opts...) with a spread slice may expand to no
+		// options at all (plain CHECKPOINT, every version): unknown,
+		// so silent, like elsewhere.
+		if !noArgs(call) && !spread(call) {
 			c.needsVersion(call, "Checkpoint options", 19)
 		}
 	case isFunc(fn, "WithHeader"):

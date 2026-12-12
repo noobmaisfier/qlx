@@ -61,6 +61,21 @@ const FingerprintVersionCurrent = 2
 // column hashed differently under the generator's connection and under an
 // application whose search_path does not include (say) the schema that holds
 // citext or an enum.
+// FingerprintKey is the map key naming one relation's fingerprint, as
+// carried by FingerprintSQL's tbl column and by the generated
+// SchemaSpec.Fingerprints. For ordinary names it is "schema.table". A
+// quoted identifier may itself contain a dot ("a.b"."c" and "a"."b.c"
+// would both read "a.b.c"), so when either part contains a dot the key
+// is length-prefixed — "<bytes>:<schema>.<bytes>:<table>" — which
+// cannot collide with the plain form (exactly one dot) or within
+// itself. The SQL below builds the same key.
+func FingerprintKey(schema, table string) string {
+	if !strings.Contains(schema, ".") && !strings.Contains(table, ".") {
+		return schema + "." + table
+	}
+	return fmt.Sprintf("%d:%s.%d:%s", len(schema), schema, len(table), table)
+}
+
 const FingerprintSQL = `SELECT q.tbl, pg_catalog.md5(q.hash_input) AS fp
 FROM (
     SELECT raw.tbl,
@@ -69,7 +84,9 @@ FROM (
            pg_catalog.octet_length(raw.colseg)::text || ':' || raw.colseg ||
            pg_catalog.octet_length(raw.conseg)::text || ':' || raw.conseg AS hash_input
     FROM (
-        SELECT n.nspname || '.' || c.relname AS tbl,
+        SELECT (CASE WHEN pg_catalog.strpos(n.nspname, '.') > 0 OR pg_catalog.strpos(c.relname, '.') > 0
+                     THEN pg_catalog.octet_length(n.nspname)::text || ':' || n.nspname || '.' || pg_catalog.octet_length(c.relname)::text || ':' || c.relname
+                     ELSE n.nspname || '.' || c.relname END) AS tbl,
                c.relkind::text AS relkind,
                (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_relation_is_updatable(c.oid, true)::text ELSE '0' END) AS updatable,
                colseg.seg AS colseg,
@@ -409,7 +426,7 @@ func Load(c pgtool.Conn, schemas []string) (*Schema, error) {
 	}
 	for i := range s.Tables {
 		t := &s.Tables[i]
-		key := t.Schema + "." + t.Name
+		key := FingerprintKey(t.Schema, t.Name)
 		if v, ok := fps[key]; ok {
 			t.Fingerprint = v
 			continue

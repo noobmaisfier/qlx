@@ -315,8 +315,22 @@ offset:
 		for _, r := range list(lf, "lockedRels") {
 			_, rf := kindOf(r)
 			name := str(rf, "relname")
+			schema := str(rf, "schemaname")
 			found := false
 			for _, b := range c.sc.b {
+				// An unqualified name matches the alias (or the table
+				// name when there is no alias). A schema-qualified name
+				// matches only that schema's table under its real name:
+				// matching on relname alone would lock the first of two
+				// same-named tables in different schemas.
+				if schema != "" {
+					if b.tbl.Schema == schema && b.tbl.SQL == name && b.qual == b.tbl.SQL {
+						of = append(of, b.code)
+						found = true
+						break
+					}
+					continue
+				}
 				if b.qual == name {
 					of = append(of, b.code)
 					found = true
@@ -324,7 +338,7 @@ offset:
 				}
 			}
 			if !found {
-				return "", c.unsupported(rf, "FOR UPDATE OF "+name, "")
+				return "", c.unsupported(rf, "FOR UPDATE OF "+strings.Trim(schema+"."+name, "."), "")
 			}
 		}
 		if len(of) > 0 {
@@ -444,6 +458,13 @@ func (c *conv) assign(b binding, col codegen.ColumnName, n any) (string, error) 
 	if v.pred {
 		return "", c.unsupported(f, "condition as a value", "")
 	}
+	if v.goT != "" && v.goT != col.GoType {
+		// ToX takes Operand[col.GoType] exactly: emitting it with a
+		// differently typed value (another column's type, another
+		// integer width, nullable into NOT NULL) produces Go that
+		// does not compile, so the mismatch is reported instead.
+		return "", c.unsupported(f, "assignment of a "+v.goT+" value to column "+col.SQL+" ("+col.GoType+")", "convert the value in Go or CAST it in the SQL")
+	}
 	return target + ".ToX(" + v.code + ")", nil
 }
 
@@ -451,6 +472,12 @@ func (c *conv) setList(b binding, l []any) ([]string, error) {
 	var out []string
 	for _, t := range l {
 		_, f := kindOf(t)
+		if len(list(f, "indirection")) > 0 {
+			// SET arr[1] = x, SET (comp).field = x: QLX assignments
+			// set a whole column, so honouring the name alone would
+			// silently overwrite (or NULL) the entire value.
+			return nil, c.unsupported(f, "subscripted assignment to "+str(f, "name")+"[...]", "assign the whole array or composite value, or write this UPDATE by hand")
+		}
 		col, err := c.targetCol(b, str(f, "name"), f)
 		if err != nil {
 			return nil, err
@@ -502,6 +529,9 @@ func (c *conv) insertStmt(f map[string]any) (string, error) {
 	var cols []codegen.ColumnName
 	for _, t := range list(f, "cols") {
 		_, tf := kindOf(t)
+		if len(list(tf, "indirection")) > 0 {
+			return "", c.unsupported(tf, "subscripted insert column "+str(tf, "name")+"[...]", "assign the whole array or composite value, or write this INSERT by hand")
+		}
 		col, err := c.targetCol(b, str(tf, "name"), tf)
 		if err != nil {
 			return "", err

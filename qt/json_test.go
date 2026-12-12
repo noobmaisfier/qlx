@@ -275,3 +275,19 @@ func TestOptUnmarshalText(t *testing.T) {
 		t.Fatal("qt.Opt[qt.Null[T]] read from text")
 	}
 }
+
+// Scanning a copied JSONB must not overwrite the original's bytes: the
+// backing array is shared by a struct copy, so Scan installs a fresh slice.
+func TestJSONBScanDoesNotAliasCopies(t *testing.T) {
+	var a qt.RawJSON
+	if err := a.Scan([]byte(`{"a":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	cp := a
+	if err := cp.Scan([]byte(`{"b":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(a.V); got != `{"a":1}` {
+		t.Fatalf("the original changed through a copy: %s", got)
+	}
+}

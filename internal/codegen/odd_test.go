@@ -145,6 +145,13 @@ CREATE PROCEDURE %[1]s.proc(a int, VARIADIC b text[]) LANGUAGE sql AS 'SELECT 1'
 CREATE PROCEDURE %[1]s.dproc(a int, b int DEFAULT 2) LANGUAGE sql AS 'SELECT 1';
 `, s)
 		}},
+		oddCase{"spec_and_table_ref", func(s string) string {
+			// A table named spec would claim register.go's var Spec;
+			// a column named table_ref would claim the embedded
+			// qlx.TableRef field. Both must be renamed, not emitted.
+			return fmt.Sprintf(`CREATE TABLE %[1]s.spec (id bigint PRIMARY KEY, table_ref int, spec text);
+CREATE TABLE %[1]s.specs (id bigint PRIMARY KEY, spec_id bigint REFERENCES %[1]s.spec (id));`, s)
+		}},
 	)
 	return cs
 }

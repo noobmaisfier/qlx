@@ -102,10 +102,34 @@ func (l *Ledger) Normalize() {
 		if a.Sig() != b.Sig() {
 			return a.Sig() < b.Sig()
 		}
-		return a.shapeKey() < b.shapeKey()
+		if a.shapeKey() != b.shapeKey() {
+			return a.shapeKey() < b.shapeKey()
+		}
+		if a.Since != b.Since {
+			return a.Since < b.Since
+		}
+		return a.Until < b.Until
 	})
-	sort.Slice(l.Ops, func(i, j int) bool { return l.Ops[i].Sig() < l.Ops[j].Sig() })
-	sort.Slice(l.Casts, func(i, j int) bool { return l.Casts[i].Sig() < l.Casts[j].Sig() })
+	sort.Slice(l.Ops, func(i, j int) bool {
+		a, b := l.Ops[i], l.Ops[j]
+		if a.Sig() != b.Sig() {
+			return a.Sig() < b.Sig()
+		}
+		if a.Since != b.Since {
+			return a.Since < b.Since
+		}
+		return a.Until < b.Until
+	})
+	sort.Slice(l.Casts, func(i, j int) bool {
+		a, b := l.Casts[i], l.Casts[j]
+		if a.Sig() != b.Sig() {
+			return a.Sig() < b.Sig()
+		}
+		if a.Since != b.Since {
+			return a.Since < b.Since
+		}
+		return a.Until < b.Until
+	})
 }
 
 // Marshal renders the canonical JSON.
@@ -140,6 +164,13 @@ func Parse(data []byte) (*Ledger, error) {
 // again) include v. Until can only be as precise as the versions you merge:
 // with ledgers for 16, 18 and 19, a function that left in 17 is reported as
 // removed in 18, so extract every major you target.
+//
+// A Since/Until pair is one contiguous range, so an entry present in 16
+// and 19 but absent in 18 cannot be one entry: Merge emits one entry per
+// contiguous run of present versions (here {0,17} and {19,0}). The runs
+// carry the same signature and are told apart by their ranges, exactly
+// like record shapes; merging the result again re-derives the same runs
+// (or joins them, when the missing ledger arrives).
 func Merge(ledgers ...*Ledger) *Ledger {
 	out := &Ledger{}
 	have := map[int]bool{}
@@ -187,6 +218,36 @@ func Merge(ledgers ...*Ledger) *Ledger {
 			}
 		}
 		return
+	}
+	// runs is span generalised: one [since, until] pair per maximal run of
+	// consecutive (in the merged version list) present versions. A hole
+	// yields two entries instead of one range that falsely covers it.
+	runs := func(present map[int]bool) [][2]int {
+		var outRuns [][2]int
+		for i := 0; i < len(out.Versions); {
+			if !present[out.Versions[i]] {
+				i++
+				continue
+			}
+			j := i
+			for j+1 < len(out.Versions) && present[out.Versions[j+1]] {
+				j++
+			}
+			since, until := 0, 0
+			if i > 0 {
+				since = out.Versions[i]
+			}
+			if j+1 < len(out.Versions) {
+				until = out.Versions[j+1]
+			}
+			outRuns = append(outRuns, [2]int{since, until})
+			i = j + 1
+		}
+		if len(outRuns) == 0 {
+			s, u := span(present)
+			return [][2]int{{s, u}}
+		}
+		return outRuns
 	}
 
 	fn, fnP := map[string]*Fn{}, map[string]map[int]bool{}
@@ -242,16 +303,25 @@ func Merge(ledgers ...*Ledger) *Ledger {
 		return out
 	}
 	for s, f := range fn {
-		f.Since, f.Until = span(fnP[s])
-		out.Funcs = append(out.Funcs, *f)
+		for _, r := range runs(fnP[s]) {
+			nf := *f
+			nf.Since, nf.Until = r[0], r[1]
+			out.Funcs = append(out.Funcs, nf)
+		}
 	}
 	for s, o := range op {
-		o.Since, o.Until = span(opP[s])
-		out.Ops = append(out.Ops, *o)
+		for _, r := range runs(opP[s]) {
+			no := *o
+			no.Since, no.Until = r[0], r[1]
+			out.Ops = append(out.Ops, no)
+		}
 	}
 	for s, c := range cs {
-		c.Since, c.Until = span(csP[s])
-		out.Casts = append(out.Casts, *c)
+		for _, r := range runs(csP[s]) {
+			nc := *c
+			nc.Since, nc.Until = r[0], r[1]
+			out.Casts = append(out.Casts, nc)
+		}
 	}
 	out.Normalize()
 	return out

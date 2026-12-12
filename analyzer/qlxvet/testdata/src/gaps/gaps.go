@@ -88,8 +88,13 @@ func ctes() {
 func windows() {
 	w := q.NewWindow("w", q.Window().OrderBy(Users.ID.Asc()))
 	other := q.NewWindow("o", q.Window().OrderBy(Users.ID.Asc()))
-	use(q.Select(q.RowNumber().Over(w.Spec())).From(Users).Windows(w))                                                                          // fine
-	use(q.Select(q.RowNumber().Over(w.Spec())).From(Users).Windows(other))                                                                      // want `V020 window w is not defined`
+	use(q.Select(q.RowNumber().Over(w.Spec())).From(Users).Windows(w))     // fine
+	use(q.Select(q.RowNumber().Over(w.Spec())).From(Users).Windows(other)) // want `V020 window w is not defined`
+	// A copy of a named window is that window.
+	w2 := w
+	use(q.Select(q.RowNumber().Over(w2.Spec())).From(Users).Windows(w))                                                                         // fine: w2 is w
+	use(q.Select(q.RowNumber().Over(w.Spec())).From(Users).Windows(w2))                                                                         // fine: w2 defines w
+	use(q.Select(q.RowNumber().Over(w2.Spec())).From(Users).Windows(other))                                                                     // want `V020 window w2 is not defined`
 	use(q.Select(q.RowNumber().Over(w.Spec())).From(Users))                                                                                     // want `V020 window w is not defined`
 	use(q.Select(Users.ID).From(Users).Where(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc())).Eq(1)))                                     // want `V019 window function in WHERE`
 	use(q.Select(Users.ID).From(Users).Where(q.Exists(q.Select(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))).From(Orders))))          // fine: its own query
@@ -113,6 +118,18 @@ func targets() {
 	use(q.Update(Users.As("v")).Set(Users.Email.To("x")).Where(Users.ID.Eq(1))) // want `V026 Set assigns Users.Email` `V006 column Users.Email` `V006 column Users.ID`
 	use(q.Update(u).Set(Orders.Total.To(1)).Where(u.ID.Eq(1)))                  // want `V026 Set assigns Orders.Total` `V006 column Orders.Total`
 	use(q.Update(Users).Set(Users.Balance.To(1)).Where(Users.ID.Eq(1)))         // fine
+}
+
+// A table passed in as a parameter, or copied into a local, may be the
+// package table under another name: V006/V026 stay silent for it, and
+// still fire for a different table's type.
+func paramTables(u UsersT, o OrdersT) {
+	copied := Users
+	use(q.Select(u.ID, copied.Email).From(Users))                        // fine: may be Users
+	use(q.Select(o.ID).From(Users))                                      // want `V006 column o.ID`
+	use(q.Update(u).Set(Users.Email.To("x")).Where(u.ID.Eq(1)))          // fine: the parameter may be the target
+	use(q.Update(Users).Set(copied.Email.To("x")).Where(Users.ID.Eq(1))) // fine: the copy is Users
+	use(q.Update(Users).Set(o.Total.To(1)).Where(Users.ID.Eq(1)))        // want `V026 Set assigns o.Total` `V006 column o.Total`
 }
 
 // ---- COPY option versions (targets default 18,19; see app2 for lower targets) ----

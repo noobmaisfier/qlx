@@ -378,6 +378,11 @@ func (c *conv) arith(m, op string, l, r val, at map[string]any) (val, error) {
 	if op != "+" && op != "-" {
 		return val{}, c.unsupported(at, "column "+op+" column", "only + and - have typed column-to-column forms; use qlx.BinaryOp")
 	}
+	if l.goT != "" && r.goT != "" && l.goT != r.goT {
+		// AddX/SubX take Operand[l.goT] exactly: different integer
+		// widths or a nullable operand would not compile.
+		return val{}, c.unsupported(at, "arithmetic on mismatched column types "+l.goT+" and "+r.goT, "")
+	}
 	out.code = l.code + "." + m + "X(" + r.code + ")"
 	return out, nil
 }
@@ -389,7 +394,9 @@ func (c *conv) concat(l, r val, at map[string]any) (val, error) {
 	out := val{goT: l.goT, fam: "text"}
 	if r.lit != nil && r.lit.kind == "str" {
 		out.code = fmt.Sprintf("%s.Concat(%q)", l.code, r.lit.text)
-	} else if r.lit == nil && r.fam == "text" {
+	} else if r.lit == nil && r.fam == "text" && r.goT == l.goT {
+		// ConcatX takes Operand[l.goT] exactly: a nullable or
+		// differently typed text operand would not compile.
 		out.code = l.code + ".ConcatX(" + r.code + ")"
 	} else {
 		return val{}, c.unsupported(at, "|| operand", "")

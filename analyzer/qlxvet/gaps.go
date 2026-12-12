@@ -438,6 +438,31 @@ func isNamed(t types.Type, name string) bool {
 	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == qlxPath && n.Obj().Name() == name
 }
 
+// varOrigin follows plain copies (w2 := w, var w2 = w) to the variable
+// the value came from. known is false when the chain passes through a
+// reassigned variable, whose value cannot be told from the source.
+func (c *checker) varOrigin(o types.Object) (types.Object, bool) {
+	seen := map[types.Object]bool{}
+	for {
+		init := c.singleInit(o) // builds assigns/reassigned on first call
+		if c.reassigned[o] {
+			return nil, false
+		}
+		if init == nil {
+			return o, true
+		}
+		src := c.varObj(init)
+		if src == nil {
+			return o, true // w := NewWindow(...): w is the origin
+		}
+		if seen[src] {
+			return nil, false
+		}
+		seen[src] = true
+		o = src
+	}
+}
+
 // windowScope: Over(w.Spec()) or Over(w.Extend()) where w is not in this
 // query's Windows(...).
 func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
@@ -457,7 +482,11 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 			if o == nil {
 				return // inline NewWindow or a helper: unknown
 			}
-			defined[o] = true
+			orig, known := c.varOrigin(o)
+			if !known {
+				return // a reassigned copy: unknown, stay silent
+			}
+			defined[orig] = true
 		}
 	}
 	check := func(a ast.Expr) {
@@ -474,8 +503,11 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 			if !ok {
 				return
 			}
-			if o := c.varObj(sel.X); o != nil && !defined[o] {
-				c.report(ce, "V020", "window "+types.ExprString(sel.X)+" is not defined in this query: add it with Windows("+types.ExprString(sel.X)+")")
+			if o := c.varObj(sel.X); o != nil {
+				// w2 := w; Over(w2.Spec()) refers to w's window.
+				if orig, known := c.varOrigin(o); known && !defined[orig] {
+					c.report(ce, "V020", "window "+types.ExprString(sel.X)+" is not defined in this query: add it with Windows("+types.ExprString(sel.X)+")")
+				}
 			}
 		})
 	}
@@ -509,9 +541,15 @@ func (c *checker) varObj(e ast.Expr) types.Object {
 // comparable: two table symbols can be told apart by identity. When the write
 // target is an alias, a symbol that is not a package-level table or another
 // alias (a parameter, a field) may be that same alias under another name.
+// Symmetrically, a copy or parameter of the target's own generated table
+// type may be the target value itself, whichever side it is on.
 func (c *checker) comparable(target, other types.Object) bool {
 	if c.isAliasObj(target) {
 		return c.isKnownTable(other)
+	}
+	if target.Type() != nil && other.Type() != nil && types.Identical(target.Type(), other.Type()) &&
+		(!c.isKnownTable(target) || !c.isKnownTable(other)) {
+		return false
 	}
 	return true
 }

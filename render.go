@@ -636,15 +636,20 @@ func (b *builder) withVisible(visible []string, f func()) {
 	f()
 }
 
-func (b *builder) inScope(key string) bool {
+func (b *builder) inScope(key string) bool { return b.scopeIndex(key) >= 0 }
+
+// scopeIndex is the index of the innermost scope holding key, or -1. A name
+// can appear in several scopes (a subquery re-using an outer table name), and
+// SQL resolves it to the innermost one.
+func (b *builder) scopeIndex(key string) int {
 	for i := len(b.scopes) - 1; i >= 0; i-- {
 		for _, k := range b.scopes[i] {
 			if k == key {
-				return true
+				return i
 			}
 		}
 	}
-	return false
+	return -1
 }
 
 // Stmt is a rendered statement: SQL text plus the argument layout. It is

@@ -335,7 +335,9 @@ func (c *checker) register(call *ast.CallExpr, stack []ast.Node) {
 	} else {
 		name := constant.StringVal(tv.Value)
 		pos := c.pass.Fset.Position(call.Pos())
-		if first, dup := c.regs[name]; dup {
+		if name == "" {
+			c.report(call, "V003", "Register with an empty name panics")
+		} else if first, dup := c.regs[name]; dup {
 			c.report(call, "V003", "statement name \""+name+"\" is already registered at "+first.String()+": Register panics on duplicates")
 		} else {
 			c.regs[name] = pos
@@ -677,6 +679,9 @@ func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope)
 					if sc.aliased && !c.isKnownTable(v) {
 						return true // an alias is in scope and v may be spelled the same: not sure
 					}
+					if c.sameTableMaybe(v, sc) {
+						return true // a copy or parameter of an in-scope table: identity unknown
+					}
 					c.report(n, "V006", "column "+types.ExprString(n)+" belongs to table variable "+v.Name()+", which is not in this query's FROM/JOIN scope")
 				}
 			}
@@ -725,7 +730,9 @@ func unwrapAs(e ast.Expr) ast.Expr {
 // V007: SELECT agg(...), t.col with no GROUP BY. Window functions are not
 // aggregates here: they are built with .Over(...), which is not a bare call.
 func (c *checker) groupByCheck(root *ast.CallExpr, links []link) {
-	if hasLink(links, "GroupBy", "GroupByAll", "Windows") {
+	// A WINDOW clause does not group anything: agg(...) plus a bare
+	// column stays invalid with Windows(...) present.
+	if hasLink(links, "GroupBy", "GroupByAll") {
 		return
 	}
 	hasAgg, hasBare := false, false
@@ -743,9 +750,11 @@ func (c *checker) groupByCheck(root *ast.CallExpr, links []link) {
 					}
 				}
 				if _, nested := ast.Unparen(sel.X).(*ast.CallExpr); nested {
-					// method on a call (e.g. Sum(...).As("x") or .Over(...))
+					// method on a call (e.g. Sum(...).As("x") or .Over(...)).
+					// FILTER does not stop an aggregate from being one:
+					// only OVER (a window function) exempts it.
 					r, ls := chain(x)
-					if aggregates[funcName(c, r)] && !hasLink(ls, "Over", "Filter") {
+					if aggregates[funcName(c, r)] && !hasLink(ls, "Over") {
 						hasAgg = true
 					}
 					if aggregates[funcName(c, r)] && hasLink(ls, "Over") {
@@ -790,6 +799,26 @@ func (c *checker) isFieldSel(s *ast.SelectorExpr) bool {
 func (c *checker) isAliasObj(o types.Object) bool {
 	for _, a := range c.aliases {
 		if a == o {
+			return true
+		}
+	}
+	return false
+}
+
+// sameTableMaybe reports whether v may be the same table value as one
+// already in scope: same generated table type, but at least one side is
+// not identity-known (a parameter, a copied variable, a field). Generated
+// table types are per-relation, so identical types are the only way two
+// spellings can denote one table without being the same variable.
+func (c *checker) sameTableMaybe(v types.Object, sc *scope) bool {
+	if v == nil || v.Type() == nil {
+		return false
+	}
+	for w := range sc.tables {
+		if w == v || w.Type() == nil {
+			continue
+		}
+		if types.Identical(v.Type(), w.Type()) && (!c.isKnownTable(v) || !c.isKnownTable(w)) {
 			return true
 		}
 	}

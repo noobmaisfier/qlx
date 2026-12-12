@@ -187,11 +187,13 @@ func TestFunctionsVariadicDefaultsAndSetReturning(t *testing.T) {
 		all += string(b)
 	}
 	all = strings.Join(strings.Fields(all), " ")
+	// Both functions are STRICT, but STRICT does not promise a non-NULL
+	// result (nullif(x,0) is strict), so the wrappers are nullable.
 	for _, want := range []string{
-		"func JoinAll(parts ...qlx.Operand[string]) qlx.Expr[string]",
+		"func JoinAll(parts ...qlx.Operand[string]) qlx.Expr[qt.Null[string]]",
 		"args := []qlx.Value{}",
-		"func Greet(who qlx.Operand[string]) qlx.Expr[string]",
-		"func GreetAll(who qlx.Operand[string], greeting qlx.Operand[string]) qlx.Expr[string]",
+		"func Greet(who qlx.Operand[string]) qlx.Expr[qt.Null[string]]",
+		"func GreetAll(who qlx.Operand[string], greeting qlx.Operand[string]) qlx.Expr[qt.Null[string]]",
 		"func Find(q qlx.Operand[string]) qlx.TableFunc",
 		"type FindColumns struct { ID qlx.Field[qt.Null[int64]] Label qlx.Field[qt.Null[string]] }",
 		"func Names(n qlx.Operand[int64]) qlx.TableFunc",

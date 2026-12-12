@@ -156,7 +156,12 @@ func (q SelectQuery) CrossJoin(f FromItem) SelectQuery {
 }
 
 func (q SelectQuery) setLock(strength string) SelectQuery {
-	q.lock = &lockClause{strength: strength}
+	var l lockClause
+	if q.lock != nil {
+		l = *q.lock // keep Of/SkipLocked/NoWait set before the locking clause
+	}
+	l.strength = strength
+	q.lock = &l
 	return q
 }
 
@@ -173,10 +178,10 @@ func (q SelectQuery) ForShare() SelectQuery { return q.setLock("SHARE") }
 func (q SelectQuery) ForKeyShare() SelectQuery { return q.setLock("KEY SHARE") }
 
 func (q SelectQuery) withLock(f func(*lockClause)) SelectQuery {
-	if q.lock == nil {
-		return q
+	var l lockClause
+	if q.lock != nil {
+		l = *q.lock
 	}
-	l := *q.lock
 	f(&l)
 	q.lock = &l
 	return q
@@ -272,8 +277,24 @@ func (q SelectQuery) render(b *builder) {
 	b.pushScope(keys...)
 	defer b.popScope()
 
+	// outerDepth and outerAgg describe the enclosing query at the point this
+	// one starts: which scopes are outside it, and whether it is itself an
+	// argument of an aggregate. A column of an outer scope used anywhere in
+	// this SELECT (including its subqueries) must be grouped in the enclosing
+	// query, and probe below is how that check sees it; PostgreSQL exempts
+	// what is inside an aggregate, so nothing is propagated then.
+	outerDepth, outerAgg := len(b.scopes)-1, b.aggDepth > 0
 	savedHook, savedDepth, savedAgg, savedNoWin := b.colHook, b.aggDepth, b.sawAgg, b.noWindow
 	b.colHook, b.aggDepth, b.sawAgg, b.noWindow = nil, 0, false, 0 // a nested SELECT is checked on its own
+	if savedHook != nil && !outerAgg {
+		// Keep the hook for references to outer scopes only: this SELECT's own
+		// columns are judged by its own checkGrouping.
+		b.colHook = func(c colRef) {
+			if i := b.scopeIndex(c.t.key()); i >= 0 && i < outerDepth {
+				savedHook(c)
+			}
+		}
+	}
 	defer func() {
 		b.colHook, b.aggDepth, b.sawAgg, b.noWindow = savedHook, savedDepth, savedAgg, savedNoWin
 	}()
@@ -354,10 +375,16 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if len(q.windows) > 0 {
 		b.write(" WINDOW ")
+		all := b.windows
 		joinParts(b, len(q.windows), func(i int) {
+			// A window definition may only reference windows defined
+			// earlier in the same WINDOW clause (PostgreSQL: "window
+			// \"w\" does not exist" otherwise).
+			b.windows = all[:i]
 			b.ident(q.windows[i].name)
 			b.write(" AS ")
 			q.windows[i].spec.renderBody(b)
+			b.windows = all
 		})
 	}
 	if len(q.order) > 0 {
@@ -382,6 +409,10 @@ func (q SelectQuery) render(b *builder) {
 		}
 	}
 	if q.lock != nil {
+		if q.lock.strength == "" {
+			b.fail(fmt.Errorf("%w: Of, NoWait and SkipLocked need a locking clause (ForUpdate, ForShare, ...)", ErrShape))
+			return
+		}
 		b.write(" FOR " + q.lock.strength)
 		if len(q.lock.of) > 0 {
 			b.write(" OF ")

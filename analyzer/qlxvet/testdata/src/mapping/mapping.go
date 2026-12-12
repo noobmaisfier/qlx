@@ -2,6 +2,7 @@ package mapping
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/netip"
 	"time"
 
@@ -178,6 +179,11 @@ func generic[R any]() {
 	pgxexec.One[R](nil, nil, q.Select(Users.ID).From(Users))
 }
 
+func interfaceResult() {
+	pgxexec.One[any](nil, nil, q.Select(jsonCol))                           // fine: one column, into an interface
+	pgxexec.One[any](nil, nil, q.Select(Users.ID, Users.Email).From(Users)) // want `V018 any is not a struct, so the query must select exactly one column`
+}
+
 // Columns from the optional side of an outer join are NOT NULL in the schema
 // but NULL when no row matches.
 func outerJoins() {
@@ -218,24 +224,29 @@ var (
 )
 
 func richTypes() {
-	pgxexec.One[qt.Date](nil, nil, q.Select(dateCol))          // fine
-	pgxexec.One[time.Time](nil, nil, q.Select(dateCol))        // fine: a date reads into time.Time
-	pgxexec.One[string](nil, nil, q.Select(dateCol))           // fine: text is never decided by the type
-	pgxexec.One[int64](nil, nil, q.Select(dateCol))            // want `V018 column dateCol: date column`
-	pgxexec.One[qt.Interval](nil, nil, q.Select(ivCol))        // fine
-	pgxexec.One[time.Time](nil, nil, q.Select(ivCol))          // want `V018 column ivCol: interval column`
-	pgxexec.One[int32](nil, nil, q.Select(rangeCol))           // want `V018 column rangeCol: range column`
-	pgxexec.One[qt.Range[int32]](nil, nil, q.Select(rangeCol)) // fine
-	pgxexec.One[netip.Addr](nil, nil, q.Select(inetCol))       // fine
-	pgxexec.One[bool](nil, nil, q.Select(inetCol))             // want `V018 column inetCol: inet column`
-	pgxexec.One[[16]byte](nil, nil, q.Select(uuidCol))         // fine
-	pgxexec.One[int64](nil, nil, q.Select(uuidCol))            // want `V018 column uuidCol: uuid column`
-	pgxexec.One[string](nil, nil, q.Select(uuidCol))           // fine
-	pgxexec.One[map[string]any](nil, nil, q.Select(jsonCol))   // fine: JSON decodes into anything
-	pgxexec.One[time.Time](nil, nil, q.Select(tstzCol))        // fine
-	pgxexec.One[qt.Timestamptz](nil, nil, q.Select(tstzCol))   // fine
-	pgxexec.One[qt.Date](nil, nil, q.Select(tstzCol))          // fine: a timestamp reads into a date
-	pgxexec.One[qt.Interval](nil, nil, q.Select(tstzCol))      // want `V018 column tstzCol: time column`
+	pgxexec.One[qt.Date](nil, nil, q.Select(dateCol))                                  // fine
+	pgxexec.One[time.Time](nil, nil, q.Select(dateCol))                                // fine: a date reads into time.Time
+	pgxexec.One[string](nil, nil, q.Select(dateCol))                                   // fine: text is never decided by the type
+	pgxexec.One[int64](nil, nil, q.Select(dateCol))                                    // want `V018 column dateCol: date column`
+	pgxexec.One[qt.Interval](nil, nil, q.Select(ivCol))                                // fine
+	pgxexec.One[time.Time](nil, nil, q.Select(ivCol))                                  // want `V018 column ivCol: interval column`
+	pgxexec.One[int32](nil, nil, q.Select(rangeCol))                                   // want `V018 column rangeCol: range column`
+	pgxexec.One[qt.Range[int32]](nil, nil, q.Select(rangeCol))                         // fine
+	pgxexec.One[netip.Addr](nil, nil, q.Select(inetCol))                               // fine
+	pgxexec.One[bool](nil, nil, q.Select(inetCol))                                     // want `V018 column inetCol: inet column`
+	pgxexec.One[[16]byte](nil, nil, q.Select(uuidCol))                                 // fine
+	pgxexec.One[int64](nil, nil, q.Select(uuidCol))                                    // want `V018 column uuidCol: uuid column`
+	pgxexec.One[string](nil, nil, q.Select(uuidCol))                                   // fine
+	pgxexec.One[map[string]any](nil, nil, q.Select(jsonCol))                           // fine: JSON decodes into anything
+	pgxexec.One[string](nil, nil, q.Select(jsonCol))                                   // fine: pgx scans JSON text into a string
+	pgxexec.One[[]byte](nil, nil, q.Select(jsonCol))                                   // fine: and into []byte
+	pgxexec.One[json.RawMessage](nil, nil, q.Select(jsonCol))                          // fine: and into RawMessage
+	pgxexec.One[time.Time](nil, nil, q.Select(jsonCol))                                // fine: a JSON string scans into time.Time
+	pgxexec.One[qt.JSONB[map[string]any]](nil, nil, q.Select(Users.Email).From(Users)) // fine: JSONB scans text itself
+	pgxexec.One[time.Time](nil, nil, q.Select(tstzCol))                                // fine
+	pgxexec.One[qt.Timestamptz](nil, nil, q.Select(tstzCol))                           // fine
+	pgxexec.One[qt.Date](nil, nil, q.Select(tstzCol))                                  // fine: a timestamp reads into a date
+	pgxexec.One[qt.Interval](nil, nil, q.Select(tstzCol))                              // want `V018 column tstzCol: time column`
 }
 
 // Helpers of the same package that are one `return <Select chain>` are
@@ -281,6 +292,29 @@ func hardeningCases() {
 	pgxexec.One[qt.Date](nil, nil, q.Select(q.Nullable(dateCol)))            // want `V018 column q\.Nullable\(dateCol\): the column can be NULL`
 	pgxexec.One[time.Time](nil, nil, q.Select(q.Nullable(tstzCol)))          // want `V018 column q\.Nullable\(tstzCol\): the column can be NULL`
 	pgxexec.One[qt.Null[int64]](nil, nil, q.Select(Users.Email).From(Users)) // want `V018 column Users\.Email: string column`
+}
+
+// Aliases are unfolded: type X = qt.Null[T], q.Expr[T] or time.Time
+// through an alias is the type it names.
+type (
+	nullTextAlias    = qt.Null[string]
+	timeAlias        = time.Time
+	stringExprAlias  = q.Expr[string]
+	nullableAliasRow struct {
+		Nickname nullTextAlias
+	}
+)
+
+var (
+	aliasTextExpr stringExprAlias = q.Expr[string]{}
+	aliasTimeCol  q.Expr[timeAlias]
+)
+
+func aliases() {
+	pgxexec.One[int64](nil, nil, q.Select(aliasTextExpr))                         // want `V018 column aliasTextExpr: string column`
+	pgxexec.One[int64](nil, nil, q.Select(aliasTimeCol))                          // want `V018 column aliasTimeCol: time column`
+	pgxexec.One[time.Time](nil, nil, q.Select(aliasTimeCol))                      // fine
+	pgxexec.One[nullableAliasRow](nil, nil, q.Select(Users.Nickname).From(Users)) // fine: the alias holds NULL
 }
 
 var userCols = q.Cols(Users.ID, Users.Email)

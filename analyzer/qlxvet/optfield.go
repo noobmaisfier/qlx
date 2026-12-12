@@ -23,8 +23,8 @@ func (c *checker) optOmitZero(st *ast.StructType) {
 		return
 	}
 	for _, f := range st.Fields.List {
-		if len(f.Names) == 0 || !f.Names[0].IsExported() {
-			continue // embedded or unexported: not a JSON member of its own
+		if len(f.Names) == 0 {
+			continue // embedded: not a JSON member of its own
 		}
 		tv, ok := c.pass.TypesInfo.Types[f.Type]
 		if !ok || !isOptOfNull(tv.Type) {
@@ -44,7 +44,14 @@ func (c *checker) optOmitZero(st *ast.StructType) {
 		if hasOption(opts, "omitzero") {
 			continue
 		}
-		c.report(f, "V031", f.Names[0].Name+" is a qt.Opt[qt.Null[T]] without omitzero in its json tag: unset, it marshals as null, which reads back as an explicit NULL, so qt refuses to marshal it (qt.ErrUnsetOptNull); tag it `json:\""+jsonKey(name, f.Names[0].Name)+",omitzero\"`")
+		// Every exported name of the declaration is its own JSON
+		// member: A, B Opt[Null[T]] needs the tag on both.
+		for _, n := range f.Names {
+			if !n.IsExported() {
+				continue
+			}
+			c.report(f, "V031", n.Name+" is a qt.Opt[qt.Null[T]] without omitzero in its json tag: unset, it marshals as null, which reads back as an explicit NULL, so qt refuses to marshal it (qt.ErrUnsetOptNull); tag it `json:\""+jsonKey(name, n.Name)+",omitzero\"`")
+		}
 	}
 }
 
