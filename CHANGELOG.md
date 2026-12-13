@@ -3,7 +3,7 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
-## Unreleased
+## v1.9.0 - 2026-12-13
 
 ### Breaking
 
@@ -335,6 +335,19 @@ code that compiled, or produced a value, before behave differently.
   foreign key and the function wrappers) and checks that every
   `TierValues` label is `Valid` and listed once; `fixture.go` itself is
   unchanged and no runtime code changes.
+- Additional audit & review hardening (`catalog`, `pgcat`, `codegen`,
+  `sql2go`, `qjson`/`qpage`, `pgxexec`, `qlxvet`): `FuncDrift` keys overload
+  identity on `ArgTypes` while still hashing `AllArgTypes`+`ArgModes`,
+  `Schema.Normalize` sorts injectively, `pgcat` `Op.shapeKey`/`Cast.shapeKey`
+  distinguish schemas/signatures without duplicate removals and keep
+  positional function identity across PG parameter-name changes while
+  reserving Go predeclared identifiers (`string`, `min`, `max`, ...),
+  `codegen` catches intra-schema dotted ambiguity / domain cycles / `Names`
+  `not_null` checks, `sql2go` handles computed family expressions in
+  `IN`/`COALESCE` and nested `qt.Null` literals, `pgxexec` guards typed-nil
+  pointers in `CopyIn` and `Null[non-range]` helpers, and `qlxvet` tracks
+  parenthesized chains, type aliases, `SetPatch`/`Values`/`Chunks` row uses,
+  `DistinctOn` order, and exclusive-branch extensions without false errors.
 
 ## v1.8.0 - 2026-12-11
 
