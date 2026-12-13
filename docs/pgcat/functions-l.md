@@ -59,6 +59,7 @@
 | `binary.Lowrite` | `lowrite(int4,bytea)` | `int4` | all | volatile |
 | `text.LpadTextInt4` | `lpad(text,int4)` | `text` | all | immutable |
 | `text.LpadTextInt4Text` | `lpad(text,int4,text)` | `text` | all | immutable |
+| `geo.Lseg` | `lseg(point,point)` | `lseg` | all | immutable |
 | `geo.LsegSend` | `lseg_send(lseg)` | `bytea` | all | immutable |
 | `binary.Ltrim` | `ltrim(bytea,bytea)` | `bytea` | all | immutable |
 | `text.LtrimText` | `ltrim(text)` | `text` | all | immutable |

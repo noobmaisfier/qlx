@@ -39,6 +39,8 @@
 | `binary.NumericSend` | `numeric_send(numeric)` | `bytea` | all | immutable |
 | `num.NumericSmaller` | `numeric_smaller(numeric,numeric)` | `numeric` | all | immutable |
 | `num.NumericSqrt` | `numeric_sqrt(numeric)` | `numeric` | all | immutable |
+| `ranges.Nummultirange` | `nummultirange()` | `nummultirange` | all | immutable |
+| `ranges.NummultirangeNumrangeArray` | `nummultirange(_numrange)` | `nummultirange` | all | immutable |
 | `fts.Numnode` | `numnode(tsquery)` | `int4` | all | immutable |
 | `ranges.NumrangeNumericNumeric` | `numrange(numeric,numeric)` | `numrange` | all | immutable, may return NULL |
 | `ranges.NumrangeNumericNumericText` | `numrange(numeric,numeric,text)` | `numrange` | all | immutable, may return NULL |

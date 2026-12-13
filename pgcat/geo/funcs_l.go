@@ -43,6 +43,16 @@ func LineSend(a1 qlx.Operand[qt.Line]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("pg_catalog", "line_send", qlx.ArgT(a1, pgLine))
 }
 
+// Lseg calls pg_catalog.lseg(point, point).
+func Lseg(a1 qlx.Operand[qt.Point], a2 qlx.Operand[qt.Point]) qlx.Expr[qt.Lseg] {
+	return qlx.FuncCall[qt.Lseg]("pg_catalog", "lseg", qlx.ArgT(a1, pgPoint), qlx.ArgT(a2, pgPoint))
+}
+
+// LsegN calls pg_catalog.lseg(point, point). Arguments may be NULL; the result is NULL if any is.
+func LsegN(a1 qlx.Operand[qt.Null[qt.Point]], a2 qlx.Operand[qt.Null[qt.Point]]) qlx.Expr[qt.Null[qt.Lseg]] {
+	return qlx.FuncCall[qt.Null[qt.Lseg]]("pg_catalog", "lseg", qlx.ArgT(a1, pgPoint), qlx.ArgT(a2, pgPoint))
+}
+
 // LsegSend calls pg_catalog.lseg_send(lseg).
 func LsegSend(a1 qlx.Operand[qt.Lseg]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("pg_catalog", "lseg_send", qlx.ArgT(a1, pgLseg))

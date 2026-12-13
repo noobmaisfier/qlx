@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -47,7 +48,34 @@ func Exec(ctx context.Context, db Querier, st qlx.Stmt, binds ...qlx.Binding) (p
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return db.Exec(ctx, st.SQL, args...)
+	return db.Exec(ctx, st.SQL, withExecArgs(st.SQL, args)...)
+}
+
+// isExecuteSQL reports whether sql is an EXECUTE command (ignoring leading
+// /* ... */ tag comments added by qlx.Tagged).
+func isExecuteSQL(sql string) bool {
+	s := strings.TrimSpace(sql)
+	for strings.HasPrefix(s, "/*") {
+		end := strings.Index(s[2:], "*/")
+		if end < 0 {
+			break
+		}
+		s = strings.TrimSpace(s[end+4:])
+	}
+	return len(s) >= 8 && strings.EqualFold(s[:8], "EXECUTE ")
+}
+
+// withExecArgs switches PostgreSQL EXECUTE statements with parameters to
+// pgx's simple protocol, because PostgreSQL's extended protocol Describe
+// reports zero parameters for utility EXECUTE.
+func withExecArgs(sql string, args []any) []any {
+	if len(args) > 0 && isExecuteSQL(sql) {
+		out := make([]any, len(args)+1)
+		out[0] = pgx.QueryExecModeSimpleProtocol
+		copy(out[1:], args)
+		return out
+	}
+	return args
 }
 
 // ExecAffected runs a statement that returns no rows and reports how many rows
@@ -259,6 +287,10 @@ func (b *Batch) Queue(st qlx.Stmt, binds ...qlx.Binding) *Batch {
 		b.errs = append(b.errs, err)
 		return b
 	}
+	if len(args) > 0 && isExecuteSQL(st.SQL) {
+		b.errs = append(b.errs, errors.New("pgxexec: Batch cannot run EXECUTE with bound arguments (use qlx.ExecuteInline or Exec)"))
+		return b
+	}
 	b.b.Queue(st.SQL, args...)
 	return b
 }
@@ -320,10 +352,10 @@ func BatchOneScan[T any, PT Scannable[T]](res pgx.BatchResults) (T, error) {
 }
 
 // BatchAll reads the next result of a batch as a list of R, through the same
-// scan plan as All: struct fields match columns by name, and an ambiguous
-// field (two embedded fields for one column) or a column with no field is an
-// error instead of a silently chosen value. For tuples and other positional
-// projections use BatchAllScan.
+// scanner as All: if *R implements ScanTargets (generated row types, //qlx:row
+// structs, qlx.Tuple1..8), it scans by position; otherwise struct fields match
+// columns by name (and an ambiguous field or a column with no field is an
+// error). Use BatchAllScan to require ScanTargets at compile time.
 func BatchAll[R any](res pgx.BatchResults) ([]R, error) {
 	rows, err := res.Query()
 	if err != nil {
@@ -366,10 +398,10 @@ type CopyFromer interface {
 // header, ...) do not apply: the binary protocol has its own framing. rows
 // yields one []any per row in the order of the statement's columns.
 //
-// Every column needs a codec with a binary format. A column of a type that
-// only has a text codec (money, timetz, an extension type registered by
-// LoadTypes, ...) makes the copy fail with an error: binary COPY cannot carry
-// its text form, and writing text bytes as binary would store a wrong value.
+// Every column needs a codec with a binary format. LoadTypes registers
+// vectorCodec (supporting binary format for qt.Vector); extension types
+// registered only with textOnlyCodec fail with an error because binary COPY
+// cannot carry their text form.
 func CopyIn(ctx context.Context, db CopyFromer, st qlx.CopyFromStdin, rows pgx.CopyFromSource) (int64, error) {
 	schema, table, cols, err := st.Target()
 	if err != nil {
@@ -517,9 +549,15 @@ type observed struct {
 }
 
 // Observed wraps a Querier so each Query and Exec reports its text, duration
-// and error to obs. For Query the duration covers sending the statement and
-// receiving the first response, not reading the rows.
+// and error to obs. If db is nil, queries fail cleanly with an error instead
+// of panicking. If obs is nil and db is non-nil, db is returned unwrapped.
 func Observed(db Querier, obs Observer) Querier {
+	if db == nil {
+		return observed{nilQuerier{}, obs}
+	}
+	if obs == nil {
+		return db
+	}
 	o := observed{db, obs}
 	s, isTx := db.(TxStarter)
 	bs, isBatch := db.(BatchSender)
@@ -606,16 +644,22 @@ type observedBatchResults struct {
 
 func (r *observedBatchResults) Close() error {
 	err := r.BatchResults.Close()
-	if r.fin.CompareAndSwap(false, true) {
+	if r.obs != nil && r.fin.CompareAndSwap(false, true) {
 		r.obs(r.ctx, "/* qlx: batch */", time.Since(r.start), err)
 	}
 	return err
 }
 
 func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q := o.Querier
+	if q == nil {
+		q = nilQuerier{}
+	}
 	start := time.Now()
-	rows, err := o.Querier.Query(ctx, sql, args...)
-	o.obs(ctx, sql, time.Since(start), err)
+	rows, err := q.Query(ctx, sql, args...)
+	if o.obs != nil {
+		o.obs(ctx, sql, time.Since(start), err)
+	}
 	if err != nil {
 		// Mirror traced.Query: pgx returns nil rows on error, but a
 		// non-pgx Querier may return rows alongside it; we drop them for
@@ -629,9 +673,15 @@ func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 }
 
 func (o observed) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	q := o.Querier
+	if q == nil {
+		q = nilQuerier{}
+	}
 	start := time.Now()
-	tag, err := o.Querier.Exec(ctx, sql, args...)
-	o.obs(ctx, sql, time.Since(start), err)
+	tag, err := q.Exec(ctx, sql, args...)
+	if o.obs != nil {
+		o.obs(ctx, sql, time.Since(start), err)
+	}
 	return tag, err
 }
 

@@ -1032,7 +1032,7 @@ var wrapperCases = []wrapperCase{
 	{"PgCopyPhysicalReplicationSlotNameNameBool", 0, 0, func() qlx.Statement {
 		return qlx.Select(qlx.CountAll()).From(PgCopyPhysicalReplicationSlotNameNameBool(qlx.NewParam[string](), qlx.NewParam[string](), qlx.NewParam[bool]()).As("t", PgCopyPhysicalReplicationSlotNameNameBoolCols.Fields()...))
 	}},
-	{"PgCreateLogicalReplicationSlotNameNameBoolBool", 0, 17, func() qlx.Statement {
+	{"PgCreateLogicalReplicationSlotNameNameBoolBool", 0, 0, func() qlx.Statement {
 		return qlx.Select(qlx.CountAll()).From(PgCreateLogicalReplicationSlotNameNameBoolBool(qlx.NewParam[string](), qlx.NewParam[string](), qlx.NewParam[bool](), qlx.NewParam[bool]()).As("t", PgCreateLogicalReplicationSlotNameNameBoolBoolCols.Fields()...))
 	}},
 	{"PgCreateLogicalReplicationSlotNameNameBoolBoolBool", 17, 0, func() qlx.Statement {
@@ -1389,16 +1389,16 @@ var wrapperCases = []wrapperCase{
 	{"PgLogBackendMemoryContexts", 0, 0, func() qlx.Statement { return qlx.Select(PgLogBackendMemoryContexts(qlx.NewParam[int32]())) }},
 	{"PgLogBackendMemoryContextsN", 0, 0, func() qlx.Statement { return qlx.Select(PgLogBackendMemoryContextsN(qlx.NewParam[qt.Null[int32]]())) }},
 	{"PgLogStandbySnapshot", 0, 0, func() qlx.Statement { return qlx.Select(PgLogStandbySnapshot()) }},
-	{"PgLogicalEmitMessageBoolTextBytea", 0, 17, func() qlx.Statement {
+	{"PgLogicalEmitMessageBoolTextBytea", 0, 0, func() qlx.Statement {
 		return qlx.Select(PgLogicalEmitMessageBoolTextBytea(qlx.NewParam[bool](), qlx.NewParam[string](), qlx.NewParam[[]byte]()))
 	}},
 	{"PgLogicalEmitMessageBoolTextByteaBool", 17, 0, func() qlx.Statement {
 		return qlx.Select(PgLogicalEmitMessageBoolTextByteaBool(qlx.NewParam[bool](), qlx.NewParam[string](), qlx.NewParam[[]byte](), qlx.NewParam[bool]()))
 	}},
-	{"PgLogicalEmitMessageBoolTextText", 0, 17, func() qlx.Statement {
+	{"PgLogicalEmitMessageBoolTextText", 0, 0, func() qlx.Statement {
 		return qlx.Select(PgLogicalEmitMessageBoolTextText(qlx.NewParam[bool](), qlx.NewParam[string](), qlx.NewParam[string]()))
 	}},
-	{"PgLogicalEmitMessageBoolTextTextN", 0, 17, func() qlx.Statement {
+	{"PgLogicalEmitMessageBoolTextTextN", 0, 0, func() qlx.Statement {
 		return qlx.Select(PgLogicalEmitMessageBoolTextTextN(qlx.NewParam[qt.Null[bool]](), qlx.NewParam[qt.Null[string]](), qlx.NewParam[qt.Null[string]]()))
 	}},
 	{"PgLogicalEmitMessageBoolTextTextBool", 17, 0, func() qlx.Statement {
@@ -1604,7 +1604,7 @@ var wrapperCases = []wrapperCase{
 		return qlx.Select(PgReplicationOriginSessionProgressN(qlx.NewParam[qt.Null[bool]]()))
 	}},
 	{"PgReplicationOriginSessionReset", 0, 0, func() qlx.Statement { return qlx.Select(PgReplicationOriginSessionReset()) }},
-	{"PgReplicationOriginSessionSetupText", 0, 19, func() qlx.Statement { return qlx.Select(PgReplicationOriginSessionSetupText(qlx.NewParam[string]())) }},
+	{"PgReplicationOriginSessionSetupText", 0, 0, func() qlx.Statement { return qlx.Select(PgReplicationOriginSessionSetupText(qlx.NewParam[string]())) }},
 	{"PgReplicationOriginSessionSetupTextInt4", 19, 0, func() qlx.Statement {
 		return qlx.Select(PgReplicationOriginSessionSetupTextInt4(qlx.NewParam[string](), qlx.NewParam[int32]()))
 	}},

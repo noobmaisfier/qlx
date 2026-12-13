@@ -48,6 +48,7 @@
 | `misc.BoolandStatefunc` | `booland_statefunc(bool,bool)` | `bool` | all | immutable |
 | `misc.BoolorStatefunc` | `boolor_statefunc(bool,bool)` | `bool` | all | immutable |
 | `geo.BoundBox` | `bound_box(box,box)` | `box` | all | immutable |
+| `geo.Box` | `box(point,point)` | `box` | all | immutable |
 | `geo.BoxSend` | `box_send(box)` | `bytea` | all | immutable |
 | `text.BpcharLarger` | `bpchar_larger(bpchar,bpchar)` | `bpchar` | all | immutable |
 | `text.BpcharSmaller` | `bpchar_smaller(bpchar,bpchar)` | `bpchar` | all | immutable |

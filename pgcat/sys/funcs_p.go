@@ -776,9 +776,9 @@ var PgCopyPhysicalReplicationSlotNameNameBoolCols = PgCopyPhysicalReplicationSlo
 	Lsn:      qlx.NewField[qt.Null[qt.LSN]]("lsn"),
 }
 
-// PgCreateLogicalReplicationSlotNameNameBoolBool calls pg_catalog.pg_create_logical_replication_slot(name, name, bool, bool). Removed in PostgreSQL 17. VOLATILE.
+// PgCreateLogicalReplicationSlotNameNameBoolBool calls pg_catalog.pg_create_logical_replication_slot(name, name, bool, bool). VOLATILE.
 func PgCreateLogicalReplicationSlotNameNameBoolBool(slot_name qlx.Operand[string], plugin qlx.Operand[string], temporary qlx.Operand[bool], twophase qlx.Operand[bool]) qlx.TableFunc {
-	return qlx.FuncRange(0, 17, "pg_catalog", "pg_create_logical_replication_slot", qlx.ArgT(slot_name, pgName), qlx.ArgT(plugin, pgName), qlx.ArgT(temporary, pgBool), qlx.ArgT(twophase, pgBool))
+	return qlx.FuncRange(0, 0, "pg_catalog", "pg_create_logical_replication_slot", qlx.ArgT(slot_name, pgName), qlx.ArgT(plugin, pgName), qlx.ArgT(temporary, pgBool), qlx.ArgT(twophase, pgBool))
 }
 
 // PgCreateLogicalReplicationSlotNameNameBoolBoolColumns are the output columns of PgCreateLogicalReplicationSlotNameNameBoolBool, in order. Every column may be NULL.
@@ -2589,9 +2589,9 @@ func PgLogStandbySnapshot() qlx.Expr[qt.LSN] {
 	return qlx.FuncCall[qt.LSN]("pg_catalog", "pg_log_standby_snapshot")
 }
 
-// PgLogicalEmitMessageBoolTextBytea calls pg_catalog.pg_logical_emit_message(bool, text, bytea). Removed in PostgreSQL 17. VOLATILE.
+// PgLogicalEmitMessageBoolTextBytea calls pg_catalog.pg_logical_emit_message(bool, text, bytea). VOLATILE.
 func PgLogicalEmitMessageBoolTextBytea(a1 qlx.Operand[bool], a2 qlx.Operand[string], a3 qlx.Operand[[]byte]) qlx.Expr[qt.LSN] {
-	return qlx.FuncCallRange[qt.LSN](0, 17, "pg_catalog", "pg_logical_emit_message", qlx.ArgT(a1, pgBool), qlx.ArgT(a2, pgText), qlx.ArgT(a3, pgBytea))
+	return qlx.FuncCall[qt.LSN]("pg_catalog", "pg_logical_emit_message", qlx.ArgT(a1, pgBool), qlx.ArgT(a2, pgText), qlx.ArgT(a3, pgBytea))
 }
 
 // PgLogicalEmitMessageBoolTextByteaBool calls pg_catalog.pg_logical_emit_message(bool, text, bytea, bool). Requires PostgreSQL 17. VOLATILE.
@@ -2599,14 +2599,14 @@ func PgLogicalEmitMessageBoolTextByteaBool(transactional qlx.Operand[bool], pref
 	return qlx.FuncCallSince[qt.LSN](17, "pg_catalog", "pg_logical_emit_message", qlx.ArgT(transactional, pgBool), qlx.ArgT(prefix, pgText), qlx.ArgT(message, pgBytea), qlx.ArgT(flush, pgBool))
 }
 
-// PgLogicalEmitMessageBoolTextText calls pg_catalog.pg_logical_emit_message(bool, text, text). Removed in PostgreSQL 17. VOLATILE.
+// PgLogicalEmitMessageBoolTextText calls pg_catalog.pg_logical_emit_message(bool, text, text). VOLATILE.
 func PgLogicalEmitMessageBoolTextText(a1 qlx.Operand[bool], a2 qlx.Operand[string], a3 qlx.Operand[string]) qlx.Expr[qt.LSN] {
-	return qlx.FuncCallRange[qt.LSN](0, 17, "pg_catalog", "pg_logical_emit_message", qlx.ArgT(a1, pgBool), qlx.ArgT(a2, pgText), qlx.ArgT(a3, pgText))
+	return qlx.FuncCall[qt.LSN]("pg_catalog", "pg_logical_emit_message", qlx.ArgT(a1, pgBool), qlx.ArgT(a2, pgText), qlx.ArgT(a3, pgText))
 }
 
-// PgLogicalEmitMessageBoolTextTextN calls pg_catalog.pg_logical_emit_message(bool, text, text). Removed in PostgreSQL 17. VOLATILE. Arguments may be NULL; the result is NULL if any is.
+// PgLogicalEmitMessageBoolTextTextN calls pg_catalog.pg_logical_emit_message(bool, text, text). VOLATILE. Arguments may be NULL; the result is NULL if any is.
 func PgLogicalEmitMessageBoolTextTextN(a1 qlx.Operand[qt.Null[bool]], a2 qlx.Operand[qt.Null[string]], a3 qlx.Operand[qt.Null[string]]) qlx.Expr[qt.Null[qt.LSN]] {
-	return qlx.FuncCallRange[qt.Null[qt.LSN]](0, 17, "pg_catalog", "pg_logical_emit_message", qlx.ArgT(a1, pgBool), qlx.ArgT(a2, pgText), qlx.ArgT(a3, pgText))
+	return qlx.FuncCall[qt.Null[qt.LSN]]("pg_catalog", "pg_logical_emit_message", qlx.ArgT(a1, pgBool), qlx.ArgT(a2, pgText), qlx.ArgT(a3, pgText))
 }
 
 // PgLogicalEmitMessageBoolTextTextBool calls pg_catalog.pg_logical_emit_message(bool, text, text, bool). Requires PostgreSQL 17. VOLATILE.
@@ -3469,9 +3469,9 @@ func PgReplicationOriginSessionReset() qlx.Expr[qt.Void] {
 	return qlx.FuncCall[qt.Void]("pg_catalog", "pg_replication_origin_session_reset")
 }
 
-// PgReplicationOriginSessionSetupText calls pg_catalog.pg_replication_origin_session_setup(text). Removed in PostgreSQL 19. VOLATILE.
+// PgReplicationOriginSessionSetupText calls pg_catalog.pg_replication_origin_session_setup(text). VOLATILE.
 func PgReplicationOriginSessionSetupText(a1 qlx.Operand[string]) qlx.Expr[qt.Void] {
-	return qlx.FuncCallRange[qt.Void](0, 19, "pg_catalog", "pg_replication_origin_session_setup", qlx.ArgT(a1, pgText))
+	return qlx.FuncCall[qt.Void]("pg_catalog", "pg_replication_origin_session_setup", qlx.ArgT(a1, pgText))
 }
 
 // PgReplicationOriginSessionSetupTextInt4 calls pg_catalog.pg_replication_origin_session_setup(text, int4). Requires PostgreSQL 19. VOLATILE.

@@ -923,3 +923,63 @@ func TestFailedGenLockWriteRollback(t *testing.T) {
 		t.Errorf("%s perm = %v, %v; want the recorded 0600", genFile, info, err)
 	}
 }
+
+func TestCLIVersionAndHelp(t *testing.T) {
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-version"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "qlx ") {
+			t.Errorf("run(%v): code=%d out=%q err=%q", args, code, out.String(), errb.String())
+		}
+	}
+	for _, args := range [][]string{{"help"}, {"--help"}, {"-help"}, {"-h"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb); code != 0 || !strings.Contains(out.String(), "usage: qlx ") {
+			t.Errorf("run(%v): code=%d out=%q err=%q", args, code, out.String(), errb.String())
+		}
+	}
+}
+
+func TestVerifyAndCheckDiagnostics(t *testing.T) {
+	// Verify catalog.TableDrift and schemaDriftSummary diagnostics directly without a DB.
+	a := catalog.Table{
+		Schema: "public", Name: "widgets", Kind: "r",
+		Columns: []catalog.Column{
+			{Name: "id", TypeName: "pg_catalog.int8", NotNull: true},
+			{Name: "title", TypeName: "pg_catalog.text", NotNull: true},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	b := catalog.Table{
+		Schema: "public", Name: "widgets", Kind: "r",
+		Columns: []catalog.Column{
+			{Name: "id", TypeName: "pg_catalog.int8", NotNull: true},
+			{Name: "title", TypeName: "pg_catalog.int4", NotNull: false},
+			{Name: "extra", TypeName: "pg_catalog.text"},
+		},
+		PrimaryKey: []string{"id"},
+	}
+	td := catalog.TableDrift(a, b)
+	joined := strings.Join(td, "; ")
+	if !strings.Contains(joined, `column "title"`) || !strings.Contains(joined, `column "extra" added`) {
+		t.Fatalf("unexpected TableDrift: %v", td)
+	}
+
+	// Physical OID/attnum difference only -> schemaDriftSummary is empty (R24).
+	s1 := &catalog.Schema{
+		Version: 180000, Schemas: []string{"public"},
+		Tables: []catalog.Table{{
+			Schema: "public", Name: "t", Kind: "r", Fingerprint: "fp1",
+			Columns: []catalog.Column{{Num: 1, Name: "id", TypeOID: 23, TypeName: "pg_catalog.int4"}},
+		}},
+	}
+	s2 := &catalog.Schema{
+		Version: 180000, Schemas: []string{"public"},
+		Tables: []catalog.Table{{
+			Schema: "public", Name: "t", Kind: "r", Fingerprint: "fp1",
+			Columns: []catalog.Column{{Num: 2, Name: "id", TypeOID: 23, TypeName: "pg_catalog.int4"}},
+		}},
+	}
+	if sum := schemaDriftSummary(s1, s2); len(sum) != 0 {
+		t.Fatalf("expected empty logical diff when only attnum changed, got %v", sum)
+	}
+}

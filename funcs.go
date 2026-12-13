@@ -694,7 +694,13 @@ type ArrayExpr[E any] struct{ Expr[[]E] }
 func arrOp[E any](e ArrayExpr[E], op string, vs []E) Pred {
 	// The predicate keeps the slice until render time; do not alias the
 	// caller's backing array (arr.Contains(vals...)).
-	return Pred{cmpNode{l: reqNode(e.n, op), op: op, r: argNode{cloneSlice(vs)}}}
+	cloned := cloneSlice(vs)
+	if cloned == nil {
+		// An empty variadic call or nil slice means the empty PostgreSQL
+		// array '{}', not SQL NULL (which evaluates @>, <@, && to UNKNOWN).
+		cloned = make([]E, 0)
+	}
+	return Pred{cmpNode{l: reqNode(e.n, op), op: op, r: argNode{cloned}}}
 }
 
 // Contains is arr @> values.

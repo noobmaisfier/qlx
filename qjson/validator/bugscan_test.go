@@ -29,4 +29,12 @@ func TestConcurrentSetMessageFuncAndValidate(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+
+	var nilV *qval.Validator
+	if got := nilV.SetMessageFunc(nil); got != nil {
+		t.Fatalf("(*Validator)(nil).SetMessageFunc: want nil, got %v", got)
+	}
+	if got := nilV.Raw(); got != nil {
+		t.Fatalf("(*Validator)(nil).Raw: want nil, got %v", got)
+	}
 }

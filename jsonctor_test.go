@@ -2,6 +2,7 @@ package qlx_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	q "github.com/noobmaisfier/qlx"
@@ -51,5 +52,15 @@ func TestJSONCtorValidationFixes(t *testing.T) {
 		if _, err := q.Render(d, st); !errors.Is(err, q.ErrShape) {
 			t.Errorf("%s: want ErrShape, got %v", name, err)
 		}
+	}
+
+	// JSONParse without WithUniqueKeys works on PG16+; WithUniqueKeys needs PG17+.
+	if st, err := q.Render(q.Dialect{Version: q.PG16}, q.Select(q.JSONParse(Users.Email).Expr()).From(Users)); err != nil {
+		t.Errorf("JSONParse on PG16: unexpected error %v", err)
+	} else if !strings.Contains(st.SQL, "JSON(") {
+		t.Errorf("JSONParse on PG16: unexpected SQL %q", st.SQL)
+	}
+	if _, err := q.Render(q.Dialect{Version: q.PG16}, q.Select(q.JSONParse(Users.Email).WithUniqueKeys().Expr()).From(Users)); !errors.Is(err, q.ErrUnsupportedByServer) {
+		t.Errorf("JSONParse.WithUniqueKeys on PG16: want ErrUnsupportedByServer, got %v", err)
 	}
 }

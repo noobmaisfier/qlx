@@ -20,6 +20,11 @@
 // The package depends on the standard library only. Validation is a separate
 // concern: see qjson/validator for the go-playground/validator adapter, or
 // implement Validatable and call Validate.
+//
+// Types with custom JSON wrappers may implement JSONInner() reflect.Type and/or
+// JSONKeys() []string for strict unknown-key checks; cyclic JSONInner chains
+// break cleanly after visiting a type once (and custom UnmarshalJSON types
+// remain opaque unless they also implement JSONKeys).
 package qjson
 
 import (
@@ -331,6 +336,9 @@ func decodeError(err error, data []byte, dst any) error {
 		}
 	}
 	if field, ok := unknownField(err); ok {
+		if p, found := walk(data, reflect.TypeOf(dst), ""); found {
+			field = p
+		}
 		return &Error{Code: CodeUnknownField, Field: field, Msg: "unknown field", Err: err}
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) {

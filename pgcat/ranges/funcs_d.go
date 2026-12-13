@@ -8,6 +8,16 @@ import (
 	"github.com/noobmaisfier/qlx/qt"
 )
 
+// Datemultirange calls pg_catalog.datemultirange().
+func Datemultirange() qlx.Expr[qt.Multirange[qt.Date]] {
+	return qlx.FuncCall[qt.Multirange[qt.Date]]("pg_catalog", "datemultirange")
+}
+
+// DatemultirangeDaterangeArray calls pg_catalog.datemultirange(_daterange).
+func DatemultirangeDaterangeArray(rest ...qlx.Operand[qt.Range[qt.Date]]) qlx.Expr[qt.Multirange[qt.Date]] {
+	return qlx.FuncCall[qt.Multirange[qt.Date]]("pg_catalog", "datemultirange", append([]qlx.Value{}, qlx.ArgsT(rest, pgDaterange)...)...)
+}
+
 // DaterangeCanonical calls pg_catalog.daterange_canonical(daterange).
 func DaterangeCanonical(a1 qlx.Operand[qt.Range[qt.Date]]) qlx.Expr[qt.Range[qt.Date]] {
 	return qlx.FuncCall[qt.Range[qt.Date]]("pg_catalog", "daterange_canonical", qlx.ArgT(a1, pgDaterange))

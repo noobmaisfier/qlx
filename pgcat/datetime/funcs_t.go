@@ -64,6 +64,16 @@ func TimeSmallerN(a1 qlx.Operand[qt.Null[qt.TimeOfDay]], a2 qlx.Operand[qt.Null[
 	return qlx.FuncCall[qt.Null[qt.TimeOfDay]]("pg_catalog", "time_smaller", qlx.ArgT(a1, pgTime), qlx.ArgT(a2, pgTime))
 }
 
+// Timestamp calls pg_catalog.timestamp(date, time).
+func Timestamp(a1 qlx.Operand[qt.Date], a2 qlx.Operand[qt.TimeOfDay]) qlx.Expr[qt.LocalTime] {
+	return qlx.FuncCall[qt.LocalTime]("pg_catalog", "timestamp", qlx.ArgT(a1, pgDate), qlx.ArgT(a2, pgTime))
+}
+
+// TimestampN calls pg_catalog.timestamp(date, time). Arguments may be NULL; the result is NULL if any is.
+func TimestampN(a1 qlx.Operand[qt.Null[qt.Date]], a2 qlx.Operand[qt.Null[qt.TimeOfDay]]) qlx.Expr[qt.Null[qt.LocalTime]] {
+	return qlx.FuncCall[qt.Null[qt.LocalTime]]("pg_catalog", "timestamp", qlx.ArgT(a1, pgDate), qlx.ArgT(a2, pgTime))
+}
+
 // TimestampCmp calls pg_catalog.timestamp_cmp(timestamp, timestamp).
 func TimestampCmp(a1 qlx.Operand[qt.LocalTime], a2 qlx.Operand[qt.LocalTime]) qlx.Expr[int32] {
 	return qlx.FuncCall[int32]("pg_catalog", "timestamp_cmp", qlx.ArgT(a1, pgTimestamp), qlx.ArgT(a2, pgTimestamp))
@@ -167,6 +177,26 @@ func TimestamptzCmpTimestamp(a1 qlx.Operand[time.Time], a2 qlx.Operand[qt.LocalT
 // TimestamptzCmpTimestampN calls pg_catalog.timestamptz_cmp_timestamp(timestamptz, timestamp). Arguments may be NULL; the result is NULL if any is.
 func TimestamptzCmpTimestampN(a1 qlx.Operand[qt.Null[time.Time]], a2 qlx.Operand[qt.Null[qt.LocalTime]]) qlx.Expr[qt.Null[int32]] {
 	return qlx.FuncCall[qt.Null[int32]]("pg_catalog", "timestamptz_cmp_timestamp", qlx.ArgT(a1, pgTimestamptz), qlx.ArgT(a2, pgTimestamp))
+}
+
+// TimestamptzDateTime calls pg_catalog.timestamptz(date, time).
+func TimestamptzDateTime(a1 qlx.Operand[qt.Date], a2 qlx.Operand[qt.TimeOfDay]) qlx.Expr[time.Time] {
+	return qlx.FuncCall[time.Time]("pg_catalog", "timestamptz", qlx.ArgT(a1, pgDate), qlx.ArgT(a2, pgTime))
+}
+
+// TimestamptzDateTimeN calls pg_catalog.timestamptz(date, time). Arguments may be NULL; the result is NULL if any is.
+func TimestamptzDateTimeN(a1 qlx.Operand[qt.Null[qt.Date]], a2 qlx.Operand[qt.Null[qt.TimeOfDay]]) qlx.Expr[qt.Null[time.Time]] {
+	return qlx.FuncCall[qt.Null[time.Time]]("pg_catalog", "timestamptz", qlx.ArgT(a1, pgDate), qlx.ArgT(a2, pgTime))
+}
+
+// TimestamptzDateTimetz calls pg_catalog.timestamptz(date, timetz).
+func TimestamptzDateTimetz(a1 qlx.Operand[qt.Date], a2 qlx.Operand[qt.TimeTZ]) qlx.Expr[time.Time] {
+	return qlx.FuncCall[time.Time]("pg_catalog", "timestamptz", qlx.ArgT(a1, pgDate), qlx.ArgT(a2, pgTimetz))
+}
+
+// TimestamptzDateTimetzN calls pg_catalog.timestamptz(date, timetz). Arguments may be NULL; the result is NULL if any is.
+func TimestamptzDateTimetzN(a1 qlx.Operand[qt.Null[qt.Date]], a2 qlx.Operand[qt.Null[qt.TimeTZ]]) qlx.Expr[qt.Null[time.Time]] {
+	return qlx.FuncCall[qt.Null[time.Time]]("pg_catalog", "timestamptz", qlx.ArgT(a1, pgDate), qlx.ArgT(a2, pgTimetz))
 }
 
 // TimestamptzHash calls pg_catalog.timestamptz_hash(timestamptz). Requires PostgreSQL 18.

@@ -21,6 +21,10 @@ type wrapperCase struct {
 }
 
 var wrapperCases = []wrapperCase{
+	{"Datemultirange", 0, 0, func() qlx.Statement { return qlx.Select(Datemultirange()) }},
+	{"DatemultirangeDaterangeArray", 0, 0, func() qlx.Statement {
+		return qlx.Select(DatemultirangeDaterangeArray(qlx.NewParam[qt.Range[qt.Date]](), qlx.NewParam[qt.Range[qt.Date]]()))
+	}},
 	{"DaterangeCanonical", 0, 0, func() qlx.Statement { return qlx.Select(DaterangeCanonical(qlx.NewParam[qt.Range[qt.Date]]())) }},
 	{"DaterangeCanonicalN", 0, 0, func() qlx.Statement {
 		return qlx.Select(DaterangeCanonicalN(qlx.NewParam[qt.Null[qt.Range[qt.Date]]]()))
@@ -45,6 +49,10 @@ var wrapperCases = []wrapperCase{
 	{"HashRangeExtended", 0, 0, func() qlx.Statement {
 		return qlx.Select(HashRangeExtended[int32](qlx.NewParam[qt.Range[int32]](), qlx.NewParam[int64]()))
 	}},
+	{"Int4multirange", 0, 0, func() qlx.Statement { return qlx.Select(Int4multirange()) }},
+	{"Int4multirangeInt4rangeArray", 0, 0, func() qlx.Statement {
+		return qlx.Select(Int4multirangeInt4rangeArray(qlx.NewParam[qt.Range[int32]](), qlx.NewParam[qt.Range[int32]]()))
+	}},
 	{"Int4rangeCanonical", 0, 0, func() qlx.Statement { return qlx.Select(Int4rangeCanonical(qlx.NewParam[qt.Range[int32]]())) }},
 	{"Int4rangeCanonicalN", 0, 0, func() qlx.Statement { return qlx.Select(Int4rangeCanonicalN(qlx.NewParam[qt.Null[qt.Range[int32]]]())) }},
 	{"Int4rangeInt4Int4", 0, 0, func() qlx.Statement {
@@ -52,6 +60,10 @@ var wrapperCases = []wrapperCase{
 	}},
 	{"Int4rangeInt4Int4Text", 0, 0, func() qlx.Statement {
 		return qlx.Select(Int4rangeInt4Int4Text(qlx.NewParam[int32](), qlx.NewParam[int32](), qlx.NewParam[string]()))
+	}},
+	{"Int8multirange", 0, 0, func() qlx.Statement { return qlx.Select(Int8multirange()) }},
+	{"Int8multirangeInt8rangeArray", 0, 0, func() qlx.Statement {
+		return qlx.Select(Int8multirangeInt8rangeArray(qlx.NewParam[qt.Range[int64]](), qlx.NewParam[qt.Range[int64]]()))
 	}},
 	{"Int8rangeCanonical", 0, 0, func() qlx.Statement { return qlx.Select(Int8rangeCanonical(qlx.NewParam[qt.Range[int64]]())) }},
 	{"Int8rangeCanonicalN", 0, 0, func() qlx.Statement { return qlx.Select(Int8rangeCanonicalN(qlx.NewParam[qt.Null[qt.Range[int64]]]())) }},
@@ -165,6 +177,10 @@ var wrapperCases = []wrapperCase{
 	{"MultirangeSend", 0, 0, func() qlx.Statement { return qlx.Select(MultirangeSend[int32](qlx.NewParam[qt.Multirange[int32]]())) }},
 	{"MultirangeUnion", 0, 0, func() qlx.Statement {
 		return qlx.Select(MultirangeUnion[int32](qlx.NewParam[qt.Multirange[int32]](), qlx.NewParam[qt.Multirange[int32]]()))
+	}},
+	{"Nummultirange", 0, 0, func() qlx.Statement { return qlx.Select(Nummultirange()) }},
+	{"NummultirangeNumrangeArray", 0, 0, func() qlx.Statement {
+		return qlx.Select(NummultirangeNumrangeArray(qlx.NewParam[qt.Range[qt.Numeric]](), qlx.NewParam[qt.Range[qt.Numeric]]()))
 	}},
 	{"NumrangeNumericNumeric", 0, 0, func() qlx.Statement {
 		return qlx.Select(NumrangeNumericNumeric(qlx.NewParam[qt.Numeric](), qlx.NewParam[qt.Numeric]()))
@@ -438,11 +454,19 @@ var wrapperCases = []wrapperCase{
 	{"RangeUnion", 0, 0, func() qlx.Statement {
 		return qlx.Select(RangeUnion[int32](qlx.NewParam[qt.Range[int32]](), qlx.NewParam[qt.Range[int32]]()))
 	}},
+	{"Tsmultirange", 0, 0, func() qlx.Statement { return qlx.Select(Tsmultirange()) }},
+	{"TsmultirangeTsrangeArray", 0, 0, func() qlx.Statement {
+		return qlx.Select(TsmultirangeTsrangeArray(qlx.NewParam[qt.Range[qt.LocalTime]](), qlx.NewParam[qt.Range[qt.LocalTime]]()))
+	}},
 	{"TsrangeTimestampTimestamp", 0, 0, func() qlx.Statement {
 		return qlx.Select(TsrangeTimestampTimestamp(qlx.NewParam[qt.LocalTime](), qlx.NewParam[qt.LocalTime]()))
 	}},
 	{"TsrangeTimestampTimestampText", 0, 0, func() qlx.Statement {
 		return qlx.Select(TsrangeTimestampTimestampText(qlx.NewParam[qt.LocalTime](), qlx.NewParam[qt.LocalTime](), qlx.NewParam[string]()))
+	}},
+	{"Tstzmultirange", 0, 0, func() qlx.Statement { return qlx.Select(Tstzmultirange()) }},
+	{"TstzmultirangeTstzrangeArray", 0, 0, func() qlx.Statement {
+		return qlx.Select(TstzmultirangeTstzrangeArray(qlx.NewParam[qt.Range[time.Time]](), qlx.NewParam[qt.Range[time.Time]]()))
 	}},
 	{"TstzrangeTimestamptzTimestamptz", 0, 0, func() qlx.Statement {
 		return qlx.Select(TstzrangeTimestamptzTimestamptz(qlx.NewParam[time.Time](), qlx.NewParam[time.Time]()))

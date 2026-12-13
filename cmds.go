@@ -204,13 +204,33 @@ func Prepare(name string, s Statement, decls ...ParamDecl) Command {
 }
 
 // Execute renders EXECUTE name (args). The arguments are bound parameters.
+// PostgreSQL's extended protocol describes EXECUTE as taking zero parameters,
+// so raw pgx extended-protocol calls fail; pgxexec runs Execute over the
+// simple protocol automatically, or use ExecuteInline when sending through
+// pgx.Batch or psql.
 func Execute(name string, args ...any) Command {
+	return executeCmd(name, false, args...)
+}
+
+// ExecuteInline renders EXECUTE name (args) with each argument written inline
+// as a typed SQL literal, following the InlineArgs rules (ErrParams on
+// unsupported values or non-ASCII strings). Safe for pgx.Batch and raw queries
+// where $n placeholders in EXECUTE are rejected.
+func ExecuteInline(name string, args ...any) Command {
+	return executeCmd(name, true, args...)
+}
+
+func executeCmd(name string, inline bool, args ...any) Command {
 	args = cloneSlice(args)
 	return cmd(func(b *builder) {
 		b.write("EXECUTE ")
 		b.ident(name)
 		if len(args) > 0 {
 			b.write(" (")
+			if inline {
+				b.inline++
+				defer func() { b.inline-- }()
+			}
 			joinParts(b, len(args), func(i int) { b.typedArg(args[i]) })
 			b.write(")")
 		}

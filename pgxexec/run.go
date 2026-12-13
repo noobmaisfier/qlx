@@ -341,7 +341,7 @@ func query(ctx context.Context, db Querier, r resolver, binds []qlx.Binding) (pg
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(ctx, sql, args...)
+	rows, err := db.Query(ctx, sql, withExecArgs(sql, args)...)
 	if err != nil {
 		// pgx returns nil rows on error, but a non-pgx Querier may return
 		// rows alongside the error; close them so callers do not leak the
@@ -354,8 +354,10 @@ func query(ctx context.Context, db Querier, r resolver, binds []qlx.Binding) (pg
 	return rows, nil
 }
 
-// All runs a statement and returns every row as an R. R picks its own scan
-// path (see the top of this file).
+// All runs a statement and returns every row as an R. Types whose pointer
+// implements ScanTargets (generated rows, //qlx:row structs, qlx.Tuple1..8)
+// always scan positionally by column order; other structs match columns by
+// name; scalars require one column (see the top of this file).
 func All[R any](ctx context.Context, db Querier, st qlx.Stmt, binds ...qlx.Binding) ([]R, error) {
 	return allR[R](ctx, db, stmtResolver(st), binds)
 }
@@ -519,9 +521,9 @@ func eachR[R any](ctx context.Context, db Querier, rs resolver, binds []qlx.Bind
 	}
 }
 
-// AllScan, OneScan and EachScan are the positional-only forms: the type
-// constraint makes the compiler check that R really has ScanTargets, where
-// All, One and Each would fall back to a field plan.
+// AllScan, OneScan and EachScan enforce at compile time that R implements
+// ScanTargets (so passing a struct without ScanTargets is a compile error,
+// whereas All/One/Each switch to name-based matching for those structs).
 func AllScan[T any, PT Scannable[T]](ctx context.Context, db Querier, st qlx.Stmt, binds ...qlx.Binding) ([]T, error) {
 	return All[T](ctx, db, st, binds...)
 }

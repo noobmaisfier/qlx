@@ -18,6 +18,16 @@ func BoundBoxN(a1 qlx.Operand[qt.Null[qt.Box]], a2 qlx.Operand[qt.Null[qt.Box]])
 	return qlx.FuncCall[qt.Null[qt.Box]]("pg_catalog", "bound_box", qlx.ArgT(a1, pgBox), qlx.ArgT(a2, pgBox))
 }
 
+// Box calls pg_catalog.box(point, point).
+func Box(a1 qlx.Operand[qt.Point], a2 qlx.Operand[qt.Point]) qlx.Expr[qt.Box] {
+	return qlx.FuncCall[qt.Box]("pg_catalog", "box", qlx.ArgT(a1, pgPoint), qlx.ArgT(a2, pgPoint))
+}
+
+// BoxN calls pg_catalog.box(point, point). Arguments may be NULL; the result is NULL if any is.
+func BoxN(a1 qlx.Operand[qt.Null[qt.Point]], a2 qlx.Operand[qt.Null[qt.Point]]) qlx.Expr[qt.Null[qt.Box]] {
+	return qlx.FuncCall[qt.Null[qt.Box]]("pg_catalog", "box", qlx.ArgT(a1, pgPoint), qlx.ArgT(a2, pgPoint))
+}
+
 // BoxSend calls pg_catalog.box_send(box).
 func BoxSend(a1 qlx.Operand[qt.Box]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("pg_catalog", "box_send", qlx.ArgT(a1, pgBox))

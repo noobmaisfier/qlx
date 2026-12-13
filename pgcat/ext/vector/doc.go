@@ -2,4 +2,6 @@
 
 // Package vector wraps the functions and operators of the PostgreSQL extension vector (schema public).
 // Generated from a server where the extension is installed.
+//
+// vectors travel in text form (and binary via pgxexec vectorCodec); nil is NULL; array parameters ([]qt.Vector) require pgxexec.Connect/LoadTypes; prefer qext/pgvector for NULL-safe distances.
 package vector

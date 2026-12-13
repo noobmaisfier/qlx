@@ -380,8 +380,8 @@ func TestStrictUnexportedPointerEmbed(t *testing.T) {
 		t.Errorf("decoded wrongly: %+v (inner %+v)", pv, pv.plainInner)
 	}
 	_, err = qjson.Decode[plainDTO](strings.NewReader(`{"a":3,"n":{"bad":1}}`))
-	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField {
-		t.Fatalf("an unknown key in a plain nested struct must be unknown_field, got %v", err)
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "n.bad" {
+		t.Fatalf("an unknown key in a plain nested struct must be unknown_field at n.bad, got %v", err)
 	}
 }
 

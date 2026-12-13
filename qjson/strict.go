@@ -183,7 +183,7 @@ func walk(raw []byte, t reflect.Type, path string) (string, bool) {
 			break
 		}
 		if seenShaper[t] {
-			return "", false
+			break
 		}
 		if seenShaper == nil {
 			seenShaper = map[reflect.Type]bool{}

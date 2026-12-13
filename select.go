@@ -284,8 +284,8 @@ func (q SelectQuery) render(b *builder) {
 	// query, and probe below is how that check sees it; PostgreSQL exempts
 	// what is inside an aggregate, so nothing is propagated then.
 	outerDepth, outerAgg := len(b.scopes)-1, b.aggDepth > 0
-	savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg, savedDistinctOn := b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg, b.distinctOn
-	b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg, b.distinctOn = nil, nil, 0, false, 0, 0, 0 // a nested SELECT is checked on its own
+	savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg := b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg
+	b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg = nil, nil, 0, false, 0, 0 // a nested SELECT is checked on its own
 	if savedHook != nil && !outerAgg {
 		// Keep the hook for references to outer scopes only: this SELECT's own
 		// columns are judged by its own checkGrouping.
@@ -303,7 +303,7 @@ func (q SelectQuery) render(b *builder) {
 		}
 	}
 	defer func() {
-		b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg, b.distinctOn = savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg, savedDistinctOn
+		b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg = savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg
 	}()
 	savedWin := b.windows
 	b.windows = nil
@@ -318,12 +318,7 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if len(q.distinctOn) > 0 {
 		b.write("DISTINCT ON (")
-		// PostgreSQL 18 accepts a window function here, like in ORDER BY
-		// (SELECT DISTINCT ON (row_number() OVER ()) 1); winNode gates
-		// the version while b.distinctOn is set.
-		b.distinctOn++
 		joinParts(b, len(q.distinctOn), func(i int) { valNode(q.distinctOn[i]).render(b) })
-		b.distinctOn--
 		b.write(") ")
 	}
 	joinParts(b, len(q.items), func(i int) {

@@ -187,4 +187,42 @@ func TestBugscanCoreFixes(t *testing.T) {
 			t.Fatalf("got %+v, want Name=outer Operation=SELECT (sql=%q)", info, sql)
 		}
 	})
+
+	t.Run("Array operators normalize empty/nil slices to non-nil empty array", func(t *testing.T) {
+		tags := q.NewArrayCol[string](Users.TableRef, "tags")
+		var nilSlice []string
+		for _, pred := range []q.Pred{
+			tags.Contains(),
+			tags.Contains(nilSlice...),
+			tags.ContainedBy(),
+			tags.ContainedBy(nilSlice...),
+			tags.Overlaps(),
+			tags.Overlaps(nilSlice...),
+		} {
+			st, args, err := q.SQL(d, q.Select(Users.ID).From(Users).Where(pred))
+			if err != nil {
+				t.Fatalf("empty array op render err: %v", err)
+			}
+			if len(args) != 1 {
+				t.Fatalf("expected 1 arg for %s, got %d", st, len(args))
+			}
+			sl, ok := args[0].([]string)
+			if !ok || sl == nil || len(sl) != 0 {
+				t.Fatalf("expected non-nil empty []string for %s, got %#v (nil=%v)", st, args[0], sl == nil)
+			}
+		}
+	})
+
+	t.Run("ExecuteInline embeds typed literals", func(t *testing.T) {
+		sql, args, err := q.SQL(d, q.ExecuteInline("by_id", int64(42), "a::b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(args) != 0 {
+			t.Fatalf("expected 0 bound args, got %v", args)
+		}
+		if !strings.Contains(sql, `EXECUTE "by_id" (42::int8, 'a::b'::text)`) {
+			t.Fatalf("unexpected SQL: %s", sql)
+		}
+	})
 }

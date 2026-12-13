@@ -22,6 +22,7 @@
 | `datetime.TimeSend` | `time_send(time)` | `bytea` | all | immutable |
 | `datetime.TimeSmaller` | `time_smaller(time,time)` | `time` | all | immutable |
 | `text.Timeofday` | `timeofday()` | `text` | all | volatile |
+| `datetime.Timestamp` | `timestamp(date,time)` | `timestamp` | all | immutable |
 | `datetime.TimestampCmp` | `timestamp_cmp(timestamp,timestamp)` | `int4` | all | immutable |
 | `datetime.TimestampCmpDate` | `timestamp_cmp_date(timestamp,date)` | `int4` | all | immutable |
 | `datetime.TimestampCmpTimestamptz` | `timestamp_cmp_timestamptz(timestamp,timestamptz)` | `int4` | all | stable |
@@ -30,6 +31,8 @@
 | `datetime.TimestampLarger` | `timestamp_larger(timestamp,timestamp)` | `timestamp` | all | immutable |
 | `datetime.TimestampSend` | `timestamp_send(timestamp)` | `bytea` | all | immutable |
 | `datetime.TimestampSmaller` | `timestamp_smaller(timestamp,timestamp)` | `timestamp` | all | immutable |
+| `datetime.TimestamptzDateTime` | `timestamptz(date,time)` | `timestamptz` | all | stable |
+| `datetime.TimestamptzDateTimetz` | `timestamptz(date,timetz)` | `timestamptz` | all | immutable |
 | `datetime.TimestamptzCmp` | `timestamptz_cmp(timestamptz,timestamptz)` | `int4` | all | immutable |
 | `datetime.TimestamptzCmpDate` | `timestamptz_cmp_date(timestamptz,date)` | `int4` | all | stable |
 | `datetime.TimestamptzCmpTimestamp` | `timestamptz_cmp_timestamp(timestamptz,timestamp)` | `int4` | all | stable |
@@ -142,6 +145,8 @@
 | `text.TsStatTextText` | `ts_stat(text,text)` | `record` | all | volatile |
 | `sys.TsTokenType` | `ts_token_type(oid)` | `record` | all | immutable |
 | `text.TsTokenType` | `ts_token_type(text)` | `record` | all | stable |
+| `ranges.Tsmultirange` | `tsmultirange()` | `tsmultirange` | all | immutable |
+| `ranges.TsmultirangeTsrangeArray` | `tsmultirange(_tsrange)` | `tsmultirange` | all | immutable |
 | `fts.TsqMcontained` | `tsq_mcontained(tsquery,tsquery)` | `bool` | all | immutable |
 | `fts.TsqMcontains` | `tsq_mcontains(tsquery,tsquery)` | `bool` | all | immutable |
 | `fts.TsqueryCmp` | `tsquery_cmp(tsquery,tsquery)` | `int4` | all | immutable |
@@ -150,6 +155,8 @@
 | `ranges.TsrangeTimestampTimestamp` | `tsrange(timestamp,timestamp)` | `tsrange` | all | immutable, may return NULL |
 | `ranges.TsrangeTimestampTimestampText` | `tsrange(timestamp,timestamp,text)` | `tsrange` | all | immutable, may return NULL |
 | `datetime.TsrangeSubdiff` | `tsrange_subdiff(timestamp,timestamp)` | `float8` | all | immutable |
+| `ranges.Tstzmultirange` | `tstzmultirange()` | `tstzmultirange` | all | immutable |
+| `ranges.TstzmultirangeTstzrangeArray` | `tstzmultirange(_tstzrange)` | `tstzmultirange` | all | immutable |
 | `ranges.TstzrangeTimestamptzTimestamptz` | `tstzrange(timestamptz,timestamptz)` | `tstzrange` | all | immutable, may return NULL |
 | `ranges.TstzrangeTimestamptzTimestamptzText` | `tstzrange(timestamptz,timestamptz,text)` | `tstzrange` | all | immutable, may return NULL |
 | `datetime.TstzrangeSubdiff` | `tstzrange_subdiff(timestamptz,timestamptz)` | `float8` | all | immutable |

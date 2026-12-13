@@ -299,6 +299,10 @@ func loadTypesInto(ctx context.Context, q queryer, m *pgtype.Map) error {
 				registerArray(m, r.name, el, r.array)
 			}
 		case "b", "c":
+			if r.kind == "b" && r.name == "vector" {
+				registerVectorWithArray(m, r.name, r.oid, r.array)
+				continue
+			}
 			registerTextWithArray(m, r.name, r.oid, r.array)
 		}
 	}

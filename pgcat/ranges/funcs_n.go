@@ -8,6 +8,16 @@ import (
 	"github.com/noobmaisfier/qlx/qt"
 )
 
+// Nummultirange calls pg_catalog.nummultirange().
+func Nummultirange() qlx.Expr[qt.Multirange[qt.Numeric]] {
+	return qlx.FuncCall[qt.Multirange[qt.Numeric]]("pg_catalog", "nummultirange")
+}
+
+// NummultirangeNumrangeArray calls pg_catalog.nummultirange(_numrange).
+func NummultirangeNumrangeArray(rest ...qlx.Operand[qt.Range[qt.Numeric]]) qlx.Expr[qt.Multirange[qt.Numeric]] {
+	return qlx.FuncCall[qt.Multirange[qt.Numeric]]("pg_catalog", "nummultirange", append([]qlx.Value{}, qlx.ArgsT(rest, pgNumrange)...)...)
+}
+
 // NumrangeNumericNumeric calls pg_catalog.numrange(numeric, numeric).
 func NumrangeNumericNumeric(a1 qlx.Operand[qt.Numeric], a2 qlx.Operand[qt.Numeric]) qlx.Expr[qt.Null[qt.Range[qt.Numeric]]] {
 	return qlx.FuncCall[qt.Null[qt.Range[qt.Numeric]]]("pg_catalog", "numrange", qlx.ArgT(a1, pgNumeric), qlx.ArgT(a2, pgNumeric))

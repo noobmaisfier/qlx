@@ -26,8 +26,10 @@ if err != nil {
 defer client.Close()
 ```
 
-`Connect` opens a pool, detects the server version, registers range and
-multirange codecs, applies the pool mode and checks `Spec.Targets`. Every
+`Connect` opens a pool, detects the server version, registers range,
+multirange, enum, domain and extension codecs (including binary `vectorCodec`
+for `qt.Vector` and array OIDs such as `[]qt.Vector` and `[]qt.LQuery`), applies
+the pool mode and checks `Spec.Targets`. Every
 statement is then rendered for the version actually running: a construct newer
 than the server fails with `qlx.ErrUnsupportedByServer` before a network call.
 
@@ -69,8 +71,11 @@ if opt.Set {
 - `Maybe` returns an unset `qt.Opt[R]` for zero rows and an error for more.
 - `Each[R]` returns `iter.Seq2[R, error]` and streams rows without a slice.
 - `Page[R]` runs a base SELECT for one page of a cursor-paginated list (package `qpage`): `client.Page[UserRow](ctx, base, userSorts, qpage.Request{Sort, Cursor, Size})` returns the items and the next cursor string. Also on `Tx`.
-- Package-level `AllScan`/`OneScan`/`EachScan` are the positional forms (they take a rendered `qlx.Stmt`): the type constraint
-  checks at compile time that `R` has `ScanTargets`.
+- Package-level `AllScan`/`OneScan`/`EachScan` require `R` to implement
+  `ScanTargets` at compile time. Note that `All`/`One`/`Maybe`/`Each` (and
+  `BatchAll`/`BatchOne`) also scan **positionally** whenever `*R` implements
+  `ScanTargets` (generated rows, `//qlx:row` structs, `qlx.TupleN`); they only
+  match columns by name when `*R` does not implement `ScanTargets`.
 
 ```go
 for user, err := range client.Each[UserRow](ctx, listUsers) {

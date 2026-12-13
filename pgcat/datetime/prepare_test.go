@@ -752,6 +752,12 @@ var wrapperCases = []wrapperCase{
 	{"TimeSmallerN", 0, 0, func() qlx.Statement {
 		return qlx.Select(TimeSmallerN(qlx.NewParam[qt.Null[qt.TimeOfDay]](), qlx.NewParam[qt.Null[qt.TimeOfDay]]()))
 	}},
+	{"Timestamp", 0, 0, func() qlx.Statement {
+		return qlx.Select(Timestamp(qlx.NewParam[qt.Date](), qlx.NewParam[qt.TimeOfDay]()))
+	}},
+	{"TimestampN", 0, 0, func() qlx.Statement {
+		return qlx.Select(TimestampN(qlx.NewParam[qt.Null[qt.Date]](), qlx.NewParam[qt.Null[qt.TimeOfDay]]()))
+	}},
 	{"TimestampCmp", 0, 0, func() qlx.Statement {
 		return qlx.Select(TimestampCmp(qlx.NewParam[qt.LocalTime](), qlx.NewParam[qt.LocalTime]()))
 	}},
@@ -808,6 +814,18 @@ var wrapperCases = []wrapperCase{
 	}},
 	{"TimestamptzCmpTimestampN", 0, 0, func() qlx.Statement {
 		return qlx.Select(TimestamptzCmpTimestampN(qlx.NewParam[qt.Null[time.Time]](), qlx.NewParam[qt.Null[qt.LocalTime]]()))
+	}},
+	{"TimestamptzDateTime", 0, 0, func() qlx.Statement {
+		return qlx.Select(TimestamptzDateTime(qlx.NewParam[qt.Date](), qlx.NewParam[qt.TimeOfDay]()))
+	}},
+	{"TimestamptzDateTimeN", 0, 0, func() qlx.Statement {
+		return qlx.Select(TimestamptzDateTimeN(qlx.NewParam[qt.Null[qt.Date]](), qlx.NewParam[qt.Null[qt.TimeOfDay]]()))
+	}},
+	{"TimestamptzDateTimetz", 0, 0, func() qlx.Statement {
+		return qlx.Select(TimestamptzDateTimetz(qlx.NewParam[qt.Date](), qlx.NewParam[qt.TimeTZ]()))
+	}},
+	{"TimestamptzDateTimetzN", 0, 0, func() qlx.Statement {
+		return qlx.Select(TimestamptzDateTimetzN(qlx.NewParam[qt.Null[qt.Date]](), qlx.NewParam[qt.Null[qt.TimeTZ]]()))
 	}},
 	{"TimestamptzHash", 18, 0, func() qlx.Statement { return qlx.Select(TimestamptzHash(qlx.NewParam[time.Time]())) }},
 	{"TimestamptzHashN", 18, 0, func() qlx.Statement { return qlx.Select(TimestamptzHashN(qlx.NewParam[qt.Null[time.Time]]())) }},

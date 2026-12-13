@@ -251,7 +251,9 @@ type jsonParseNode struct {
 }
 
 func (n jsonParseNode) render(b *builder) {
-	b.need(PG17, "JSON()")
+	if n.unique {
+		b.need(PG17, "JSON(... WITH UNIQUE KEYS)")
+	}
 	if n.arg == nil {
 		b.fail(fmt.Errorf("%w: empty JSON() builder", ErrShape))
 		return
@@ -264,14 +266,15 @@ func (n jsonParseNode) render(b *builder) {
 	b.write(")")
 }
 
-// JSONParse is JSON(text): the text must be valid JSON; the result is json.
-//
-// Requires PostgreSQL 17.
+// JSONParse is JSON(text): parses text as json (uses the json(text) cast on
+// PostgreSQL 16 and the SQL/JSON JSON() constructor on 17+).
 func JSONParse(text Operand[string]) JSONParseBuilder {
 	return JSONParseBuilder{arg: ArgT(text, PgText).valueNode()}
 }
 
 // WithUniqueKeys rejects objects with duplicate keys.
+//
+// Requires PostgreSQL 17.
 func (j JSONParseBuilder) WithUniqueKeys() JSONParseBuilder { j.unique = true; return j }
 
 // Expr is the parsed value.

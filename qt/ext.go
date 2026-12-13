@@ -2,7 +2,9 @@ package qt
 
 import (
 	"database/sql/driver"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -19,7 +21,7 @@ func (v Vector) Value() (driver.Value, error) {
 	if v == nil {
 		return nil, nil
 	}
-	return formatFloats(v), nil
+	return formatFloats(v)
 }
 
 // Scan implements sql.Scanner.
@@ -75,9 +77,12 @@ type (
 )
 
 // LTree is an ltree label path, "Top.Science.Astronomy".
+// Array parameters ([]qt.LTree, []qt.LQuery) require pgxexec.Connect,
+// pgxexec.AfterConnect, or pgxexec.LoadTypes so the database array OIDs are known.
 type LTree string
 
-// LQuery is an ltree lquery pattern.
+// LQuery is an ltree lquery pattern. Passing []qt.LQuery (e.g. for ltree ?)
+// requires pgxexec.Connect, pgxexec.AfterConnect, or pgxexec.LoadTypes.
 type LQuery string
 
 // LTxtQuery is an ltree ltxtquery full-text pattern.
@@ -211,17 +216,23 @@ func textOf(src any) (string, bool, error) {
 	return "", false, fmt.Errorf("qt: cannot scan %T from an extension type", src)
 }
 
-func formatFloats(v []float32) string {
+func formatFloats(v []float32) (string, error) {
+	if len(v) == 0 {
+		return "", errors.New("qt: vector must have at least 1 dimension")
+	}
 	var b strings.Builder
 	b.WriteByte('[')
 	for i, f := range v {
+		if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
+			return "", fmt.Errorf("qt: vector element %d: non-finite value is not allowed in vector", i)
+		}
 		if i > 0 {
 			b.WriteByte(',')
 		}
 		b.WriteString(strconv.FormatFloat(float64(f), 'g', -1, 32))
 	}
 	b.WriteByte(']')
-	return b.String()
+	return b.String(), nil
 }
 
 func parseFloats(s string) ([]float32, error) {
@@ -231,18 +242,41 @@ func parseFloats(s string) ([]float32, error) {
 	}
 	inner := strings.TrimSpace(s[1 : len(s)-1])
 	if inner == "" {
-		return []float32{}, nil
+		return nil, errors.New("qt: vector: must have at least 1 dimension")
 	}
 	parts := strings.Split(inner, ",")
 	out := make([]float32, len(parts))
-	for i, p := range parts {
-		f, err := strconv.ParseFloat(strings.TrimSpace(p), 32)
+	for i, raw := range parts {
+		f, err := parseVectorFloat32(strings.TrimSpace(raw))
 		if err != nil {
 			return nil, fmt.Errorf("qt: vector element %d: %w", i, err)
 		}
-		out[i] = float32(f)
+		out[i] = f
 	}
 	return out, nil
+}
+
+func parseVectorFloat32(p string) (float32, error) {
+	if p == "" {
+		return 0, errors.New("empty element")
+	}
+	if strings.ContainsRune(p, '_') {
+		return 0, fmt.Errorf("underscores are not allowed in vector element %q", p)
+	}
+	cand := p
+	hexBody := strings.TrimPrefix(strings.TrimPrefix(p, "+"), "-")
+	if (strings.HasPrefix(hexBody, "0x") || strings.HasPrefix(hexBody, "0X")) && !strings.ContainsAny(hexBody, "pP") {
+		// pgvector parses via C strtof, which accepts hex floats without a 'p' exponent (e.g. 0x10).
+		cand += "p0"
+	}
+	f, err := strconv.ParseFloat(cand, 32)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("non-finite value %q is not allowed in vector", p)
+	}
+	return float32(f), nil
 }
 
 func sortStrings(s []string) {

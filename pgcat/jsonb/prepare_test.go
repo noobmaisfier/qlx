@@ -77,8 +77,8 @@ var wrapperCases = []wrapperCase{
 		return qlx.Select(qlx.CountAll()).From(JsonPopulateRecordset[int32](qlx.NewParam[int32](), qlx.NewParam[qt.JSONB[json.RawMessage]](), qlx.NewParam[bool]()).As("t", qlx.NewField[int32]("c")))
 	}},
 	{"JsonSend", 0, 0, func() qlx.Statement { return qlx.Select(JsonSend(qlx.NewParam[qt.JSONB[json.RawMessage]]())) }},
-	{"JsonStripNullsJson", 0, 18, func() qlx.Statement { return qlx.Select(JsonStripNullsJson(qlx.NewParam[qt.JSONB[json.RawMessage]]())) }},
-	{"JsonStripNullsJsonN", 0, 18, func() qlx.Statement {
+	{"JsonStripNullsJson", 0, 0, func() qlx.Statement { return qlx.Select(JsonStripNullsJson(qlx.NewParam[qt.JSONB[json.RawMessage]]())) }},
+	{"JsonStripNullsJsonN", 0, 0, func() qlx.Statement {
 		return qlx.Select(JsonStripNullsJsonN(qlx.NewParam[qt.Null[qt.JSONB[json.RawMessage]]]()))
 	}},
 	{"JsonStripNullsJsonBool", 18, 0, func() qlx.Statement {
@@ -256,10 +256,10 @@ var wrapperCases = []wrapperCase{
 	{"JsonbSetLax", 0, 0, func() qlx.Statement {
 		return qlx.Select(JsonbSetLax(qlx.NewParam[qt.JSONB[json.RawMessage]](), qlx.NewParam[[]string](), qlx.NewParam[qt.JSONB[json.RawMessage]](), qlx.NewParam[bool](), qlx.NewParam[string]()))
 	}},
-	{"JsonbStripNullsJsonb", 0, 18, func() qlx.Statement {
+	{"JsonbStripNullsJsonb", 0, 0, func() qlx.Statement {
 		return qlx.Select(JsonbStripNullsJsonb(qlx.NewParam[qt.JSONB[json.RawMessage]]()))
 	}},
-	{"JsonbStripNullsJsonbN", 0, 18, func() qlx.Statement {
+	{"JsonbStripNullsJsonbN", 0, 0, func() qlx.Statement {
 		return qlx.Select(JsonbStripNullsJsonbN(qlx.NewParam[qt.Null[qt.JSONB[json.RawMessage]]]()))
 	}},
 	{"JsonbStripNullsJsonbBool", 18, 0, func() qlx.Statement {

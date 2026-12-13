@@ -186,6 +186,8 @@ type SortSet[R any] struct {
 // Sorts declares the sorts over the row type R. A declaration that cannot work
 // panics, as regexp.MustCompile does: no sort, a duplicate name, a key that is
 // an expression, a key with no field in R or of another type, a nullable key.
+// Pass Tiebreak for non-unique sort keys (enforced statically by qlxvet V033);
+// Sorts without Tiebreak is accepted at runtime for already-unique sort keys.
 func Sorts[R any](opts ...Option) *SortSet[R] {
 	s, err := newSorts[R](opts)
 	if err != nil {

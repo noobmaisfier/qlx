@@ -658,6 +658,9 @@ func pgTypeName(v any) (string, bool) {
 // typedArg binds v and casts the placeholder to its natural PostgreSQL type.
 func (b *builder) typedArg(v any) {
 	b.arg(v)
+	if b.inline > 0 && inlineAlreadyCast(v) {
+		return
+	}
 	if t, ok := pgTypeName(v); ok {
 		b.write("::" + t)
 	}

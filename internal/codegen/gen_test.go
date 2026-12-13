@@ -86,8 +86,10 @@ func TestGenerateShape(t *testing.T) {
 	if strings.Contains(m, "func (i MemberInsert) Seq(") {
 		t.Error("identity ALWAYS column is settable")
 	}
-	if len(res.Warnings) > 0 {
-		t.Logf("warnings: %v", res.Warnings)
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "oid 2278") || strings.Contains(w, "pg_catalog.record") {
+			t.Errorf("spurious warning for procedure/OUT return type: %s", w)
+		}
 	}
 }
 

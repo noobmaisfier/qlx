@@ -179,3 +179,28 @@ func parenNeg(s string) string {
 	}
 	return s
 }
+
+func inlineAlreadyCast(v any) bool {
+	switch x := v.(type) {
+	case qt.Date, qt.Timestamptz, qt.LocalTime:
+		return true
+	case qt.Null[qt.Date]:
+		return x.Valid
+	case qt.Null[qt.Timestamptz]:
+		return x.Valid
+	case qt.Null[qt.LocalTime]:
+		return x.Valid
+	}
+	v = normalizeArg(v)
+	if v == nil {
+		return true
+	}
+	if _, ok := v.(time.Time); ok {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Array && rv.Len() == 16 && rv.Type().Elem().Kind() == reflect.Uint8 {
+		return true
+	}
+	return rv.Kind() == reflect.Float32 || rv.Kind() == reflect.Float64
+}

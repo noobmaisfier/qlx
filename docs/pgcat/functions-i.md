@@ -39,6 +39,8 @@
 | `num.Int4Sum` | `int4_sum(int8,int4)` | `int8` | all | immutable, may return NULL |
 | `num.Int4inc` | `int4inc(int4)` | `int4` | all | immutable |
 | `num.Int4larger` | `int4larger(int4,int4)` | `int4` | all | immutable |
+| `ranges.Int4multirange` | `int4multirange()` | `int4multirange` | all | immutable |
+| `ranges.Int4multirangeInt4rangeArray` | `int4multirange(_int4range)` | `int4multirange` | all | immutable |
 | `ranges.Int4rangeInt4Int4` | `int4range(int4,int4)` | `int4range` | all | immutable, may return NULL |
 | `ranges.Int4rangeInt4Int4Text` | `int4range(int4,int4,text)` | `int4range` | all | immutable, may return NULL |
 | `ranges.Int4rangeCanonical` | `int4range_canonical(int4range)` | `int4range` | all | immutable |
@@ -52,6 +54,8 @@
 | `num.Int8incAny` | `int8inc_any(int8,any)` | `int8` | all | immutable |
 | `num.Int8incFloat8Float8` | `int8inc_float8_float8(int8,float8,float8)` | `int8` | all | immutable |
 | `num.Int8larger` | `int8larger(int8,int8)` | `int8` | all | immutable |
+| `ranges.Int8multirange` | `int8multirange()` | `int8multirange` | all | immutable |
+| `ranges.Int8multirangeInt8rangeArray` | `int8multirange(_int8range)` | `int8multirange` | all | immutable |
 | `ranges.Int8rangeInt8Int8` | `int8range(int8,int8)` | `int8range` | all | immutable, may return NULL |
 | `ranges.Int8rangeInt8Int8Text` | `int8range(int8,int8,text)` | `int8range` | all | immutable, may return NULL |
 | `ranges.Int8rangeCanonical` | `int8range_canonical(int8range)` | `int8range` | all | immutable |

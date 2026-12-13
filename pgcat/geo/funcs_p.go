@@ -23,6 +23,16 @@ func PcloseN(a1 qlx.Operand[qt.Null[qt.Path]]) qlx.Expr[qt.Null[qt.Path]] {
 	return qlx.FuncCall[qt.Null[qt.Path]]("pg_catalog", "pclose", qlx.ArgT(a1, pgPath))
 }
 
+// Point calls pg_catalog.point(float8, float8).
+func Point(a1 qlx.Operand[float64], a2 qlx.Operand[float64]) qlx.Expr[qt.Point] {
+	return qlx.FuncCall[qt.Point]("pg_catalog", "point", qlx.ArgT(a1, pgFloat8), qlx.ArgT(a2, pgFloat8))
+}
+
+// PointN calls pg_catalog.point(float8, float8). Arguments may be NULL; the result is NULL if any is.
+func PointN(a1 qlx.Operand[qt.Null[float64]], a2 qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[qt.Point]] {
+	return qlx.FuncCall[qt.Null[qt.Point]]("pg_catalog", "point", qlx.ArgT(a1, pgFloat8), qlx.ArgT(a2, pgFloat8))
+}
+
 // PointSend calls pg_catalog.point_send(point).
 func PointSend(a1 qlx.Operand[qt.Point]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("pg_catalog", "point_send", qlx.ArgT(a1, pgPoint))
@@ -191,6 +201,16 @@ func PolySameN(a1 qlx.Operand[qt.Null[qt.Polygon]], a2 qlx.Operand[qt.Null[qt.Po
 // PolySend calls pg_catalog.poly_send(polygon).
 func PolySend(a1 qlx.Operand[qt.Polygon]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("pg_catalog", "poly_send", qlx.ArgT(a1, pgPolygon))
+}
+
+// Polygon calls pg_catalog.polygon(int4, circle).
+func Polygon(a1 qlx.Operand[int32], a2 qlx.Operand[qt.Circle]) qlx.Expr[qt.Polygon] {
+	return qlx.FuncCall[qt.Polygon]("pg_catalog", "polygon", qlx.ArgT(a1, pgInt4), qlx.ArgT(a2, pgCircle))
+}
+
+// PolygonN calls pg_catalog.polygon(int4, circle). Arguments may be NULL; the result is NULL if any is.
+func PolygonN(a1 qlx.Operand[qt.Null[int32]], a2 qlx.Operand[qt.Null[qt.Circle]]) qlx.Expr[qt.Null[qt.Polygon]] {
+	return qlx.FuncCall[qt.Null[qt.Polygon]]("pg_catalog", "polygon", qlx.ArgT(a1, pgInt4), qlx.ArgT(a2, pgCircle))
 }
 
 // Popen calls pg_catalog.popen(path).

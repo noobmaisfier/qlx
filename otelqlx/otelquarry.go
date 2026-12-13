@@ -95,6 +95,9 @@ func New(opts ...Option) (*Instrumentation, error) {
 
 // Observe has the signature of pgxexec.Observer.
 func (i *Instrumentation) Observe(ctx context.Context, sql string, took time.Duration, err error) {
+	if i == nil || i.tracer == nil || i.duration == nil {
+		return
+	}
 	if took < 0 {
 		took = 0
 	}

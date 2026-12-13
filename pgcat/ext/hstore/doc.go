@@ -2,4 +2,6 @@
 
 // Package hstore wraps the functions and operators of the PostgreSQL extension hstore (schema public).
 // Generated from a server where the extension is installed.
+//
+// nil is NULL.
 package hstore

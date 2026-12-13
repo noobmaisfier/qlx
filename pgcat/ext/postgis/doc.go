@@ -2,4 +2,6 @@
 
 // Package postgis wraps the functions and operators of the PostgreSQL extension postgis (schema public).
 // Generated from a server where the extension is installed.
+//
+// targets PostGIS 3.7.0; values are extended well-known binary in hex; internal _st_* wrappers sort before public st_* wrappers (suffixed 2, e.g. StWithinGeometryGeometry2) — prefer public st_* wrappers or qext/postgis so spatial indexes apply.
 package postgis

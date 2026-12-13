@@ -183,7 +183,6 @@ func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, 
 	b.slots = b.slots[:0]
 	b.h1, b.h2 = hashSeed1, hashSeed2
 	b.scopes, b.windows, b.noWindow, b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.winCall, b.inline = b.scopes[:0], nil, 0, nil, nil, 0, false, false, 0
-	b.distinctOn = 0
 	b.noAgg, b.excluded = 0, 0
 	s.render(b)
 	key := shapeKey{b.version, b.h1, b.h2}

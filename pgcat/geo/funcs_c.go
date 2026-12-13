@@ -28,6 +28,16 @@ func CenterCircleN(a1 qlx.Operand[qt.Null[qt.Circle]]) qlx.Expr[qt.Null[qt.Point
 	return qlx.FuncCall[qt.Null[qt.Point]]("pg_catalog", "center", qlx.ArgT(a1, pgCircle))
 }
 
+// Circle calls pg_catalog.circle(point, float8).
+func Circle(a1 qlx.Operand[qt.Point], a2 qlx.Operand[float64]) qlx.Expr[qt.Circle] {
+	return qlx.FuncCall[qt.Circle]("pg_catalog", "circle", qlx.ArgT(a1, pgPoint), qlx.ArgT(a2, pgFloat8))
+}
+
+// CircleN calls pg_catalog.circle(point, float8). Arguments may be NULL; the result is NULL if any is.
+func CircleN(a1 qlx.Operand[qt.Null[qt.Point]], a2 qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[qt.Circle]] {
+	return qlx.FuncCall[qt.Null[qt.Circle]]("pg_catalog", "circle", qlx.ArgT(a1, pgPoint), qlx.ArgT(a2, pgFloat8))
+}
+
 // CircleSend calls pg_catalog.circle_send(circle).
 func CircleSend(a1 qlx.Operand[qt.Circle]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("pg_catalog", "circle_send", qlx.ArgT(a1, pgCircle))

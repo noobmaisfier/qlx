@@ -152,6 +152,116 @@ func (s *Schema) TypeByOID(oid uint32) (Type, bool) {
 	return Type{}, false
 }
 
+// TableDrift lists column, constraint, primary-key, kind and updatability
+// differences between two versions of the same table (locked vs live).
+func TableDrift(lock, live Table) []string {
+	var diffs []string
+	if lock.Kind != live.Kind {
+		diffs = append(diffs, fmt.Sprintf("kind %s -> %s", lock.Kind, live.Kind))
+	}
+	if lock.Updatable != live.Updatable {
+		diffs = append(diffs, fmt.Sprintf("updatable %d -> %d", lock.Updatable, live.Updatable))
+	}
+	if !slices.Equal(lock.PrimaryKey, live.PrimaryKey) {
+		diffs = append(diffs, fmt.Sprintf("primary_key %v -> %v", lock.PrimaryKey, live.PrimaryKey))
+	}
+	lockCols := make(map[string]Column, len(lock.Columns))
+	for _, c := range lock.Columns {
+		lockCols[c.Name] = c
+	}
+	liveCols := make(map[string]Column, len(live.Columns))
+	for _, c := range live.Columns {
+		liveCols[c.Name] = c
+	}
+	var colNames []string
+	for name := range lockCols {
+		colNames = append(colNames, name)
+	}
+	for name := range liveCols {
+		if _, ok := lockCols[name]; !ok {
+			colNames = append(colNames, name)
+		}
+	}
+	sort.Strings(colNames)
+	orderSame := len(lock.Columns) == len(live.Columns)
+	if orderSame {
+		for i := range lock.Columns {
+			if lock.Columns[i].Name != live.Columns[i].Name {
+				orderSame = false
+				break
+			}
+		}
+	}
+	for _, name := range colNames {
+		a, okA := lockCols[name]
+		b, okB := liveCols[name]
+		switch {
+		case !okB:
+			diffs = append(diffs, fmt.Sprintf("column %q removed", name))
+		case !okA:
+			diffs = append(diffs, fmt.Sprintf("column %q added (%s)", name, b.TypeName))
+		default:
+			var ch []string
+			if a.TypeName != b.TypeName {
+				ch = append(ch, fmt.Sprintf("type %s -> %s", a.TypeName, b.TypeName))
+			}
+			if a.NotNull != b.NotNull {
+				ch = append(ch, fmt.Sprintf("not_null %t -> %t", a.NotNull, b.NotNull))
+			}
+			if a.HasDefault != b.HasDefault {
+				ch = append(ch, fmt.Sprintf("has_default %t -> %t", a.HasDefault, b.HasDefault))
+			}
+			if a.Identity != b.Identity {
+				ch = append(ch, fmt.Sprintf("identity %q -> %q", a.Identity, b.Identity))
+			}
+			if a.Generated != b.Generated {
+				ch = append(ch, fmt.Sprintf("generated %q -> %q", a.Generated, b.Generated))
+			}
+			if a.Updatable != b.Updatable {
+				ch = append(ch, fmt.Sprintf("updatable %t -> %t", a.Updatable, b.Updatable))
+			}
+			if len(ch) > 0 {
+				diffs = append(diffs, fmt.Sprintf("column %q (%s)", name, strings.Join(ch, ", ")))
+			}
+		}
+	}
+	if !orderSame && len(lock.Columns) == len(live.Columns) && len(diffs) == 0 {
+		diffs = append(diffs, "column order changed")
+	}
+	lockCons := make(map[string]Constraint, len(lock.Constraints))
+	for _, c := range lock.Constraints {
+		lockCons[c.Name] = c
+	}
+	liveCons := make(map[string]Constraint, len(live.Constraints))
+	for _, c := range live.Constraints {
+		liveCons[c.Name] = c
+	}
+	var conNames []string
+	for name := range lockCons {
+		conNames = append(conNames, name)
+	}
+	for name := range liveCons {
+		if _, ok := lockCons[name]; !ok {
+			conNames = append(conNames, name)
+		}
+	}
+	sort.Strings(conNames)
+	for _, name := range conNames {
+		a, okA := lockCons[name]
+		b, okB := liveCons[name]
+		switch {
+		case !okB:
+			diffs = append(diffs, fmt.Sprintf("constraint %q removed", name))
+		case !okA:
+			diffs = append(diffs, fmt.Sprintf("constraint %q added", name))
+		case a.Type != b.Type || !slices.Equal(a.Columns, b.Columns) ||
+			a.RefSchema != b.RefSchema || a.RefTable != b.RefTable || !slices.Equal(a.RefColumns, b.RefColumns):
+			diffs = append(diffs, fmt.Sprintf("constraint %q changed", name))
+		}
+	}
+	return diffs
+}
+
 // EnumDrift lists the enums whose labels differ between a lock schema and
 // a live schema, keyed by schema-qualified enum name. Table fingerprints
 // cover the labels of enums used by columns through their whole type graph

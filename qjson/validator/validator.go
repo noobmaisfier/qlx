@@ -187,6 +187,9 @@ func RegisterOpts(v *validator.Validate, sample any) error {
 // SetMessageFunc replaces the message of every FieldError. It returns v so it
 // can be chained.
 func (v *Validator) SetMessageFunc(fn func(validator.FieldError) string) *Validator {
+	if v == nil {
+		return nil
+	}
 	v.mu.Lock()
 	v.msg = fn
 	v.mu.Unlock()
@@ -194,7 +197,12 @@ func (v *Validator) SetMessageFunc(fn func(validator.FieldError) string) *Valida
 }
 
 // Raw returns the underlying validator, for rules this package does not wrap.
-func (v *Validator) Raw() *validator.Validate { return v.v }
+func (v *Validator) Raw() *validator.Validate {
+	if v == nil {
+		return nil
+	}
+	return v.v
+}
 
 // DefaultMessage is the message of a FieldError when SetMessageFunc was not
 // called. It names the rule and its parameter rather than repeating the field.

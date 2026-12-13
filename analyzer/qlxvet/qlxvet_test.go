@@ -55,10 +55,10 @@ func TestAuditDeduplicatesTwoLineIgnore(t *testing.T) {
 	}
 }
 
-// TestDistinctOnWindowTargets runs the DISTINCT ON window gate below
-// PostgreSQL 18, where the server rejects window functions there.
+// TestDistinctOnWindowTargets verifies window functions in DISTINCT ON are
+// accepted on targets back to PostgreSQL 16.
 func TestDistinctOnWindowTargets(t *testing.T) {
-	if err := qlxvet.Analyzer.Flags.Set("targets", "17"); err != nil {
+	if err := qlxvet.Analyzer.Flags.Set("targets", "16"); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {

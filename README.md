@@ -356,9 +356,9 @@ items, err := client.All[ItemMatch](ctx,
 
 ```sql
 SELECT "items"."id", "items"."title",
-       "items"."embedding" <=> $1 AS "cosine_distance"
+       ("items"."embedding" OPERATOR("public".<=>) CAST($1 AS "public"."vector")) AS "cosine_distance"
 FROM "public"."items"
-ORDER BY "items"."embedding" <=> $2 ASC LIMIT $3
+ORDER BY ("items"."embedding" OPERATOR("public".<=>) CAST($2 AS "public"."vector")) ASC LIMIT $3
 ```
 
 Operators include `<=>` (cosine distance, `OpLtEqGt`), `<->` (L2 distance, `OpLtMinusGt`), and `<#>` (negative inner product, `OpLtHashGt`). `qt.HalfVector` (FP16) and `qt.SparseVector` are also supported.
@@ -411,21 +411,27 @@ articles, err := client.All[ArticleRow](ctx,
   indexed expression.
 - **pgvector.** `pgvector.Cosine(Items.Embedding, target)` (and `L2`, `L1`,
   `NegativeInnerProduct`) uses the operator, never `*_distance`, so an
-  HNSW/IVFFlat index applies. Smaller is closer for all four; order ascending.
-  `SetEfSearch(100)` and `SetProbes(10)` are transaction-local.
+  HNSW/IVFFlat index applies, and returns NULL-safe `qlx.Expr[qt.Null[float64]]`.
+  Smaller is closer for all four; order ascending.
+  `SetEfSearch(100)` and `SetProbes(10)` are transaction-local. `pgxexec.Connect`
+  (`LoadTypes`) registers `vector` in both binary (`CopyIn`) and text form plus
+  `[]qt.Vector` for `= ANY`.
 - **pg_trgm.** `trgm.Similar(Users.Name, "jon")` is `name % $1`;
   `WordSimilar` is `$1 <% name`, better for a short query against long text.
   `Similar` and `WordSimilar` can use a GIN or GiST trigram index; `Distance`
   (`<->`) needs a GiST index (GIN cannot answer nearest-neighbour order).
   `Similarity` is for display only. Thresholds are set with
   `SetSimilarityThreshold(0.4)` / `SetWordSimilarityThreshold(0.5)`.
-- **PostGIS.** These helpers work on `geography`: distances are metres on the
-  spheroid, `Point(lon, lat)` takes longitude first, and `WithinMeters` uses the
-  public `st_dwithin` (not the internal `_st_dwithin`), so a GIST index applies.
+- **PostGIS.** Targets PostGIS 3.7.0. `qext/postgis` helpers work on `geography`:
+  distances are metres on the spheroid, `Point(lon, lat)` takes longitude first,
+  and `WithinMeters` uses the public `st_dwithin` (not internal `_st_dwithin`),
+  so a GIST index applies (`pgcat/ext/postgis` exposes `_st_*` before `st_*`,
+  so public wrappers carry a `2` suffix such as `StWithinGeometryGeometry2`).
   `GeoJSON(col, 6)` limits the output to six decimals.
 - **ltree.** `IsDescendant(path, of)` is `path <@ of`; `IsAncestor` is `@>`;
   `Matches(path, "*.physics.*")` casts the query to `lquery`; `Depth` is
-  `nlevel(path)`.
+  `nlevel(path)`. Array parameters (`[]qt.LQuery`, `[]qt.LTree`, e.g. for `?`)
+  require `pgxexec.Connect`, `AfterConnect`, or `LoadTypes`.
 - **hstore.** `Get` returns `qt.Null[string]` (NULL when the key is missing);
   `HasKey`, `Contains` and `Merge` map to `exist`, `@>` and `||` (`b` wins on a
   duplicate key).

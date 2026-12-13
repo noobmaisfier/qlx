@@ -65,5 +65,5 @@ func (c *Client) Exec(ctx context.Context, st qlx.Statement, binds ...qlx.Bindin
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return c.db.Exec(ctx, sql, args...)
+	return c.db.Exec(ctx, sql, withExecArgs(sql, args)...)
 }

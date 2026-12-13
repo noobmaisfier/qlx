@@ -8,7 +8,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -16,9 +18,15 @@ import (
 	"github.com/noobmaisfier/qlx/qt"
 )
 
+var (
+	registeredRangeMapsMu sync.Mutex
+	registeredRangeMaps   = map[weak.Pointer[pgtype.Map]]struct{}{}
+)
+
 // RegisterRangeTypes teaches a pgx type map to encode and decode qt.Range[T]
 // and qt.Multirange[T] for every standard range and multirange type the map
-// knows (int4range, tstzrange, daterange, ...). Custom range types defined
+// knows (int4range, tstzrange, daterange, ...). It is idempotent per map. Custom
+// range types defined
 // in the database are registered (with wrapped codecs) by LoadTypes; a
 // custom codec registered by hand keeps its own codec unless LoadTypes
 // wraps it on an already-registered OID. It rides on pgx's own RangeCodec:
@@ -34,6 +42,23 @@ import (
 // MultirangeSetter/Getter interfaces; the scan/encode tests in this package
 // cover both formats, including qt.Null forms.
 func RegisterRangeTypes(m *pgtype.Map) {
+	if m == nil {
+		return
+	}
+	wp := weak.Make(m)
+	registeredRangeMapsMu.Lock()
+	if _, ok := registeredRangeMaps[wp]; ok {
+		registeredRangeMapsMu.Unlock()
+		return
+	}
+	for k := range registeredRangeMaps {
+		if k.Value() == nil {
+			delete(registeredRangeMaps, k)
+		}
+	}
+	registeredRangeMaps[wp] = struct{}{}
+	registeredRangeMapsMu.Unlock()
+
 	registerCatalogTypes(m)
 	registerRangeCodecs(m)
 	m.TryWrapEncodePlanFuncs = append([]pgtype.TryWrapEncodePlanFunc{

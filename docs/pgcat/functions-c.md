@@ -41,6 +41,7 @@
 | `text.CharacterLengthText` | `character_length(text)` | `int4` | all | immutable |
 | `text.Chr` | `chr(int4)` | `text` | all | immutable |
 | `network.CidrSend` | `cidr_send(cidr)` | `bytea` | all | immutable |
+| `geo.Circle` | `circle(point,float8)` | `circle` | all | immutable |
 | `geo.CircleSend` | `circle_send(circle)` | `bytea` | all | immutable |
 | `datetime.ClockTimestamp` | `clock_timestamp()` | `timestamptz` | all | volatile |
 | `geo.CloseLs` | `close_ls(line,lseg)` | `point` | all | immutable |

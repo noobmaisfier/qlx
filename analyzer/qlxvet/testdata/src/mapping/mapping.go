@@ -370,3 +370,25 @@ func reviewAliasAndBranch(cond bool) {
 	}
 	pgxexec.One[UserRow](nil, nil, sel) // fine: exclusive branches do not collide in V013 and sel stays mapped
 }
+
+type TwoTextRow struct {
+	Email string
+	Tier  string
+}
+
+func (r *TwoTextRow) ScanTargets() []any { return []any{&r.Email, &r.Tier} } // want ScanTargets:"row Email,Tier"
+
+var pkgColsReassigned = q.Cols(Users.Email, Users.Tier)
+var pkgColsInitOnly q.ColList
+
+func init() {
+	pkgColsInitOnly = q.Cols(Users.Tier, Users.Email)
+}
+
+func reassignedPackageCols() {
+	pgxexec.All[TwoTextRow](nil, nil, q.Select(pkgColsInitOnly.Select()...).From(Users)) // want `V018 column tier \(position 1\) matches field TwoTextRow.Tier \(position 2\)`
+	pkgColsReassigned = q.Cols(Users.Tier, Users.Email)
+	pgxexec.All[TwoTextRow](nil, nil, q.Select(pkgColsReassigned.Select()...).From(Users)) // want `V018 column tier \(position 1\) matches field TwoTextRow.Tier \(position 2\)`
+	pkgColsReassigned = q.Cols(Users.Email, Users.Tier)
+	pgxexec.All[TwoTextRow](nil, nil, q.Select(pkgColsReassigned.Select()...).From(Users)) // fine
+}

@@ -8,6 +8,16 @@ import (
 	"github.com/noobmaisfier/qlx/qt"
 )
 
+// Int4multirange calls pg_catalog.int4multirange().
+func Int4multirange() qlx.Expr[qt.Multirange[int32]] {
+	return qlx.FuncCall[qt.Multirange[int32]]("pg_catalog", "int4multirange")
+}
+
+// Int4multirangeInt4rangeArray calls pg_catalog.int4multirange(_int4range).
+func Int4multirangeInt4rangeArray(rest ...qlx.Operand[qt.Range[int32]]) qlx.Expr[qt.Multirange[int32]] {
+	return qlx.FuncCall[qt.Multirange[int32]]("pg_catalog", "int4multirange", append([]qlx.Value{}, qlx.ArgsT(rest, pgInt4range)...)...)
+}
+
 // Int4rangeCanonical calls pg_catalog.int4range_canonical(int4range).
 func Int4rangeCanonical(a1 qlx.Operand[qt.Range[int32]]) qlx.Expr[qt.Range[int32]] {
 	return qlx.FuncCall[qt.Range[int32]]("pg_catalog", "int4range_canonical", qlx.ArgT(a1, pgInt4range))
@@ -26,6 +36,16 @@ func Int4rangeInt4Int4(a1 qlx.Operand[int32], a2 qlx.Operand[int32]) qlx.Expr[qt
 // Int4rangeInt4Int4Text calls pg_catalog.int4range(int4, int4, text).
 func Int4rangeInt4Int4Text(a1 qlx.Operand[int32], a2 qlx.Operand[int32], a3 qlx.Operand[string]) qlx.Expr[qt.Null[qt.Range[int32]]] {
 	return qlx.FuncCall[qt.Null[qt.Range[int32]]]("pg_catalog", "int4range", qlx.ArgT(a1, pgInt4), qlx.ArgT(a2, pgInt4), qlx.ArgT(a3, pgText))
+}
+
+// Int8multirange calls pg_catalog.int8multirange().
+func Int8multirange() qlx.Expr[qt.Multirange[int64]] {
+	return qlx.FuncCall[qt.Multirange[int64]]("pg_catalog", "int8multirange")
+}
+
+// Int8multirangeInt8rangeArray calls pg_catalog.int8multirange(_int8range).
+func Int8multirangeInt8rangeArray(rest ...qlx.Operand[qt.Range[int64]]) qlx.Expr[qt.Multirange[int64]] {
+	return qlx.FuncCall[qt.Multirange[int64]]("pg_catalog", "int8multirange", append([]qlx.Value{}, qlx.ArgsT(rest, pgInt8range)...)...)
 }
 
 // Int8rangeCanonical calls pg_catalog.int8range_canonical(int8range).

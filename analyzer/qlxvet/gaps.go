@@ -203,21 +203,6 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 		}
 	case fn.Name() == "SearchOrder" && recvName(fn) == "CTE", fn.Name() == "CycleMark" && recvName(fn) == "CTE":
 		c.cteClause(call, fn.Name())
-	case fn.Name() == "DistinctOn" && recvName(fn) == "SelectQuery":
-		// PostgreSQL 18 allows window functions in DISTINCT ON, so they are
-		// not in noWindowMethods; below 18 the server rejects them, which
-		// needsVersion reports against -targets (V009), silent at 18+.
-		for _, a := range call.Args {
-			c.walkOuter(a, func(n ast.Node) {
-				ce, ok := n.(*ast.CallExpr)
-				if !ok {
-					return
-				}
-				if f := c.callee(ce); f != nil && f.Name() == "Over" && recvName(f) != "" {
-					c.needsVersion(ce, "window functions in DISTINCT ON", 18)
-				}
-			})
-		}
 	case recvName(fn) != "" && (noWindowMethods[fn.Name()] || (recvName(fn) == "WindowSpec" && fn.Name() == "OrderBy")):
 		clause := strings.ToUpper(fn.Name())
 		for _, a := range call.Args {

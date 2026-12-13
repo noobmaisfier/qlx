@@ -60,6 +60,12 @@ var wrapperCases = []wrapperCase{
 		return qlx.Select(HstoreHashExtended(qlx.NewParam[qt.Hstore](), qlx.NewParam[int64]()))
 	}},
 	{"HstoreSend", 0, 0, func() qlx.Statement { return qlx.Select(HstoreSend(qlx.NewParam[qt.Hstore]())) }},
+	{"HstoreTextArrayTextArray", 0, 0, func() qlx.Statement {
+		return qlx.Select(HstoreTextArrayTextArray(qlx.NewParam[[]string](), qlx.NewParam[[]string]()))
+	}},
+	{"HstoreTextText", 0, 0, func() qlx.Statement {
+		return qlx.Select(HstoreTextText(qlx.NewParam[string](), qlx.NewParam[string]()))
+	}},
 	{"HstoreToJson", 0, 0, func() qlx.Statement { return qlx.Select(HstoreToJson(qlx.NewParam[qt.Hstore]())) }},
 	{"HstoreToJsonLoose", 0, 0, func() qlx.Statement { return qlx.Select(HstoreToJsonLoose(qlx.NewParam[qt.Hstore]())) }},
 	{"HstoreToJsonb", 0, 0, func() qlx.Statement { return qlx.Select(HstoreToJsonb(qlx.NewParam[qt.Hstore]())) }},

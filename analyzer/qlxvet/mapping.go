@@ -259,6 +259,9 @@ func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item,
 	case *ast.Ident, *ast.SelectorExpr:
 		if id := identOf(x); id != nil {
 			obj := c.pass.TypesInfo.Uses[id]
+			if localInit, localExt, ok := c.localVarStateAt(x.Pos(), obj); ok {
+				return c.selectItemsExtra(localInit, depth+1, append(append([]link{}, localExt...), extra...))
+			}
 			withExt := append(append([]link{}, c.extensionLinks(obj)...), extra...)
 			if init := c.pkgVarInit(obj); init != nil && !c.selReassigned(obj) {
 				return c.selectItemsExtra(init, depth+1, withExt)
@@ -329,6 +332,9 @@ func (c *checker) resolveColsExpr(e ast.Expr, depth int) ([]ast.Expr, bool) {
 	case *ast.Ident, *ast.SelectorExpr:
 		if id := identOf(x); id != nil {
 			obj := c.pass.TypesInfo.Uses[id]
+			if localInit, _, ok := c.localVarStateAt(x.Pos(), obj); ok {
+				return c.resolveColsExpr(localInit, depth+1)
+			}
 			if init := c.pkgVarInit(obj); init != nil && !c.selReassigned(obj) {
 				return c.resolveColsExpr(init, depth+1)
 			}
@@ -423,6 +429,157 @@ func (c *checker) extendsSelf(e ast.Expr, obj types.Object) bool {
 	}
 }
 
+// localVarStateAt resolves the unconditional assignment to obj preceding usePos
+// inside the innermost enclosing function body. When a variable (including a
+// package-level variable) is reassigned sequentially in the same function, V018
+// sees the active RHS rather than silently disabling the check.
+func (c *checker) localVarStateAt(usePos token.Pos, obj types.Object) (ast.Expr, []link, bool) {
+	if obj == nil || !usePos.IsValid() {
+		return nil, nil, false
+	}
+	body := c.enclosingFuncBody(usePos)
+	if body == nil {
+		return nil, nil, false
+	}
+	var curExpr ast.Expr
+	var curExt []link
+	var hasExpr, ambiguous bool
+
+	writesObjOrAddr := func(n ast.Node) bool {
+		bad := false
+		ast.Inspect(n, func(sub ast.Node) bool {
+			if sub == nil || bad {
+				return false
+			}
+			switch s := sub.(type) {
+			case *ast.AssignStmt:
+				for _, l := range s.Lhs {
+					if id, ok := ast.Unparen(l).(*ast.Ident); ok && c.pass.TypesInfo.Uses[id] == obj {
+						bad = true
+						return false
+					}
+				}
+			case *ast.UnaryExpr:
+				if s.Op == token.AND {
+					if id, ok := ast.Unparen(s.X).(*ast.Ident); ok && c.pass.TypesInfo.Uses[id] == obj {
+						bad = true
+						return false
+					}
+				}
+			}
+			return true
+		})
+		return bad
+	}
+
+	var scanStmts func(stmts []ast.Stmt)
+	scanStmts = func(stmts []ast.Stmt) {
+		for _, st := range stmts {
+			if st == nil || st.Pos() > usePos {
+				return
+			}
+			if st.Pos() <= usePos && usePos <= st.End() {
+				switch s := st.(type) {
+				case *ast.BlockStmt:
+					scanStmts(s.List)
+				case *ast.IfStmt:
+					if s.Init != nil && s.Init.End() < usePos {
+						scanStmts([]ast.Stmt{s.Init})
+					}
+					if s.Body != nil && s.Body.Pos() <= usePos && usePos <= s.Body.End() {
+						scanStmts(s.Body.List)
+					} else if s.Else != nil && s.Else.Pos() <= usePos && usePos <= s.Else.End() {
+						scanStmts([]ast.Stmt{s.Else})
+					}
+				}
+				return
+			}
+			// Statement ends strictly before usePos.
+			switch s := st.(type) {
+			case *ast.AssignStmt:
+				if writesObjOrAddr(s) {
+					matched := false
+					for i, l := range s.Lhs {
+						id, ok := ast.Unparen(l).(*ast.Ident)
+						if !ok {
+							continue
+						}
+						isTarget := c.pass.TypesInfo.Uses[id] == obj || (s.Tok == token.DEFINE && c.pass.TypesInfo.Defs[id] == obj)
+						if isTarget && len(s.Lhs) == len(s.Rhs) {
+							matched = true
+							rhs := s.Rhs[i]
+							if s.Tok == token.ASSIGN && c.extendsSelf(rhs, obj) && !ambiguous {
+								curExt = append(curExt, c.selfChainLinks(rhs, obj)...)
+							} else {
+								curExpr = rhs
+								curExt = nil
+								hasExpr = true
+								ambiguous = false
+							}
+						}
+					}
+					if !matched {
+						curExpr, curExt, hasExpr, ambiguous = nil, nil, false, true
+					}
+				}
+			case *ast.DeclStmt:
+				if gd, ok := s.Decl.(*ast.GenDecl); ok {
+					for _, sp := range gd.Specs {
+						if vs, ok := sp.(*ast.ValueSpec); ok && len(vs.Names) == len(vs.Values) {
+							for i, n := range vs.Names {
+								if c.pass.TypesInfo.Defs[n] == obj {
+									curExpr, curExt, hasExpr, ambiguous = vs.Values[i], nil, true, false
+								}
+							}
+						}
+					}
+				}
+			case *ast.BlockStmt:
+				scanStmts(s.List)
+			default:
+				if writesObjOrAddr(st) {
+					curExpr, curExt, hasExpr, ambiguous = nil, nil, false, true
+				}
+			}
+		}
+	}
+	scanStmts(body.List)
+	if ambiguous || !hasExpr || curExpr == nil {
+		return nil, nil, false
+	}
+	return curExpr, curExt, true
+}
+
+func (c *checker) enclosingFuncBody(pos token.Pos) *ast.BlockStmt {
+	var best *ast.BlockStmt
+	var bestSpan token.Pos
+	for _, f := range c.pass.Files {
+		if pos < f.Pos() || pos > f.End() {
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil || pos < n.Pos() || pos > n.End() {
+				return false
+			}
+			var body *ast.BlockStmt
+			switch fn := n.(type) {
+			case *ast.FuncDecl:
+				body = fn.Body
+			case *ast.FuncLit:
+				body = fn.Body
+			}
+			if body != nil && body.Pos() <= pos && pos <= body.End() {
+				span := body.End() - body.Pos()
+				if best == nil || span < bestSpan {
+					best, bestSpan = body, span
+				}
+			}
+			return true
+		})
+	}
+	return best
+}
+
 func (c *checker) indexSelectVars() {
 	if c.selInit != nil {
 		return
@@ -432,6 +589,9 @@ func (c *checker) indexSelectVars() {
 	c.selBad = map[types.Object]bool{}
 	type scopeDepth struct{ branch, fn int }
 	declDepth := map[types.Object]scopeDepth{}
+	initAssigns := map[types.Object]int{}
+	hasValueSpecInit := map[types.Object]bool{}
+	inInit := false
 	for _, f := range c.pass.Files {
 		var depth scopeDepth
 		var walk func(ast.Node)
@@ -440,6 +600,14 @@ func (c *checker) indexSelectVars() {
 				return
 			}
 			switch n := n.(type) {
+			case *ast.FuncDecl:
+				prev := inInit
+				inInit = n.Recv == nil && n.Name != nil && n.Name.Name == "init"
+				if n.Body != nil {
+					walk(n.Body)
+				}
+				inInit = prev
+				return
 			case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.ForStmt, *ast.RangeStmt:
 				if rs, ok := n.(*ast.RangeStmt); ok {
 					for _, e := range []ast.Expr{rs.Key, rs.Value} {
@@ -477,6 +645,7 @@ func (c *checker) indexSelectVars() {
 						if o := c.pass.TypesInfo.Defs[id]; o != nil {
 							c.selInit[o] = n.Values[i]
 							declDepth[o] = depth
+							hasValueSpecInit[o] = true
 						}
 					}
 				}
@@ -504,6 +673,16 @@ func (c *checker) indexSelectVars() {
 							c.selExt[o] = append(c.selExt[o], c.selfChainLinks(n.Rhs[i], o)...)
 						}
 						continue
+					}
+					if inInit && depth.branch == 0 && depth.fn == 0 && n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) && !hasValueSpecInit[o] {
+						if v, ok := o.(*types.Var); ok && v.Pkg() == c.pass.Pkg && v.Parent() == c.pass.Pkg.Scope() {
+							initAssigns[o]++
+							if initAssigns[o] == 1 {
+								c.selInit[o] = n.Rhs[i]
+								declDepth[o] = depth
+								continue
+							}
+						}
 					}
 					c.selBad[o] = true
 				}

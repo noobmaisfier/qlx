@@ -593,12 +593,6 @@ func (n winNode) render(b *builder) {
 		b.fail(fmt.Errorf("%w: window function %s not allowed inside an aggregate", ErrShape, n.call.name))
 		return
 	}
-	if b.distinctOn > 0 {
-		// PostgreSQL accepts window functions in DISTINCT ON only from
-		// PG18; the analyzer gates written source, this gates built
-		// queries at render time.
-		b.need(PG18, "window functions in DISTINCT ON")
-	}
 	b.winCall = true
 	n.call.render(b)
 	b.winCall = false

@@ -14,6 +14,10 @@ var (
 	pgBoxArr     = qlx.ArrayOf(pgBox)
 	pgCircle     = qlx.NewPgType[qt.Circle]("pg_catalog", "circle")
 	pgCircleArr  = qlx.ArrayOf(pgCircle)
+	pgFloat8     = qlx.PgFloat8
+	pgFloat8Arr  = qlx.ArrayOf(pgFloat8)
+	pgInt4       = qlx.PgInt4
+	pgInt4Arr    = qlx.ArrayOf(pgInt4)
 	pgLine       = qlx.NewPgType[qt.Line]("pg_catalog", "line")
 	pgLineArr    = qlx.ArrayOf(pgLine)
 	pgLseg       = qlx.NewPgType[qt.Lseg]("pg_catalog", "lseg")

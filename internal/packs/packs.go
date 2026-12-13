@@ -35,7 +35,7 @@ var all = []Pack{
 		{Name: "vector", Expr: "qt.Vector"},
 		{Name: "halfvec", Expr: "qt.HalfVector"},
 		{Name: "sparsevec", Expr: "qt.SparseVector", NullOK: true},
-	}, Notes: "vectors travel in text form; nil is NULL; a literal operand must be cast to the extension type before it reaches an overloaded function"},
+	}, Notes: "vectors travel in text form (and binary via pgxexec vectorCodec); nil is NULL; array parameters ([]qt.Vector) require pgxexec.Connect/LoadTypes; prefer qext/pgvector for NULL-safe distances"},
 	{Name: "postgis", Extension: "postgis", Verified: true, Types: []Type{
 		{Name: "geometry", Expr: "qt.Geometry", NullOK: true},
 		{Name: "geography", Expr: "qt.Geography", NullOK: true},
@@ -46,7 +46,7 @@ var all = []Pack{
 		{Name: "spheroid", Expr: "qt.Spheroid", NullOK: true},
 		{Name: "geometry_dump", Expr: "qt.GeometryDump", NullOK: true},
 		{Name: "valid_detail", Expr: "qt.ValidDetail", NullOK: true},
-	}, Notes: "PostGIS 3.7.0; values are extended well-known binary in hex; decode them with the geometry library of your choice"},
+	}, Notes: "targets PostGIS 3.7.0; values are extended well-known binary in hex; internal _st_* wrappers sort before public st_* wrappers (suffixed 2, e.g. StWithinGeometryGeometry2) — prefer public st_* wrappers or qext/postgis so spatial indexes apply"},
 	{Name: "pg_trgm", Extension: "pg_trgm", Notes: "functions and operators only (similarity, %, <->)"},
 	{Name: "hstore", Extension: "hstore", Verified: true, Types: []Type{
 		{Name: "hstore", Expr: "qt.Hstore"},
@@ -55,7 +55,7 @@ var all = []Pack{
 		{Name: "ltree", Expr: "qt.LTree", NullOK: true},
 		{Name: "lquery", Expr: "qt.LQuery", NullOK: true},
 		{Name: "ltxtquery", Expr: "qt.LTxtQuery", NullOK: true},
-	}},
+	}, Notes: "array parameters ([]qt.LTree, []qt.LQuery) require pgxexec.Connect, AfterConnect, or LoadTypes so the database array OIDs are registered"},
 	// The contrib packs below have no types of their own to map (they use text,
 	// bytea, uuid and the operator classes of existing types), so a pack is just
 	// its name: the API is generated from the ledger. They are extractionOnly
@@ -70,19 +70,33 @@ var all = []Pack{
 	}},
 }
 
+func clonePack(p Pack) Pack {
+	if len(p.Types) > 0 {
+		p.Types = slices.Clone(p.Types)
+		for i := range p.Types {
+			if p.Types[i].Imports != nil {
+				p.Types[i].Imports = slices.Clone(p.Types[i].Imports)
+			}
+		}
+	}
+	return p
+}
+
 // Lookup finds a pack by its qlx.yaml name.
 func Lookup(name string) (Pack, bool) {
 	for _, p := range all {
 		if p.Name == name {
-			if len(p.Types) > 0 {
-				p.Types = slices.Clone(p.Types)
-				for i := range p.Types {
-					if p.Types[i].Imports != nil {
-						p.Types[i].Imports = slices.Clone(p.Types[i].Imports)
-					}
-				}
-			}
-			return p, true
+			return clonePack(p), true
+		}
+	}
+	return Pack{}, false
+}
+
+// ByExtension finds a pack by its PostgreSQL extension name (e.g. "vector" for pgvector).
+func ByExtension(ext string) (Pack, bool) {
+	for _, p := range all {
+		if p.Extension == ext {
+			return clonePack(p), true
 		}
 	}
 	return Pack{}, false

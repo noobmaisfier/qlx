@@ -2,4 +2,6 @@
 
 // Package pgtrgm wraps the functions and operators of the PostgreSQL extension pg_trgm (schema public).
 // Generated from a server where the extension is installed.
+//
+// functions and operators only (similarity, %, <->).
 package pgtrgm

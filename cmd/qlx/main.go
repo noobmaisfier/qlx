@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -44,6 +45,20 @@ type File struct {
 	ExcludeSchemas []string `json:"exclude_schemas,omitempty"`
 }
 
+var version = "dev"
+
+func cliVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return version
+}
+
+const cliUsage = "usage: qlx rows|init|gen|watch|check|verify|doctor|prepare|sql2go|regress|version [-config qlx.yaml] [-from-lock]"
+
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 type usageError struct{ err error }
@@ -65,10 +80,18 @@ func runSubcmd(err error, errw io.Writer) int {
 
 func run(args []string, out, errw io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errw, "usage: qlx rows|init|gen|watch|check|verify|doctor|prepare|sql2go|regress [-config qlx.json] [-from-lock]")
+		fmt.Fprintln(errw, cliUsage)
 		return 2
 	}
 	cmd := args[0]
+	switch cmd {
+	case "version", "--version", "-version":
+		fmt.Fprintf(out, "qlx %s\n", cliVersion())
+		return 0
+	case "help", "--help", "-help", "-h":
+		fmt.Fprintln(out, cliUsage)
+		return 0
+	}
 	if cmd == "vet" { // removed: the analyzer is the only static checker
 		fmt.Fprintln(errw, "qlx: `qlx vet` was removed; use the analyzer, which reports every rule:\n"+
 			"  go install github.com/noobmaisfier/qlx/analyzer/cmd/qlxvet@latest\n"+
@@ -751,6 +774,40 @@ func writeIfChanged(path string, data []byte) error {
 	return os.Rename(tmp, path) // atomic: a crash never leaves half a file
 }
 
+func schemaDriftSummary(lock, live *catalog.Schema) []string {
+	have := make(map[string]catalog.Table, len(live.Tables))
+	for _, t := range live.Tables {
+		have[fpkey.Key(t.Schema, t.Name)] = t
+	}
+	locked := make(map[string]bool, len(lock.Tables))
+	var out []string
+	for _, t := range lock.Tables {
+		k := fpkey.Key(t.Schema, t.Name)
+		locked[k] = true
+		liveTbl, ok := have[k]
+		if !ok {
+			out = append(out, k+": missing from the schema source")
+			continue
+		}
+		if liveTbl.Fingerprint != t.Fingerprint {
+			if details := catalog.TableDrift(t, liveTbl); len(details) > 0 {
+				out = append(out, k+": changed ("+strings.Join(details, "; ")+")")
+			} else {
+				out = append(out, k+": changed")
+			}
+		}
+	}
+	for _, t := range live.Tables {
+		if k := fpkey.Key(t.Schema, t.Name); !locked[k] {
+			out = append(out, k+": not in schema.lock")
+		}
+	}
+	out = append(out, catalog.EnumDrift(lock, live)...)
+	out = append(out, catalog.FuncDrift(lock, live)...)
+	sort.Strings(out)
+	return out
+}
+
 // cmdCheck regenerates from schema.lock in memory and compares bytes with the
 // files on disk. When a schema source is configured it also checks that the
 // lock still matches it.
@@ -794,7 +851,11 @@ func cmdCheck(f File, base string, out io.Writer) error {
 			return err
 		}
 		if !bytes.Equal(lock, lockBytes) {
-			drift = append(drift, f.Lock+": schema source has changed")
+			if details := schemaDriftSummary(s, raw); len(details) > 0 {
+				drift = append(drift, f.Lock+": schema source has changed ("+strings.Join(details, "; ")+")")
+			} else {
+				drift = append(drift, f.Lock+": server OIDs, column numbers, or server version changed while the logical schema is unchanged (`qlx verify` passes); run `qlx gen` to refresh "+f.Lock)
+			}
 		}
 	}
 	sort.Strings(drift)
@@ -854,20 +915,24 @@ func cmdVerify(f File, base string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	have := map[string]string{}
+	have := map[string]catalog.Table{}
 	for _, t := range live.Tables {
-		have[fpkey.Key(t.Schema, t.Name)] = t.Fingerprint
+		have[fpkey.Key(t.Schema, t.Name)] = t
 	}
 	locked := map[string]bool{}
 	var bad []string
 	for _, t := range s.Tables {
 		k := fpkey.Key(t.Schema, t.Name)
 		locked[k] = true
-		switch got, ok := have[k]; {
+		switch liveTbl, ok := have[k]; {
 		case !ok:
 			bad = append(bad, k+": missing from the database")
-		case got != t.Fingerprint:
-			bad = append(bad, k+": changed")
+		case liveTbl.Fingerprint != t.Fingerprint:
+			if details := catalog.TableDrift(t, liveTbl); len(details) > 0 {
+				bad = append(bad, k+": changed ("+strings.Join(details, "; ")+")")
+			} else {
+				bad = append(bad, k+": changed")
+			}
 		}
 	}
 	// The comparison is symmetric: a relation or enum that exists in the

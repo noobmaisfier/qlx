@@ -27,6 +27,8 @@
 | `datetime.DateTruncTextTimestamp` | `date_trunc(text,timestamp)` | `timestamp` | all | immutable |
 | `datetime.DateTruncTextTimestamptz` | `date_trunc(text,timestamptz)` | `timestamptz` | all | stable |
 | `datetime.DateTruncTextTimestamptzText` | `date_trunc(text,timestamptz,text)` | `timestamptz` | all | immutable |
+| `ranges.Datemultirange` | `datemultirange()` | `datemultirange` | all | immutable |
+| `ranges.DatemultirangeDaterangeArray` | `datemultirange(_daterange)` | `datemultirange` | all | immutable |
 | `ranges.DaterangeDateDate` | `daterange(date,date)` | `daterange` | all | immutable, may return NULL |
 | `ranges.DaterangeDateDateText` | `daterange(date,date,text)` | `daterange` | all | immutable, may return NULL |
 | `ranges.DaterangeCanonical` | `daterange_canonical(daterange)` | `daterange` | all | immutable |

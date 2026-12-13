@@ -1324,11 +1324,11 @@
     },
     "join_qual: ON a_expr": {
       "status": "supported",
-      "symbol": "JoinBuilder.On / OnFK / Using"
+      "symbol": "JoinBuilder.On / OnFK"
     },
     "join_qual: USING '(' name_list ')' opt_alias_clause_for_join_using": {
       "status": "supported",
-      "symbol": "JoinBuilder.On / OnFK / Using"
+      "symbol": "JoinBuilder.On / OnFK"
     },
     "join_type: FULL opt_outer": {
       "status": "supported",

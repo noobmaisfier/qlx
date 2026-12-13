@@ -59,9 +59,6 @@ type builder struct {
 	winCall  bool     // the next aggNode is a window function call
 	windows  []string // named windows of the SELECT being rendered
 	noWindow int
-	// distinctOn > 0 while rendering DISTINCT ON expressions: window
-	// functions there require PG18.
-	distinctOn int
 	// noAgg > 0 while rendering a clause that forbids aggregates
 	// (WHERE, GROUP BY, ON, SET, VALUES, RETURNING, FILTER).
 	noAgg int

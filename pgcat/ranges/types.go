@@ -5,6 +5,7 @@ package ranges
 import (
 	"github.com/noobmaisfier/qlx"
 	"github.com/noobmaisfier/qlx/qt"
+	"time"
 )
 
 // The type each wrapper pins its placeholders to, so overloaded built-ins resolve
@@ -24,10 +25,16 @@ var (
 	pgInt8rangeArr   = qlx.ArrayOf(pgInt8range)
 	pgNumeric        = qlx.PgNumeric
 	pgNumericArr     = qlx.ArrayOf(pgNumeric)
+	pgNumrange       = qlx.NewPgType[qt.Range[qt.Numeric]]("pg_catalog", "numrange")
+	pgNumrangeArr    = qlx.ArrayOf(pgNumrange)
 	pgText           = qlx.PgText
 	pgTextArr        = qlx.ArrayOf(pgText)
 	pgTimestamp      = qlx.PgTimestamp
 	pgTimestampArr   = qlx.ArrayOf(pgTimestamp)
 	pgTimestamptz    = qlx.PgTimestamptz
 	pgTimestamptzArr = qlx.ArrayOf(pgTimestamptz)
+	pgTsrange        = qlx.NewPgType[qt.Range[qt.LocalTime]]("pg_catalog", "tsrange")
+	pgTsrangeArr     = qlx.ArrayOf(pgTsrange)
+	pgTstzrange      = qlx.NewPgType[qt.Range[time.Time]]("pg_catalog", "tstzrange")
+	pgTstzrangeArr   = qlx.ArrayOf(pgTstzrange)
 )

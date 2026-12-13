@@ -9,6 +9,16 @@ import (
 	"time"
 )
 
+// Tsmultirange calls pg_catalog.tsmultirange().
+func Tsmultirange() qlx.Expr[qt.Multirange[qt.LocalTime]] {
+	return qlx.FuncCall[qt.Multirange[qt.LocalTime]]("pg_catalog", "tsmultirange")
+}
+
+// TsmultirangeTsrangeArray calls pg_catalog.tsmultirange(_tsrange).
+func TsmultirangeTsrangeArray(rest ...qlx.Operand[qt.Range[qt.LocalTime]]) qlx.Expr[qt.Multirange[qt.LocalTime]] {
+	return qlx.FuncCall[qt.Multirange[qt.LocalTime]]("pg_catalog", "tsmultirange", append([]qlx.Value{}, qlx.ArgsT(rest, pgTsrange)...)...)
+}
+
 // TsrangeTimestampTimestamp calls pg_catalog.tsrange(timestamp, timestamp).
 func TsrangeTimestampTimestamp(a1 qlx.Operand[qt.LocalTime], a2 qlx.Operand[qt.LocalTime]) qlx.Expr[qt.Null[qt.Range[qt.LocalTime]]] {
 	return qlx.FuncCall[qt.Null[qt.Range[qt.LocalTime]]]("pg_catalog", "tsrange", qlx.ArgT(a1, pgTimestamp), qlx.ArgT(a2, pgTimestamp))
@@ -17,6 +27,16 @@ func TsrangeTimestampTimestamp(a1 qlx.Operand[qt.LocalTime], a2 qlx.Operand[qt.L
 // TsrangeTimestampTimestampText calls pg_catalog.tsrange(timestamp, timestamp, text).
 func TsrangeTimestampTimestampText(a1 qlx.Operand[qt.LocalTime], a2 qlx.Operand[qt.LocalTime], a3 qlx.Operand[string]) qlx.Expr[qt.Null[qt.Range[qt.LocalTime]]] {
 	return qlx.FuncCall[qt.Null[qt.Range[qt.LocalTime]]]("pg_catalog", "tsrange", qlx.ArgT(a1, pgTimestamp), qlx.ArgT(a2, pgTimestamp), qlx.ArgT(a3, pgText))
+}
+
+// Tstzmultirange calls pg_catalog.tstzmultirange().
+func Tstzmultirange() qlx.Expr[qt.Multirange[time.Time]] {
+	return qlx.FuncCall[qt.Multirange[time.Time]]("pg_catalog", "tstzmultirange")
+}
+
+// TstzmultirangeTstzrangeArray calls pg_catalog.tstzmultirange(_tstzrange).
+func TstzmultirangeTstzrangeArray(rest ...qlx.Operand[qt.Range[time.Time]]) qlx.Expr[qt.Multirange[time.Time]] {
+	return qlx.FuncCall[qt.Multirange[time.Time]]("pg_catalog", "tstzmultirange", append([]qlx.Value{}, qlx.ArgsT(rest, pgTstzrange)...)...)
 }
 
 // TstzrangeTimestamptzTimestamptz calls pg_catalog.tstzrange(timestamptz, timestamptz).

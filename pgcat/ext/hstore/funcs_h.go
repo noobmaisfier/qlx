@@ -44,6 +44,16 @@ func HstoreSend(a1 qlx.Operand[qt.Hstore]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("public", "hstore_send", qlx.ArgT(a1, pgHstore))
 }
 
+// HstoreTextArrayTextArray calls public.hstore(_text, _text).
+func HstoreTextArrayTextArray(a1 qlx.Operand[[]string], a2 qlx.Operand[[]string]) qlx.Expr[qt.Hstore] {
+	return qlx.FuncCall[qt.Hstore]("public", "hstore", qlx.ArgT(a1, pgTextArr), qlx.ArgT(a2, pgTextArr))
+}
+
+// HstoreTextText calls public.hstore(text, text).
+func HstoreTextText(a1 qlx.Operand[string], a2 qlx.Operand[string]) qlx.Expr[qt.Hstore] {
+	return qlx.FuncCall[qt.Hstore]("public", "hstore", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgText))
+}
+
 // HstoreToJson calls public.hstore_to_json(hstore).
 func HstoreToJson(a1 qlx.Operand[qt.Hstore]) qlx.Expr[qt.JSONB[json.RawMessage]] {
 	return qlx.FuncCall[qt.JSONB[json.RawMessage]]("public", "hstore_to_json", qlx.ArgT(a1, pgHstore))

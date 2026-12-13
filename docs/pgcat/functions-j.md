@@ -23,7 +23,7 @@
 | `jsonb.JsonPopulateRecord` | `json_populate_record(anyelement,json,bool)` | `anyelement` | all | stable, may return NULL |
 | `jsonb.JsonPopulateRecordset` | `json_populate_recordset(anyelement,json,bool)` | `anyelement` | all | stable |
 | `jsonb.JsonSend` | `json_send(json)` | `bytea` | all | immutable |
-| `jsonb.JsonStripNullsJson` | `json_strip_nulls(json)` | `json` | up to 17 | immutable |
+| `jsonb.JsonStripNullsJson` | `json_strip_nulls(json)` | `json` | all | immutable |
 | `jsonb.JsonStripNullsJsonBool` | `json_strip_nulls(json,bool)` | `json` | 18+ | immutable |
 | `jsonb.JsonToTsvectorJsonJsonb` | `json_to_tsvector(json,jsonb)` | `tsvector` | all | stable |
 | `jsonb.JsonToTsvectorRegconfigJsonJsonb` | `json_to_tsvector(regconfig,json,jsonb)` | `tsvector` | all | immutable |
@@ -70,7 +70,7 @@
 | `jsonb.JsonbSend` | `jsonb_send(jsonb)` | `bytea` | all | immutable |
 | `jsonb.JsonbSet` | `jsonb_set(jsonb,_text,jsonb,bool)` | `jsonb` | all | immutable |
 | `jsonb.JsonbSetLax` | `jsonb_set_lax(jsonb,_text,jsonb,bool,text)` | `jsonb` | all | immutable, may return NULL |
-| `jsonb.JsonbStripNullsJsonb` | `jsonb_strip_nulls(jsonb)` | `jsonb` | up to 17 | immutable |
+| `jsonb.JsonbStripNullsJsonb` | `jsonb_strip_nulls(jsonb)` | `jsonb` | all | immutable |
 | `jsonb.JsonbStripNullsJsonbBool` | `jsonb_strip_nulls(jsonb,bool)` | `jsonb` | 18+ | immutable |
 | `jsonb.JsonbToTsvectorJsonbJsonb` | `jsonb_to_tsvector(jsonb,jsonb)` | `tsvector` | all | stable |
 | `jsonb.JsonbToTsvectorRegconfigJsonbJsonb` | `jsonb_to_tsvector(regconfig,jsonb,jsonb)` | `tsvector` | all | immutable |

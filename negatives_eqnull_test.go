@@ -41,8 +41,11 @@ func TestEqNeOnNullValueRenderIsNull(t *testing.T) {
 	cases := []struct{ got, want string }{
 		{sel(N.Eq(qt.None[string]())), `WHERE "users"."nickname" IS NULL`},
 		{sel(N.Ne(qt.None[string]())), `WHERE "users"."nickname" IS NOT NULL`},
+		{sel(N.EqX(q.Val(qt.None[string]()))), `WHERE "users"."nickname" IS NULL`},
+		{sel(N.NeX(q.Val(qt.None[string]()))), `WHERE "users"."nickname" IS NOT NULL`},
 		{sel(N.EqIf(qt.Of(qt.None[string]()))), `WHERE "users"."nickname" IS NULL`},
 		{sel(N.Eq(qt.Some("x"))), `WHERE "users"."nickname" = $1`},
+		{sel(N.EqX(q.Val(qt.Some("x")))), `WHERE "users"."nickname" = $1::text`},
 		{sel(Users.Tier.Eq("pro")), `WHERE "users"."tier" = $1`},
 	}
 	for _, c := range cases {

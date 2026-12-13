@@ -118,22 +118,15 @@ func TestWindowsRefusedInAggregatesAndSpecs(t *testing.T) {
 		wantErrShape(t, name, st)
 	}
 
-	// PostgreSQL 18 accepts SELECT DISTINCT ON (row_number() OVER ()) 1.
-	sql := wantOK(t, "window in distinct on", q.Select(Users.ID).From(Users).
-		DistinctOn(q.RowNumber().Over(q.Window())))
-	if !strings.Contains(sql, "DISTINCT ON (row_number() OVER ())") {
-		t.Errorf("window in distinct on: %q", sql)
-	}
-	// Below PG18 the renderer itself refuses it (the analyzer gates
-	// written source; built queries rely on this).
-	if _, err := q.Render(q.Dialect{Version: q.PG17}, q.Select(Users.ID).From(Users).
-		DistinctOn(q.RowNumber().Over(q.Window()))); !errors.Is(err, q.ErrUnsupportedByServer) {
-		t.Errorf("window in distinct on at PG17: want ErrUnsupportedByServer, got %v", err)
-	}
-	// A plain DISTINCT ON column stays legal at PG17.
-	if _, err := q.Render(q.Dialect{Version: q.PG17}, q.Select(Users.ID).From(Users).
-		DistinctOn(Users.Email)); err != nil {
-		t.Errorf("plain distinct on at PG17: %v", err)
+	// PostgreSQL accepts SELECT DISTINCT ON (row_number() OVER ()) 1 across PG16+.
+	for _, ver := range []int{q.PG16, q.PG17, q.PG18, q.PG19} {
+		st, err := q.Render(q.Dialect{Version: ver}, q.Select(Users.ID).From(Users).
+			DistinctOn(q.RowNumber().Over(q.Window())))
+		if err != nil {
+			t.Errorf("window in distinct on at PG%d: unexpected err %v", ver, err)
+		} else if !strings.Contains(st.SQL, "DISTINCT ON (row_number() OVER ())") {
+			t.Errorf("window in distinct on at PG%d: %q", ver, st.SQL)
+		}
 	}
 
 	// An aggregate *over* a grouped column stays legal, and an aggregate

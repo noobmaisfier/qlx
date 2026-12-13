@@ -2,4 +2,6 @@
 
 // Package ltree wraps the functions and operators of the PostgreSQL extension ltree (schema public).
 // Generated from a server where the extension is installed.
+//
+// array parameters ([]qt.LTree, []qt.LQuery) require pgxexec.Connect, AfterConnect, or LoadTypes so the database array OIDs are registered.
 package ltree

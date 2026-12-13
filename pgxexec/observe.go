@@ -2,6 +2,7 @@ package pgxexec
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,7 +55,25 @@ type Tracer interface {
 // BatchResults, so they bypass this wrapper. There is no way to intercept
 // them without changing pgx's callback semantics. The batch's duration and
 // error are still reported when Close completes.
+var errNilQuerier = errors.New("pgxexec: nil Querier")
+
+type nilQuerier struct{}
+
+func (nilQuerier) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, errNilQuerier
+}
+
+func (nilQuerier) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, errNilQuerier
+}
+
 func Traced(db Querier, t Tracer) Querier {
+	if db == nil {
+		return traced{nilQuerier{}, t}
+	}
+	if t == nil {
+		return db
+	}
 	d := traced{db, t}
 	s, isTx := db.(TxStarter)
 	bs, isBatch := db.(BatchSender)
@@ -91,7 +110,7 @@ type tracedBatch struct {
 }
 
 func (d tracedBatch) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	ctx, done := d.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
+	ctx, done := d.trace(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
 	return &tracedBatchResults{BatchResults: d.bs.SendBatch(ctx, b), done: done, start: time.Now()}
 }
 
@@ -116,7 +135,7 @@ func batchNumArgs(b *pgx.Batch) int {
 }
 
 func (d tracedStarterBatch) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	ctx, done := d.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
+	ctx, done := d.trace(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
 	return &tracedBatchResults{BatchResults: d.bs.SendBatch(ctx, b), done: done, start: time.Now()}
 }
 
@@ -134,7 +153,7 @@ func (x tracedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 }
 
 func (x tracedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	ctx, done := x.q.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
+	ctx, done := x.q.trace(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
 	start := time.Now()
 	return &tracedBatchResults{BatchResults: x.Tx.SendBatch(ctx, b), done: done, start: start}
 }
@@ -223,10 +242,36 @@ func info(sql string, nargs int) QueryInfo {
 	return QueryInfo{Name: qlx.QueryName(sql), Fingerprint: qlx.Stmt{SQL: sql}.Fingerprint(), SQL: sql, NumArgs: nargs}
 }
 
+func countBindArgs(args []any) int {
+	n := 0
+	for _, a := range args {
+		if _, ok := a.(pgx.QueryExecMode); ok {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+func (d traced) trace(ctx context.Context, qi QueryInfo) (context.Context, func(QueryResult)) {
+	if d.t == nil {
+		return ctx, func(QueryResult) {}
+	}
+	ctx, done := d.t.TraceQuery(ctx, qi)
+	if done == nil {
+		return ctx, func(QueryResult) {}
+	}
+	return ctx, done
+}
+
 func (d traced) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	ctx, done := d.t.TraceQuery(ctx, info(sql, len(args)))
+	q := d.Querier
+	if q == nil {
+		q = nilQuerier{}
+	}
+	ctx, done := d.trace(ctx, info(sql, countBindArgs(args)))
 	start := time.Now()
-	rows, err := d.Querier.Query(ctx, sql, args...)
+	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		// Mirror run.go's query(): pgx returns nil rows on error, but a
 		// non-pgx Querier may return rows alongside it; we drop them for
@@ -241,9 +286,13 @@ func (d traced) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, e
 }
 
 func (d traced) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	ctx, done := d.t.TraceQuery(ctx, info(sql, len(args)))
+	q := d.Querier
+	if q == nil {
+		q = nilQuerier{}
+	}
+	ctx, done := d.trace(ctx, info(sql, countBindArgs(args)))
 	start := time.Now()
-	tag, err := d.Querier.Exec(ctx, sql, args...)
+	tag, err := q.Exec(ctx, sql, args...)
 	done(QueryResult{Duration: time.Since(start), Rows: tag.RowsAffected(), Err: err})
 	return tag, err
 }

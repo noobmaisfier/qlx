@@ -30,11 +30,19 @@ var wrapperCases = []wrapperCase{
 	{"BoundBoxN", 0, 0, func() qlx.Statement {
 		return qlx.Select(BoundBoxN(qlx.NewParam[qt.Null[qt.Box]](), qlx.NewParam[qt.Null[qt.Box]]()))
 	}},
+	{"Box", 0, 0, func() qlx.Statement { return qlx.Select(Box(qlx.NewParam[qt.Point](), qlx.NewParam[qt.Point]())) }},
+	{"BoxN", 0, 0, func() qlx.Statement {
+		return qlx.Select(BoxN(qlx.NewParam[qt.Null[qt.Point]](), qlx.NewParam[qt.Null[qt.Point]]()))
+	}},
 	{"BoxSend", 0, 0, func() qlx.Statement { return qlx.Select(BoxSend(qlx.NewParam[qt.Box]())) }},
 	{"CenterBox", 0, 0, func() qlx.Statement { return qlx.Select(CenterBox(qlx.NewParam[qt.Box]())) }},
 	{"CenterBoxN", 0, 0, func() qlx.Statement { return qlx.Select(CenterBoxN(qlx.NewParam[qt.Null[qt.Box]]())) }},
 	{"CenterCircle", 0, 0, func() qlx.Statement { return qlx.Select(CenterCircle(qlx.NewParam[qt.Circle]())) }},
 	{"CenterCircleN", 0, 0, func() qlx.Statement { return qlx.Select(CenterCircleN(qlx.NewParam[qt.Null[qt.Circle]]())) }},
+	{"Circle", 0, 0, func() qlx.Statement { return qlx.Select(Circle(qlx.NewParam[qt.Point](), qlx.NewParam[float64]())) }},
+	{"CircleN", 0, 0, func() qlx.Statement {
+		return qlx.Select(CircleN(qlx.NewParam[qt.Null[qt.Point]](), qlx.NewParam[qt.Null[float64]]()))
+	}},
 	{"CircleSend", 0, 0, func() qlx.Statement { return qlx.Select(CircleSend(qlx.NewParam[qt.Circle]())) }},
 	{"CloseLs", 0, 0, func() qlx.Statement { return qlx.Select(CloseLs(qlx.NewParam[qt.Line](), qlx.NewParam[qt.Lseg]())) }},
 	{"CloseLsN", 0, 0, func() qlx.Statement {
@@ -217,6 +225,10 @@ var wrapperCases = []wrapperCase{
 		return qlx.Select(LineN(qlx.NewParam[qt.Null[qt.Point]](), qlx.NewParam[qt.Null[qt.Point]]()))
 	}},
 	{"LineSend", 0, 0, func() qlx.Statement { return qlx.Select(LineSend(qlx.NewParam[qt.Line]())) }},
+	{"Lseg", 0, 0, func() qlx.Statement { return qlx.Select(Lseg(qlx.NewParam[qt.Point](), qlx.NewParam[qt.Point]())) }},
+	{"LsegN", 0, 0, func() qlx.Statement {
+		return qlx.Select(LsegN(qlx.NewParam[qt.Null[qt.Point]](), qlx.NewParam[qt.Null[qt.Point]]()))
+	}},
 	{"LsegSend", 0, 0, func() qlx.Statement { return qlx.Select(LsegSend(qlx.NewParam[qt.Lseg]())) }},
 	{"NpointsPath", 0, 0, func() qlx.Statement { return qlx.Select(NpointsPath(qlx.NewParam[qt.Path]())) }},
 	{"NpointsPathN", 0, 0, func() qlx.Statement { return qlx.Select(NpointsPathN(qlx.NewParam[qt.Null[qt.Path]]())) }},
@@ -670,6 +682,10 @@ var wrapperCases = []wrapperCase{
 	{"PathSend", 0, 0, func() qlx.Statement { return qlx.Select(PathSend(qlx.NewParam[qt.Path]())) }},
 	{"Pclose", 0, 0, func() qlx.Statement { return qlx.Select(Pclose(qlx.NewParam[qt.Path]())) }},
 	{"PcloseN", 0, 0, func() qlx.Statement { return qlx.Select(PcloseN(qlx.NewParam[qt.Null[qt.Path]]())) }},
+	{"Point", 0, 0, func() qlx.Statement { return qlx.Select(Point(qlx.NewParam[float64](), qlx.NewParam[float64]())) }},
+	{"PointN", 0, 0, func() qlx.Statement {
+		return qlx.Select(PointN(qlx.NewParam[qt.Null[float64]](), qlx.NewParam[qt.Null[float64]]()))
+	}},
 	{"PointSend", 0, 0, func() qlx.Statement { return qlx.Select(PointSend(qlx.NewParam[qt.Point]())) }},
 	{"PolyAbove", 0, 0, func() qlx.Statement {
 		return qlx.Select(PolyAbove(qlx.NewParam[qt.Polygon](), qlx.NewParam[qt.Polygon]()))
@@ -760,6 +776,10 @@ var wrapperCases = []wrapperCase{
 		return qlx.Select(PolySameN(qlx.NewParam[qt.Null[qt.Polygon]](), qlx.NewParam[qt.Null[qt.Polygon]]()))
 	}},
 	{"PolySend", 0, 0, func() qlx.Statement { return qlx.Select(PolySend(qlx.NewParam[qt.Polygon]())) }},
+	{"Polygon", 0, 0, func() qlx.Statement { return qlx.Select(Polygon(qlx.NewParam[int32](), qlx.NewParam[qt.Circle]())) }},
+	{"PolygonN", 0, 0, func() qlx.Statement {
+		return qlx.Select(PolygonN(qlx.NewParam[qt.Null[int32]](), qlx.NewParam[qt.Null[qt.Circle]]()))
+	}},
 	{"Popen", 0, 0, func() qlx.Statement { return qlx.Select(Popen(qlx.NewParam[qt.Path]())) }},
 	{"PopenN", 0, 0, func() qlx.Statement { return qlx.Select(PopenN(qlx.NewParam[qt.Null[qt.Path]]())) }},
 	{"PtContainedCircle", 0, 0, func() qlx.Statement {

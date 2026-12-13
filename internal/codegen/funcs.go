@@ -208,7 +208,9 @@ func (w *fnWriter) emit(goName string, n int, all bool) {
 	// qualifier would shadow the package in the body
 	// (qlx.FuncCall[qt.Null[foo.Bar]] with a parameter foo).
 	qualifiers := map[string]bool{}
-	exprQualifiers(w.m.resolve(fn.ReturnType).expr, qualifiers)
+	if fn.Kind != "p" && len(w.cols) == 0 {
+		exprQualifiers(w.m.resolve(fn.ReturnType).expr, qualifiers)
+	}
 	for i := 0; i < n; i++ {
 		var g goType
 		if w.ins[i].mode == "v" {

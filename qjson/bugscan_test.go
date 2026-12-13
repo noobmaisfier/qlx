@@ -2,6 +2,7 @@ package qjson_test
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,11 +22,30 @@ func (s *selfShaper) UnmarshalJSON(b []byte) error {
 }
 
 func TestCyclicJSONInnerDoesNotOverflowStack(t *testing.T) {
-	v, err := qjson.Decode[selfShaper](strings.NewReader(`{"a":1,"extra":2}`))
+	v, err := qjson.Decode[selfShaper](strings.NewReader(`{"a":1}`))
 	if err != nil {
 		t.Fatalf("Decode cyclic JSONInner: %v", err)
 	}
 	if v.A != 1 {
 		t.Fatalf("got %+v", v)
+	}
+	_, err = qjson.Decode[selfShaper](strings.NewReader(`{"a":1,"extra":2}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "extra" {
+		t.Fatalf("expected unknown_field extra on cyclic JSONInner, got %v", err)
+	}
+}
+
+type plainCyclicShaper struct {
+	A int `json:"a"`
+}
+
+func (plainCyclicShaper) JSONInner() reflect.Type { return reflect.TypeFor[plainCyclicShaper]() }
+
+func TestPlainCyclicJSONInnerChecksOwnUnknownFields(t *testing.T) {
+	_, err := qjson.Decode[plainCyclicShaper](strings.NewReader(`{"a":1,"extra":2}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "extra" {
+		t.Fatalf("expected unknown_field extra, got %v", err)
 	}
 }

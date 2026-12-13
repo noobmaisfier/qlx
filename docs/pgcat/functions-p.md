@@ -55,7 +55,7 @@
 | `sys.PgCopyLogicalReplicationSlotNameNameBoolName` | `pg_copy_logical_replication_slot(name,name,bool,name)` | `record` | all | volatile |
 | `sys.PgCopyPhysicalReplicationSlotNameName` | `pg_copy_physical_replication_slot(name,name)` | `record` | all | volatile |
 | `sys.PgCopyPhysicalReplicationSlotNameNameBool` | `pg_copy_physical_replication_slot(name,name,bool)` | `record` | all | volatile |
-| `sys.PgCreateLogicalReplicationSlotNameNameBoolBool` | `pg_create_logical_replication_slot(name,name,bool,bool)` | `record` | up to 16 | volatile |
+| `sys.PgCreateLogicalReplicationSlotNameNameBoolBool` | `pg_create_logical_replication_slot(name,name,bool,bool)` | `record` | all | volatile |
 | `sys.PgCreateLogicalReplicationSlotNameNameBoolBoolBool` | `pg_create_logical_replication_slot(name,name,bool,bool,bool)` | `record` | 17+ | volatile |
 | `sys.PgCreatePhysicalReplicationSlot` | `pg_create_physical_replication_slot(name,bool,bool)` | `record` | all | volatile |
 | `sys.PgCreateRestorePoint` | `pg_create_restore_point(text)` | `pg_lsn` | all | volatile |
@@ -170,9 +170,9 @@
 | `sys.PgLockStatus` | `pg_lock_status()` | `record` | all | volatile |
 | `sys.PgLogBackendMemoryContexts` | `pg_log_backend_memory_contexts(int4)` | `bool` | all | volatile |
 | `sys.PgLogStandbySnapshot` | `pg_log_standby_snapshot()` | `pg_lsn` | all | volatile |
-| `sys.PgLogicalEmitMessageBoolTextBytea` | `pg_logical_emit_message(bool,text,bytea)` | `pg_lsn` | up to 16 | volatile |
+| `sys.PgLogicalEmitMessageBoolTextBytea` | `pg_logical_emit_message(bool,text,bytea)` | `pg_lsn` | all | volatile |
 | `sys.PgLogicalEmitMessageBoolTextByteaBool` | `pg_logical_emit_message(bool,text,bytea,bool)` | `pg_lsn` | 17+ | volatile |
-| `sys.PgLogicalEmitMessageBoolTextText` | `pg_logical_emit_message(bool,text,text)` | `pg_lsn` | up to 16 | volatile |
+| `sys.PgLogicalEmitMessageBoolTextText` | `pg_logical_emit_message(bool,text,text)` | `pg_lsn` | all | volatile |
 | `sys.PgLogicalEmitMessageBoolTextTextBool` | `pg_logical_emit_message(bool,text,text,bool)` | `pg_lsn` | 17+ | volatile |
 | `sys.PgLogicalSlotGetBinaryChanges` | `pg_logical_slot_get_binary_changes(name,pg_lsn,int4,_text)` | `record` | all | volatile |
 | `sys.PgLogicalSlotGetChanges` | `pg_logical_slot_get_changes(name,pg_lsn,int4,_text)` | `record` | all | volatile |
@@ -240,7 +240,7 @@
 | `sys.PgReplicationOriginSessionIsSetup` | `pg_replication_origin_session_is_setup()` | `bool` | all | volatile |
 | `sys.PgReplicationOriginSessionProgress` | `pg_replication_origin_session_progress(bool)` | `pg_lsn` | all | volatile |
 | `sys.PgReplicationOriginSessionReset` | `pg_replication_origin_session_reset()` | `void` | all | volatile |
-| `sys.PgReplicationOriginSessionSetupText` | `pg_replication_origin_session_setup(text)` | `void` | up to 18 | volatile |
+| `sys.PgReplicationOriginSessionSetupText` | `pg_replication_origin_session_setup(text)` | `void` | all | volatile |
 | `sys.PgReplicationOriginSessionSetupTextInt4` | `pg_replication_origin_session_setup(text,int4)` | `void` | 19+ | volatile |
 | `sys.PgReplicationOriginXactReset` | `pg_replication_origin_xact_reset()` | `void` | all | volatile |
 | `sys.PgReplicationOriginXactSetup` | `pg_replication_origin_xact_setup(pg_lsn,timestamptz)` | `void` | all | volatile |
@@ -469,6 +469,7 @@
 | `fts.PlaintoTsqueryRegconfigText` | `plainto_tsquery(regconfig,text)` | `tsquery` | all | immutable |
 | `fts.PlaintoTsqueryText` | `plainto_tsquery(text)` | `tsquery` | all | stable |
 | `sys.PlpgsqlValidator` | `plpgsql_validator(oid)` | `void` | all | volatile |
+| `geo.Point` | `point(float8,float8)` | `point` | all | immutable |
 | `geo.PointSend` | `point_send(point)` | `bytea` | all | immutable |
 | `geo.PolyAbove` | `poly_above(polygon,polygon)` | `bool` | all | immutable |
 | `geo.PolyBelow` | `poly_below(polygon,polygon)` | `bool` | all | immutable |
@@ -487,6 +488,7 @@
 | `geo.PolyRight` | `poly_right(polygon,polygon)` | `bool` | all | immutable |
 | `geo.PolySame` | `poly_same(polygon,polygon)` | `bool` | all | immutable |
 | `geo.PolySend` | `poly_send(polygon)` | `bytea` | all | immutable |
+| `geo.Polygon` | `polygon(int4,circle)` | `polygon` | all | immutable |
 | `geo.Popen` | `popen(path)` | `path` | all | immutable |
 | `binary.PositionBitBit` | `position(bit,bit)` | `int4` | all | immutable |
 | `binary.PositionByteaBytea` | `position(bytea,bytea)` | `int4` | all | immutable |

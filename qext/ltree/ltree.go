@@ -1,5 +1,9 @@
 // Package ltree has helpers for ltree columns (materialized paths such as
 // "top.science.physics"): ancestors, descendants and pattern matches.
+//
+// Passing array parameters such as []qt.LTree or []qt.LQuery (for example
+// ltree's `?` operator) requires extension OID registration via pgxexec.Connect,
+// pgxexec.AfterConnect, or pgxexec.LoadTypes.
 package ltree
 
 import (

@@ -571,8 +571,22 @@ func (e Expr[T]) Eq(v T) Pred {
 	}
 	return Pred{cmpNode{l: l, op: "=", r: clonedArgNode(v)}}
 }
+func isStaticNullNode(n node) bool {
+	switch x := n.(type) {
+	case typedArgNode:
+		return isNullArg(x.v)
+	case argNode:
+		return isNullArg(x.v)
+	}
+	return false
+}
+
 func (e Expr[T]) EqX(o Operand[T]) Pred {
-	return Pred{cmpNode{l: reqNode(e.n, "EqX"), op: "=", r: operandNode(o)}}
+	l, r := reqNode(e.n, "EqX"), operandNode(o)
+	if isStaticNullNode(r) {
+		return Pred{isNullNode{n: l}}
+	}
+	return Pred{cmpNode{l: l, op: "=", r: r}}
 }
 
 // Ne is the opposite: a NULL value renders IS NOT NULL.
@@ -584,7 +598,11 @@ func (e Expr[T]) Ne(v T) Pred {
 	return Pred{cmpNode{l: l, op: "<>", r: clonedArgNode(v)}}
 }
 func (e Expr[T]) NeX(o Operand[T]) Pred {
-	return Pred{cmpNode{l: reqNode(e.n, "NeX"), op: "<>", r: operandNode(o)}}
+	l, r := reqNode(e.n, "NeX"), operandNode(o)
+	if isStaticNullNode(r) {
+		return Pred{isNullNode{n: l, not: true}}
+	}
+	return Pred{cmpNode{l: l, op: "<>", r: r}}
 }
 func (e Expr[T]) IsNull() Pred    { return Pred{isNullNode{n: reqNode(e.n, "IsNull")}} }
 func (e Expr[T]) IsNotNull() Pred { return Pred{isNullNode{n: reqNode(e.n, "IsNotNull"), not: true}} }

@@ -46,7 +46,7 @@ NT = {
  "opt_materialized": "CTE.Materialized / NotMaterialized", "opt_search_clause": "CTE.SearchDepthFirst / SearchBreadthFirst", "opt_cycle_clause": "CTE.Cycle",
  "distinct_clause": "SelectQuery.Distinct / DistinctOn", "all_or_distinct": "set operations", "from_clause": "SelectQuery.From", "from_list": "SelectQuery.From / Join",
  "table_ref": "FromItem: tables, qlx.Subquery, Lateral, JSONTable, table functions, TableSample", "joined_table": "SelectQuery.Join / LeftJoin / RightJoin / FullJoin / CrossJoin",
- "join_type": "Join family", "join_qual": "JoinBuilder.On / OnFK / Using", "where_clause": "SelectQuery.Where", "group_clause": "SelectQuery.GroupBy",
+ "join_type": "Join family", "join_qual": "JoinBuilder.On / OnFK", "where_clause": "SelectQuery.Where", "group_clause": "SelectQuery.GroupBy",
  "group_by_list": "SelectQuery.GroupBy", "group_by_item": "GroupBy, Rollup, Cube, GroupingSets", "empty_grouping_set": "qlx.SetOf()", "rollup_clause": "qlx.Rollup",
  "cube_clause": "qlx.Cube", "grouping_sets_clause": "qlx.GroupingSets", "having_clause": "SelectQuery.Having", "window_clause": "SelectQuery.Windows",
  "window_definition": "qlx.NewWindow", "window_specification": "qlx.Window()", "frame_clause": "WindowSpec.Rows / Range / Groups", "frame_extent": "WindowSpec frame",

@@ -183,14 +183,14 @@ func JsonSend(a1 qlx.Operand[qt.JSONB[json.RawMessage]]) qlx.Expr[[]byte] {
 	return qlx.FuncCall[[]byte]("pg_catalog", "json_send", qlx.ArgT(a1, pgJson))
 }
 
-// JsonStripNullsJson calls pg_catalog.json_strip_nulls(json). Removed in PostgreSQL 18.
+// JsonStripNullsJson calls pg_catalog.json_strip_nulls(json).
 func JsonStripNullsJson(a1 qlx.Operand[qt.JSONB[json.RawMessage]]) qlx.Expr[qt.JSONB[json.RawMessage]] {
-	return qlx.FuncCallRange[qt.JSONB[json.RawMessage]](0, 18, "pg_catalog", "json_strip_nulls", qlx.ArgT(a1, pgJson))
+	return qlx.FuncCall[qt.JSONB[json.RawMessage]]("pg_catalog", "json_strip_nulls", qlx.ArgT(a1, pgJson))
 }
 
-// JsonStripNullsJsonN calls pg_catalog.json_strip_nulls(json). Removed in PostgreSQL 18. Arguments may be NULL; the result is NULL if any is.
+// JsonStripNullsJsonN calls pg_catalog.json_strip_nulls(json). Arguments may be NULL; the result is NULL if any is.
 func JsonStripNullsJsonN(a1 qlx.Operand[qt.Null[qt.JSONB[json.RawMessage]]]) qlx.Expr[qt.Null[qt.JSONB[json.RawMessage]]] {
-	return qlx.FuncCallRange[qt.Null[qt.JSONB[json.RawMessage]]](0, 18, "pg_catalog", "json_strip_nulls", qlx.ArgT(a1, pgJson))
+	return qlx.FuncCall[qt.Null[qt.JSONB[json.RawMessage]]]("pg_catalog", "json_strip_nulls", qlx.ArgT(a1, pgJson))
 }
 
 // JsonStripNullsJsonBool calls pg_catalog.json_strip_nulls(json, bool). Requires PostgreSQL 18.
@@ -582,14 +582,14 @@ func JsonbSetLax(jsonb_in qlx.Operand[qt.JSONB[json.RawMessage]], path qlx.Opera
 	return qlx.FuncCall[qt.Null[qt.JSONB[json.RawMessage]]]("pg_catalog", "jsonb_set_lax", qlx.ArgT(jsonb_in, pgJsonb), qlx.ArgT(path, pgTextArr), qlx.ArgT(replacement, pgJsonb), qlx.ArgT(create_if_missing, pgBool), qlx.ArgT(null_value_treatment, pgText))
 }
 
-// JsonbStripNullsJsonb calls pg_catalog.jsonb_strip_nulls(jsonb). Removed in PostgreSQL 18.
+// JsonbStripNullsJsonb calls pg_catalog.jsonb_strip_nulls(jsonb).
 func JsonbStripNullsJsonb(a1 qlx.Operand[qt.JSONB[json.RawMessage]]) qlx.Expr[qt.JSONB[json.RawMessage]] {
-	return qlx.FuncCallRange[qt.JSONB[json.RawMessage]](0, 18, "pg_catalog", "jsonb_strip_nulls", qlx.ArgT(a1, pgJsonb))
+	return qlx.FuncCall[qt.JSONB[json.RawMessage]]("pg_catalog", "jsonb_strip_nulls", qlx.ArgT(a1, pgJsonb))
 }
 
-// JsonbStripNullsJsonbN calls pg_catalog.jsonb_strip_nulls(jsonb). Removed in PostgreSQL 18. Arguments may be NULL; the result is NULL if any is.
+// JsonbStripNullsJsonbN calls pg_catalog.jsonb_strip_nulls(jsonb). Arguments may be NULL; the result is NULL if any is.
 func JsonbStripNullsJsonbN(a1 qlx.Operand[qt.Null[qt.JSONB[json.RawMessage]]]) qlx.Expr[qt.Null[qt.JSONB[json.RawMessage]]] {
-	return qlx.FuncCallRange[qt.Null[qt.JSONB[json.RawMessage]]](0, 18, "pg_catalog", "jsonb_strip_nulls", qlx.ArgT(a1, pgJsonb))
+	return qlx.FuncCall[qt.Null[qt.JSONB[json.RawMessage]]]("pg_catalog", "jsonb_strip_nulls", qlx.ArgT(a1, pgJsonb))
 }
 
 // JsonbStripNullsJsonbBool calls pg_catalog.jsonb_strip_nulls(jsonb, bool). Requires PostgreSQL 18.
