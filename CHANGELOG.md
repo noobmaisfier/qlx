@@ -3,6 +3,28 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.9.1 - 2026-12-13
+
+### Fixed
+
+- **Core query builder & shape cache**:
+  - `Cache.Render`: detects unhashable dynamic values inside comparable containers (such as `struct{any}` holding a slice) and returns `ErrShape` instead of panicking; zero-value `Cache` and `ShapeCache` initialize lazily without nil-map panics.
+  - `Execute`: defensively clones mutable `args` slices; `Explain` rejects zero `ExplainOption{}` and `Direction` rejects empty `Direction{}`.
+  - `sqljson`: `DefaultOnEmpty` / `DefaultOnError` clone mutable defaults; `renderPassing` rejects duplicate `PASSING` variable names; `sqlLiteral` refuses pre-year-1 `time.Time` values.
+  - `AggExpr.Eq` / `Ne` render `IS NULL` / `IS NOT NULL` for nil operands; `CountAll().Distinct()` / `.OrderBy()` return `ErrShape` instead of dropping modifiers; `Keyset.After` rejects NULL keys with `ErrShape`; `TableFunc.As` clears prior errors on retry; `NewSorts` rejects typed-nil `Orderable`; `planadvice` validates `JoinMethod` and rejects empty `AdviceItem{}`; `DescribeSQL` skips trailing SQL comments after a `Tagged` prefix so nested operations stay reported.
+- **`pgcat` & CLI (`qlx`, `pgcat`)**:
+  - `pgcat/sys`: removed the erroneous PostgreSQL 19 gate on `BinaryUpgradeSetNextAttributeVersions` (`binary_upgrade_set_next_attribute_versions`), which exists in PostgreSQL 18.
+  - `cmd/pgcat gen`: removes stale generated `.go` files under its target scope while keeping `ext/` and `*pgcat_test.go`.
+  - `qlx rows`: honours Go build constraints, skips blank `_` fields, and treats `...` as recursive only for `"..."`, `"/..."`, or suffix `"/..."` paths.
+- **`qlxvet` static analyzer**:
+  - Extended `V028` (`OrderBy` and set-op row locks), `V019` (`SetPatch`, `Chunks`, `PartitionBy`, `WindowSpec.OrderBy`), `V013` (cross-duplicates between `Set` and `SetPatch(RowValues(...))`), `V001` (`pgcat/*` wrappers and generated `As`), `V006`/`V007`/`V026` (single-assignment column variables), `V033` (`qpage.Sorts` without `Sort`), discarded builders in `defer`/`go`/`_ =`, and `-audit` duplicate reporting.
+- **`qt`, `pgxexec`, `qjson`, `qjson/validator`, `qpage`, `qtest`, `otelqlx`**:
+  - `pgxexec`: `Traced` and `Observed` only advertise `BatchSender` when the wrapped executor implements it; binary `COPY` encoding handles infinite `timestamptz`/`date` and `qt.Numeric` values (`"1e20"`, `NaN`, `±Infinity`).
+  - `qt`: `Interval` scanning handles `math.MinInt64` microseconds and full PostgreSQL unit forms emitted by `Value()`; `Vector.Scan` and `Hstore.Scan` leave receivers untouched on error.
+  - `qjson` / `qjson/validator`: guards cyclic `JSONInner` unwrapping against stack overflow; synchronizes `Validator.SetMessageFunc` and `Validate` against data races.
+  - `qpage`, `qtest`, `otelqlx`: `qpage.Sorts` rejects custom float keys unable to round-trip cursor values cleanly; `qtest.LoadKnown` panics on malformed JSON instead of swallowing it as an empty map; `otelqlx.New` ignores `nil` options safely.
+- **Internal tooling**: fixes across `internal/embedalloc`, `internal/miniyaml`, `internal/regress`, `internal/pgtext`, `internal/grammar`, `internal/pgcat`, `internal/catalog`, and `internal/packs`.
+
 ## v1.9.0 - 2026-12-13
 
 ### Breaking
