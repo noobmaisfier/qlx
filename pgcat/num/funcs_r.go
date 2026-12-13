@@ -24,23 +24,23 @@ func Random() qlx.Expr[float64] {
 }
 
 // RandomInt4Int4 calls pg_catalog.random(int4, int4). Requires PostgreSQL 17. VOLATILE.
-func RandomInt4Int4(min qlx.Operand[int32], max qlx.Operand[int32]) qlx.Expr[int32] {
-	return qlx.FuncCallSince[int32](17, "pg_catalog", "random", qlx.ArgT(min, pgInt4), qlx.ArgT(max, pgInt4))
+func RandomInt4Int4(min_ qlx.Operand[int32], max_ qlx.Operand[int32]) qlx.Expr[int32] {
+	return qlx.FuncCallSince[int32](17, "pg_catalog", "random", qlx.ArgT(min_, pgInt4), qlx.ArgT(max_, pgInt4))
 }
 
 // RandomInt4Int4N calls pg_catalog.random(int4, int4). Requires PostgreSQL 17. VOLATILE. Arguments may be NULL; the result is NULL if any is.
-func RandomInt4Int4N(min qlx.Operand[qt.Null[int32]], max qlx.Operand[qt.Null[int32]]) qlx.Expr[qt.Null[int32]] {
-	return qlx.FuncCallSince[qt.Null[int32]](17, "pg_catalog", "random", qlx.ArgT(min, pgInt4), qlx.ArgT(max, pgInt4))
+func RandomInt4Int4N(min_ qlx.Operand[qt.Null[int32]], max_ qlx.Operand[qt.Null[int32]]) qlx.Expr[qt.Null[int32]] {
+	return qlx.FuncCallSince[qt.Null[int32]](17, "pg_catalog", "random", qlx.ArgT(min_, pgInt4), qlx.ArgT(max_, pgInt4))
 }
 
 // RandomInt8Int8 calls pg_catalog.random(int8, int8). Requires PostgreSQL 17. VOLATILE.
-func RandomInt8Int8(min qlx.Operand[int64], max qlx.Operand[int64]) qlx.Expr[int64] {
-	return qlx.FuncCallSince[int64](17, "pg_catalog", "random", qlx.ArgT(min, pgInt8), qlx.ArgT(max, pgInt8))
+func RandomInt8Int8(min_ qlx.Operand[int64], max_ qlx.Operand[int64]) qlx.Expr[int64] {
+	return qlx.FuncCallSince[int64](17, "pg_catalog", "random", qlx.ArgT(min_, pgInt8), qlx.ArgT(max_, pgInt8))
 }
 
 // RandomInt8Int8N calls pg_catalog.random(int8, int8). Requires PostgreSQL 17. VOLATILE. Arguments may be NULL; the result is NULL if any is.
-func RandomInt8Int8N(min qlx.Operand[qt.Null[int64]], max qlx.Operand[qt.Null[int64]]) qlx.Expr[qt.Null[int64]] {
-	return qlx.FuncCallSince[qt.Null[int64]](17, "pg_catalog", "random", qlx.ArgT(min, pgInt8), qlx.ArgT(max, pgInt8))
+func RandomInt8Int8N(min_ qlx.Operand[qt.Null[int64]], max_ qlx.Operand[qt.Null[int64]]) qlx.Expr[qt.Null[int64]] {
+	return qlx.FuncCallSince[qt.Null[int64]](17, "pg_catalog", "random", qlx.ArgT(min_, pgInt8), qlx.ArgT(max_, pgInt8))
 }
 
 // RandomNormal calls pg_catalog.random_normal(float8, float8). VOLATILE.
@@ -54,13 +54,13 @@ func RandomNormalN(mean qlx.Operand[qt.Null[float64]], stddev qlx.Operand[qt.Nul
 }
 
 // RandomNumericNumeric calls pg_catalog.random(numeric, numeric). Requires PostgreSQL 17. VOLATILE.
-func RandomNumericNumeric(min qlx.Operand[qt.Numeric], max qlx.Operand[qt.Numeric]) qlx.Expr[qt.Numeric] {
-	return qlx.FuncCallSince[qt.Numeric](17, "pg_catalog", "random", qlx.ArgT(min, pgNumeric), qlx.ArgT(max, pgNumeric))
+func RandomNumericNumeric(min_ qlx.Operand[qt.Numeric], max_ qlx.Operand[qt.Numeric]) qlx.Expr[qt.Numeric] {
+	return qlx.FuncCallSince[qt.Numeric](17, "pg_catalog", "random", qlx.ArgT(min_, pgNumeric), qlx.ArgT(max_, pgNumeric))
 }
 
 // RandomNumericNumericN calls pg_catalog.random(numeric, numeric). Requires PostgreSQL 17. VOLATILE. Arguments may be NULL; the result is NULL if any is.
-func RandomNumericNumericN(min qlx.Operand[qt.Null[qt.Numeric]], max qlx.Operand[qt.Null[qt.Numeric]]) qlx.Expr[qt.Null[qt.Numeric]] {
-	return qlx.FuncCallSince[qt.Null[qt.Numeric]](17, "pg_catalog", "random", qlx.ArgT(min, pgNumeric), qlx.ArgT(max, pgNumeric))
+func RandomNumericNumericN(min_ qlx.Operand[qt.Null[qt.Numeric]], max_ qlx.Operand[qt.Null[qt.Numeric]]) qlx.Expr[qt.Null[qt.Numeric]] {
+	return qlx.FuncCallSince[qt.Null[qt.Numeric]](17, "pg_catalog", "random", qlx.ArgT(min_, pgNumeric), qlx.ArgT(max_, pgNumeric))
 }
 
 // RegrAvgx calls pg_catalog.regr_avgx(float8, float8).

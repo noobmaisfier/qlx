@@ -10,31 +10,31 @@ import (
 )
 
 // RandomDateDate calls pg_catalog.random(date, date). Requires PostgreSQL 19. VOLATILE.
-func RandomDateDate(min qlx.Operand[qt.Date], max qlx.Operand[qt.Date]) qlx.Expr[qt.Date] {
-	return qlx.FuncCallSince[qt.Date](19, "pg_catalog", "random", qlx.ArgT(min, pgDate), qlx.ArgT(max, pgDate))
+func RandomDateDate(min_ qlx.Operand[qt.Date], max_ qlx.Operand[qt.Date]) qlx.Expr[qt.Date] {
+	return qlx.FuncCallSince[qt.Date](19, "pg_catalog", "random", qlx.ArgT(min_, pgDate), qlx.ArgT(max_, pgDate))
 }
 
 // RandomDateDateN calls pg_catalog.random(date, date). Requires PostgreSQL 19. VOLATILE. Arguments may be NULL; the result is NULL if any is.
-func RandomDateDateN(min qlx.Operand[qt.Null[qt.Date]], max qlx.Operand[qt.Null[qt.Date]]) qlx.Expr[qt.Null[qt.Date]] {
-	return qlx.FuncCallSince[qt.Null[qt.Date]](19, "pg_catalog", "random", qlx.ArgT(min, pgDate), qlx.ArgT(max, pgDate))
+func RandomDateDateN(min_ qlx.Operand[qt.Null[qt.Date]], max_ qlx.Operand[qt.Null[qt.Date]]) qlx.Expr[qt.Null[qt.Date]] {
+	return qlx.FuncCallSince[qt.Null[qt.Date]](19, "pg_catalog", "random", qlx.ArgT(min_, pgDate), qlx.ArgT(max_, pgDate))
 }
 
 // RandomTimestampTimestamp calls pg_catalog.random(timestamp, timestamp). Requires PostgreSQL 19. VOLATILE.
-func RandomTimestampTimestamp(min qlx.Operand[qt.LocalTime], max qlx.Operand[qt.LocalTime]) qlx.Expr[qt.LocalTime] {
-	return qlx.FuncCallSince[qt.LocalTime](19, "pg_catalog", "random", qlx.ArgT(min, pgTimestamp), qlx.ArgT(max, pgTimestamp))
+func RandomTimestampTimestamp(min_ qlx.Operand[qt.LocalTime], max_ qlx.Operand[qt.LocalTime]) qlx.Expr[qt.LocalTime] {
+	return qlx.FuncCallSince[qt.LocalTime](19, "pg_catalog", "random", qlx.ArgT(min_, pgTimestamp), qlx.ArgT(max_, pgTimestamp))
 }
 
 // RandomTimestampTimestampN calls pg_catalog.random(timestamp, timestamp). Requires PostgreSQL 19. VOLATILE. Arguments may be NULL; the result is NULL if any is.
-func RandomTimestampTimestampN(min qlx.Operand[qt.Null[qt.LocalTime]], max qlx.Operand[qt.Null[qt.LocalTime]]) qlx.Expr[qt.Null[qt.LocalTime]] {
-	return qlx.FuncCallSince[qt.Null[qt.LocalTime]](19, "pg_catalog", "random", qlx.ArgT(min, pgTimestamp), qlx.ArgT(max, pgTimestamp))
+func RandomTimestampTimestampN(min_ qlx.Operand[qt.Null[qt.LocalTime]], max_ qlx.Operand[qt.Null[qt.LocalTime]]) qlx.Expr[qt.Null[qt.LocalTime]] {
+	return qlx.FuncCallSince[qt.Null[qt.LocalTime]](19, "pg_catalog", "random", qlx.ArgT(min_, pgTimestamp), qlx.ArgT(max_, pgTimestamp))
 }
 
 // RandomTimestamptzTimestamptz calls pg_catalog.random(timestamptz, timestamptz). Requires PostgreSQL 19. VOLATILE.
-func RandomTimestamptzTimestamptz(min qlx.Operand[time.Time], max qlx.Operand[time.Time]) qlx.Expr[time.Time] {
-	return qlx.FuncCallSince[time.Time](19, "pg_catalog", "random", qlx.ArgT(min, pgTimestamptz), qlx.ArgT(max, pgTimestamptz))
+func RandomTimestamptzTimestamptz(min_ qlx.Operand[time.Time], max_ qlx.Operand[time.Time]) qlx.Expr[time.Time] {
+	return qlx.FuncCallSince[time.Time](19, "pg_catalog", "random", qlx.ArgT(min_, pgTimestamptz), qlx.ArgT(max_, pgTimestamptz))
 }
 
 // RandomTimestamptzTimestamptzN calls pg_catalog.random(timestamptz, timestamptz). Requires PostgreSQL 19. VOLATILE. Arguments may be NULL; the result is NULL if any is.
-func RandomTimestamptzTimestamptzN(min qlx.Operand[qt.Null[time.Time]], max qlx.Operand[qt.Null[time.Time]]) qlx.Expr[qt.Null[time.Time]] {
-	return qlx.FuncCallSince[qt.Null[time.Time]](19, "pg_catalog", "random", qlx.ArgT(min, pgTimestamptz), qlx.ArgT(max, pgTimestamptz))
+func RandomTimestamptzTimestamptzN(min_ qlx.Operand[qt.Null[time.Time]], max_ qlx.Operand[qt.Null[time.Time]]) qlx.Expr[qt.Null[time.Time]] {
+	return qlx.FuncCallSince[qt.Null[time.Time]](19, "pg_catalog", "random", qlx.ArgT(min_, pgTimestamptz), qlx.ArgT(max_, pgTimestamptz))
 }

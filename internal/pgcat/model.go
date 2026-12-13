@@ -60,24 +60,24 @@ func (f Fn) shapeKey() string {
 }
 
 // mergeKey is the identity Merge groups versions by: shapeKey plus every
-// attribute a wrapper is generated from (result type and kind, set-returning
-// shape, strictness, volatility, variadic/out modes, owning schema,
-// argument names and argument defaults), length-prefixed so no name bytes
-// can shift a field boundary. The name and each argument are encoded
-// separately, not via Sig(): Sig() joins arguments with commas, so
-// ("a,b") and ("a", "b") would collide there, and likewise for operators
-// and casts below. List counts are length-prefixed fields too, so a count
-// cannot merge into the next field's length. Without the attributes, a
-// function whose result or strictness changed between majors was merged
-// into its first-seen form and the change was lost silently (in whichever
-// order the ledgers were merged); with them it splits into one entry per
-// attribute set, each with its own version range, exactly like record
-// shapes — and Generate already tells same-signature shapes apart by
-// version tag. On the real pgcat.json the added fields split nothing
-// further: entries whose ArgNames differ already differ in OUT columns
-// (TestMergeCurrentLedgerIsIdempotent). The changed tie-break encoding
-// may reorder same-signature entries in Normalize; the ledger on disk is
-// rewritten in that order with the same entry set.
+// runtime attribute a wrapper is generated from (result type and kind,
+// set-returning shape, strictness, volatility, variadic/out modes, owning
+// schema), length-prefixed so no name bytes can shift a field boundary. The
+// name and each argument are encoded separately, not via Sig(): Sig() joins
+// arguments with commas, so ("a,b") and ("a", "b") would collide there, and
+// likewise for operators and casts below. List counts are length-prefixed
+// fields too, so a count cannot merge into the next field's length. Without
+// these attributes, a function whose result or strictness changed between
+// majors was merged into its first-seen form and the change was lost
+// silently (in whichever order the ledgers were merged); with them it splits
+// into one entry per attribute set, each with its own version range,
+// exactly like record shapes — and Generate already tells same-signature
+// shapes apart by version tag. Argument names (proargnames) and SQL default
+// counts (pronargdefaults) are intentionally excluded: PostgreSQL routinely
+// adds or renames parameter names (e.g. string/pattern on regexp_*,
+// value/delimiter on string_agg, key/value on json_object_agg) or adds
+// defaults without changing positional SQL compatibility, and splitting on
+// them would fracture stable unversioned wrappers into UpTo/From variants.
 func (f Fn) mergeKey() string {
 	var b strings.Builder
 	field := func(s string) {
@@ -104,11 +104,6 @@ func (f Fn) mergeKey() string {
 		field(o.Name)
 		field(o.Type)
 	}
-	field(strconv.Itoa(len(f.ArgNames)))
-	for _, a := range f.ArgNames {
-		field(a)
-	}
-	field(strconv.Itoa(f.Defaults))
 	return b.String()
 }
 

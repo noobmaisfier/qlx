@@ -500,10 +500,12 @@ func TestMergeSplitsOnAttributeChanges(t *testing.T) {
 	}
 }
 
-// Argument names and argument defaults are part of a function's identity
-// for Merge: a signature whose parameter name (which Generate emits) or
-// default count changes between majors splits into one entry per form.
-func TestMergeSplitsOnArgNamesAndDefaults(t *testing.T) {
+// Parameter names (proargnames) and SQL default counts alone do not split an
+// otherwise identical signature across majors: PostgreSQL routinely adds or
+// renames SQL parameter names (like regexp_match's "string"/"pattern") while
+// keeping positional SQL compatibility, so Merge keeps a single unversioned
+// Go wrapper instead of fracturing stable symbols into UpTo/From variants.
+func TestMergeKeepsSingleEntryWhenOnlyArgNamesOrDefaultsDiffer(t *testing.T) {
 	v16 := &pgcat.Ledger{Versions: []int{16}, Funcs: []pgcat.Fn{
 		{Name: "f", Kind: "f", Args: []string{"int4"}, ArgNames: []string{"x"}, Ret: "int4", Strict: true, Volatility: "i"},
 		{Name: "g", Kind: "f", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i"},
@@ -513,27 +515,13 @@ func TestMergeSplitsOnArgNamesAndDefaults(t *testing.T) {
 		{Name: "g", Kind: "f", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i", Defaults: 1},
 	}}
 	m := pgcat.Merge(v16, v18)
-	if len(m.Funcs) != 4 {
-		t.Fatalf("want 2 entries per function, got %d: %+v", len(m.Funcs), m.Funcs)
+	if len(m.Funcs) != 2 {
+		t.Fatalf("want 1 merged entry per function, got %d: %+v", len(m.Funcs), m.Funcs)
 	}
-	byName := map[string][]pgcat.Fn{}
 	for _, f := range m.Funcs {
-		byName[f.Name] = append(byName[f.Name], f)
-	}
-	// Normalize orders same-signature entries by mergeKey; ranges tell them apart.
-	fRange := map[[2]int]string{}
-	for _, f := range byName["f"] {
-		fRange[[2]int{f.Since, f.Until}] = f.ArgNames[0]
-	}
-	if fRange[[2]int{0, 18}] != "x" || fRange[[2]int{18, 0}] != "y" {
-		t.Errorf("f split by argument name = %v, want x in {0 18} and y in {18 0}", fRange)
-	}
-	gRange := map[[2]int]int{}
-	for _, f := range byName["g"] {
-		gRange[[2]int{f.Since, f.Until}] = f.Defaults
-	}
-	if gRange[[2]int{0, 18}] != 0 || gRange[[2]int{18, 0}] != 1 {
-		t.Errorf("g split by defaults = %v, want 0 in {0 18} and 1 in {18 0}", gRange)
+		if f.Since != 0 || f.Until != 0 {
+			t.Errorf("%s unexpectedly split into range [%d,%d)", f.Name, f.Since, f.Until)
+		}
 	}
 }
 
@@ -600,13 +588,8 @@ func TestDiffShapeKeyCountsArePrefixedFields(t *testing.T) {
 	}
 }
 
-// The committed pgcat.json merges to itself: the stricter merge identity
-// (now including ArgNames and Defaults) must not split it — on the real
-// ledger the entries whose ArgNames differ already differ in OUT columns,
-// so they were already separate entries. (Normalize may order
-// same-signature entries differently than an older mergeKey did; both
-// sides here are marshaled with the current code, and the ledger on disk
-// is kept in that normalized order.)
+// The committed pgcat.json merges to itself: Normalize keeps the same entry
+// set across identical merges.
 func TestMergeCurrentLedgerIsIdempotent(t *testing.T) {
 	data, err := os.ReadFile("../../pgcat.json")
 	if err != nil {
@@ -645,7 +628,7 @@ func TestMergeCurrentLedgerIsIdempotent(t *testing.T) {
 func TestGenerateJointFuncOpNamesAndBuiltinParams(t *testing.T) {
 	l := &pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{
 		{Name: "op_plus_int4_int4", Kind: "f", Args: []string{"int4", "int4"}, ArgNames: []string{"a", "b"}, Ret: "int4", Strict: true, Volatility: "i"},
-		{Name: "uses_builtins", Kind: "f", Args: []string{"text", "text", "text"}, ArgNames: []string{"append", "len", "copy"}, Ret: "text", Volatility: "v"},
+		{Name: "uses_builtins", Kind: "f", Args: []string{"text", "text", "text", "text"}, ArgNames: []string{"append", "len", "copy", "string"}, Ret: "text", Volatility: "v"},
 		{Name: "collect", Kind: "f", Args: []string{"text", "any"}, ArgNames: []string{"append", "rest"}, Ret: "int4", Volatility: "i", Variadic: true},
 	}, Ops: []pgcat.Op{
 		{Name: "+", Left: "int4", Right: "int4", Ret: "int4", Proc: "int4pl"},
@@ -669,13 +652,14 @@ func TestGenerateJointFuncOpNamesAndBuiltinParams(t *testing.T) {
 		"append_ qlx.Operand[string]",
 		"len_ qlx.Operand[string]",
 		"copy_ qlx.Operand[string]",
+		"string_ qlx.Operand[string]",
 		"append([]qlx.Value{",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("generated code lacks %q", want)
 		}
 	}
-	for _, bad := range []string{"(append qlx.Operand", ", len qlx.Operand", ", copy qlx.Operand"} {
+	for _, bad := range []string{"(append qlx.Operand", ", len qlx.Operand", ", copy qlx.Operand", ", string qlx.Operand"} {
 		if strings.Contains(s, bad) {
 			t.Errorf("parameter shadows a builtin (%q):\n%s", bad, s)
 		}

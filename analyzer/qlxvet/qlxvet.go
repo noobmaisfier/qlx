@@ -96,8 +96,8 @@ type checker struct {
 	selBad     map[types.Object]bool     // variables reassigned to something else, or whose address is taken
 	reassigned map[types.Object]bool
 	aliases    map[aliasKey]types.Object // one object per (table variable, alias literal)
-	funcDecls   map[types.Object]*ast.FuncDecl
-	rowUses     map[*ast.CallExpr]rowUse // RowValues call-site classification
+	funcDecls  map[types.Object]*ast.FuncDecl
+	rowUses    map[*ast.CallExpr]rowUse // RowValues call-site classification
 }
 
 type rowUse struct {

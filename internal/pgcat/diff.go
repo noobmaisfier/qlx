@@ -2,7 +2,6 @@ package pgcat
 
 import (
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -140,14 +139,13 @@ func normSchema(s string) string {
 	return s
 }
 
-// fnDelta lists the attributes that changed between two forms of one
-// function: the attributes Generate reads when it builds a wrapper, other
-// than its identity. Name, argument types and OUT columns are part of
-// shapeKey already, and Since/Until — which Generate also reads, for its
-// version gates and naming tags — are the entry's version placement, not a
-// change of form: Diff compares single-server ledgers (see At, which
-// clears the ranges), so they are not reported here. Defaults is reported
-// too, as Merge splits on it, though Generate does not read it yet.
+// fnDelta lists the runtime attributes that changed between two forms of one
+// function: the attributes Generate reads when it builds a wrapper that affect
+// its Go signature or SQL semantics (kind, result, volatility, strictness,
+// set-returning, schema, variadic, OUT modes). Name, argument types and OUT
+// columns are part of shapeKey already; Since/Until are version placement; and
+// ArgNames/Defaults are excluded because PostgreSQL frequently adds or renames
+// parameter names across majors without changing positional compatibility.
 func fnDelta(o, f Fn) string {
 	var d []string
 	if o.Kind != f.Kind {
@@ -173,12 +171,6 @@ func fnDelta(o, f Fn) string {
 	}
 	if o.OutModes != f.OutModes {
 		d = append(d, fmt.Sprintf("out modes %v→%v", o.OutModes, f.OutModes))
-	}
-	if !slices.Equal(o.ArgNames, f.ArgNames) {
-		d = append(d, fmt.Sprintf("argument names %v→%v", o.ArgNames, f.ArgNames))
-	}
-	if o.Defaults != f.Defaults {
-		d = append(d, fmt.Sprintf("defaults %d→%d", o.Defaults, f.Defaults))
 	}
 	return strings.Join(d, ", ")
 }

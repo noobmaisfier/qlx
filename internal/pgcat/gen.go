@@ -934,10 +934,23 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 	}
 	var params, args []string
 	// Predeclared identifiers a parameter must not shadow: variadic bodies
-	// call append (a parameter named append would capture it in its own
-	// body), and the other builtins are reserved with it, as in codegen's
-	// shadowed set, so no parameter ever takes a builtin's name.
-	taken := map[string]bool{"qlx": true, "qt": true, "append": true, "len": true, "cap": true, "make": true, "new": true, "copy": true}
+	// call append, and parameter type expressions reference predeclared types
+	// like string/int/bool/any/error (a PG parameter named "string" as in
+	// regexp_match would otherwise break `qlx.Operand[string]`).
+	taken := map[string]bool{
+		"qlx": true, "qt": true,
+		"any": true, "bool": true, "byte": true, "comparable": true,
+		"complex64": true, "complex128": true, "error": true,
+		"float32": true, "float64": true,
+		"int": true, "int8": true, "int16": true, "int32": true, "int64": true,
+		"rune": true, "string": true,
+		"uint": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true, "uintptr": true,
+		"true": true, "false": true, "iota": true, "nil": true,
+		"append": true, "cap": true, "clear": true, "close": true, "complex": true,
+		"copy": true, "delete": true, "imag": true, "len": true, "make": true,
+		"max": true, "min": true, "new": true, "panic": true, "print": true,
+		"println": true, "real": true, "recover": true,
+	}
 	// Package names the body can mention (time, netip, uuid, json, pgtype...)
 	// must not be shadowed by a parameter either.
 	for _, im := range w.ret.imports {

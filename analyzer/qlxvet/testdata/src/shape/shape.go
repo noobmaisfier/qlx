@@ -318,7 +318,7 @@ func reviewRegressionShapes(cond bool, cl *pgxexec.Client) {
 	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a"), Users.Tier.ToIf(tierOpt))))
 
 	// Chunks validates each row against target scope (V026) and required columns (V008).
-	use(q.InsertInto(Users).Chunks([]q.RowAssigner{q.RowValues(Orders.Total.To(1))}, 10)) // want `V026`
+	use(q.InsertInto(Users).Chunks([]q.RowAssigner{q.RowValues(Orders.Total.To(1))}, 10))   // want `V026`
 	use(q.InsertInto(Users).Chunks([]q.RowAssigner{q.RowValues(Users.Tier.To("pro"))}, 10)) // want `V008 INSERT INTO users does not set required column\(s\) email`
 	_ = cl
 

@@ -30,43 +30,43 @@ func MakeIntervalN(years qlx.Operand[qt.Null[int32]], months qlx.Operand[qt.Null
 }
 
 // MakeTime calls pg_catalog.make_time(int4, int4, float8).
-func MakeTime(hour qlx.Operand[int32], min qlx.Operand[int32], sec qlx.Operand[float64]) qlx.Expr[qt.TimeOfDay] {
-	return qlx.FuncCall[qt.TimeOfDay]("pg_catalog", "make_time", qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8))
+func MakeTime(hour qlx.Operand[int32], min_ qlx.Operand[int32], sec qlx.Operand[float64]) qlx.Expr[qt.TimeOfDay] {
+	return qlx.FuncCall[qt.TimeOfDay]("pg_catalog", "make_time", qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8))
 }
 
 // MakeTimeN calls pg_catalog.make_time(int4, int4, float8). Arguments may be NULL; the result is NULL if any is.
-func MakeTimeN(hour qlx.Operand[qt.Null[int32]], min qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[qt.TimeOfDay]] {
-	return qlx.FuncCall[qt.Null[qt.TimeOfDay]]("pg_catalog", "make_time", qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8))
+func MakeTimeN(hour qlx.Operand[qt.Null[int32]], min_ qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[qt.TimeOfDay]] {
+	return qlx.FuncCall[qt.Null[qt.TimeOfDay]]("pg_catalog", "make_time", qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8))
 }
 
 // MakeTimestamp calls pg_catalog.make_timestamp(int4, int4, int4, int4, int4, float8).
-func MakeTimestamp(year qlx.Operand[int32], month qlx.Operand[int32], mday qlx.Operand[int32], hour qlx.Operand[int32], min qlx.Operand[int32], sec qlx.Operand[float64]) qlx.Expr[qt.LocalTime] {
-	return qlx.FuncCall[qt.LocalTime]("pg_catalog", "make_timestamp", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8))
+func MakeTimestamp(year qlx.Operand[int32], month qlx.Operand[int32], mday qlx.Operand[int32], hour qlx.Operand[int32], min_ qlx.Operand[int32], sec qlx.Operand[float64]) qlx.Expr[qt.LocalTime] {
+	return qlx.FuncCall[qt.LocalTime]("pg_catalog", "make_timestamp", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8))
 }
 
 // MakeTimestampN calls pg_catalog.make_timestamp(int4, int4, int4, int4, int4, float8). Arguments may be NULL; the result is NULL if any is.
-func MakeTimestampN(year qlx.Operand[qt.Null[int32]], month qlx.Operand[qt.Null[int32]], mday qlx.Operand[qt.Null[int32]], hour qlx.Operand[qt.Null[int32]], min qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[qt.LocalTime]] {
-	return qlx.FuncCall[qt.Null[qt.LocalTime]]("pg_catalog", "make_timestamp", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8))
+func MakeTimestampN(year qlx.Operand[qt.Null[int32]], month qlx.Operand[qt.Null[int32]], mday qlx.Operand[qt.Null[int32]], hour qlx.Operand[qt.Null[int32]], min_ qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[qt.LocalTime]] {
+	return qlx.FuncCall[qt.Null[qt.LocalTime]]("pg_catalog", "make_timestamp", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8))
 }
 
 // MakeTimestamptzInt4Int4Int4Int4Int4Float8 calls pg_catalog.make_timestamptz(int4, int4, int4, int4, int4, float8).
-func MakeTimestamptzInt4Int4Int4Int4Int4Float8(year qlx.Operand[int32], month qlx.Operand[int32], mday qlx.Operand[int32], hour qlx.Operand[int32], min qlx.Operand[int32], sec qlx.Operand[float64]) qlx.Expr[time.Time] {
-	return qlx.FuncCall[time.Time]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8))
+func MakeTimestamptzInt4Int4Int4Int4Int4Float8(year qlx.Operand[int32], month qlx.Operand[int32], mday qlx.Operand[int32], hour qlx.Operand[int32], min_ qlx.Operand[int32], sec qlx.Operand[float64]) qlx.Expr[time.Time] {
+	return qlx.FuncCall[time.Time]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8))
 }
 
 // MakeTimestamptzInt4Int4Int4Int4Int4Float8N calls pg_catalog.make_timestamptz(int4, int4, int4, int4, int4, float8). Arguments may be NULL; the result is NULL if any is.
-func MakeTimestamptzInt4Int4Int4Int4Int4Float8N(year qlx.Operand[qt.Null[int32]], month qlx.Operand[qt.Null[int32]], mday qlx.Operand[qt.Null[int32]], hour qlx.Operand[qt.Null[int32]], min qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[time.Time]] {
-	return qlx.FuncCall[qt.Null[time.Time]]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8))
+func MakeTimestamptzInt4Int4Int4Int4Int4Float8N(year qlx.Operand[qt.Null[int32]], month qlx.Operand[qt.Null[int32]], mday qlx.Operand[qt.Null[int32]], hour qlx.Operand[qt.Null[int32]], min_ qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]]) qlx.Expr[qt.Null[time.Time]] {
+	return qlx.FuncCall[qt.Null[time.Time]]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8))
 }
 
 // MakeTimestamptzInt4Int4Int4Int4Int4Float8Text calls pg_catalog.make_timestamptz(int4, int4, int4, int4, int4, float8, text).
-func MakeTimestamptzInt4Int4Int4Int4Int4Float8Text(year qlx.Operand[int32], month qlx.Operand[int32], mday qlx.Operand[int32], hour qlx.Operand[int32], min qlx.Operand[int32], sec qlx.Operand[float64], timezone qlx.Operand[string]) qlx.Expr[time.Time] {
-	return qlx.FuncCall[time.Time]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8), qlx.ArgT(timezone, pgText))
+func MakeTimestamptzInt4Int4Int4Int4Int4Float8Text(year qlx.Operand[int32], month qlx.Operand[int32], mday qlx.Operand[int32], hour qlx.Operand[int32], min_ qlx.Operand[int32], sec qlx.Operand[float64], timezone qlx.Operand[string]) qlx.Expr[time.Time] {
+	return qlx.FuncCall[time.Time]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8), qlx.ArgT(timezone, pgText))
 }
 
 // MakeTimestamptzInt4Int4Int4Int4Int4Float8TextN calls pg_catalog.make_timestamptz(int4, int4, int4, int4, int4, float8, text). Arguments may be NULL; the result is NULL if any is.
-func MakeTimestamptzInt4Int4Int4Int4Int4Float8TextN(year qlx.Operand[qt.Null[int32]], month qlx.Operand[qt.Null[int32]], mday qlx.Operand[qt.Null[int32]], hour qlx.Operand[qt.Null[int32]], min qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]], timezone qlx.Operand[qt.Null[string]]) qlx.Expr[qt.Null[time.Time]] {
-	return qlx.FuncCall[qt.Null[time.Time]]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min, pgInt4), qlx.ArgT(sec, pgFloat8), qlx.ArgT(timezone, pgText))
+func MakeTimestamptzInt4Int4Int4Int4Int4Float8TextN(year qlx.Operand[qt.Null[int32]], month qlx.Operand[qt.Null[int32]], mday qlx.Operand[qt.Null[int32]], hour qlx.Operand[qt.Null[int32]], min_ qlx.Operand[qt.Null[int32]], sec qlx.Operand[qt.Null[float64]], timezone qlx.Operand[qt.Null[string]]) qlx.Expr[qt.Null[time.Time]] {
+	return qlx.FuncCall[qt.Null[time.Time]]("pg_catalog", "make_timestamptz", qlx.ArgT(year, pgInt4), qlx.ArgT(month, pgInt4), qlx.ArgT(mday, pgInt4), qlx.ArgT(hour, pgInt4), qlx.ArgT(min_, pgInt4), qlx.ArgT(sec, pgFloat8), qlx.ArgT(timezone, pgText))
 }
 
 // MaxDate calls pg_catalog.max(date).
