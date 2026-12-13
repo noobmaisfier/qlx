@@ -1,11 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/format"
 	"go/parser"
 	"go/token"
@@ -132,7 +132,8 @@ func genRows(dir string) ([]byte, int, error) {
 		if strings.HasSuffix(n, "_test.go") || n == "qlx_rows.go" {
 			return false
 		}
-		return !isBuildIgnored(filepath.Join(dir, n))
+		match, err := build.Default.MatchFile(dir, n)
+		return err == nil && match
 	}, parser.ParseComments)
 	if err != nil {
 		return nil, 0, err
@@ -195,6 +196,9 @@ func genRows(dir string) ([]byte, int, error) {
 						}
 					}
 					for _, id := range f.Names {
+						if id.Name == "_" {
+							continue
+						}
 						r.fields = append(r.fields, id.Name)
 					}
 				}
@@ -238,38 +242,31 @@ func hasRowDirective(cg *ast.CommentGroup) bool {
 }
 
 func parseRowsTarget(arg string) (base string, recursive bool) {
-	if !strings.Contains(arg, "...") {
-		if arg == "" {
-			return ".", false
-		}
-		return arg, false
+	if arg == "" {
+		return ".", false
+	}
+	if arg == "..." {
+		return ".", true
 	}
 	if arg == "/..." {
 		return "/", true
 	}
-	arg = strings.TrimSuffix(arg, "/...")
-	arg = strings.TrimSuffix(arg, "...")
-	if arg == "" || arg == "." {
-		return ".", true
-	}
-	return arg, true
-}
-
-func isBuildIgnored(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "//go:build ignore" || line == "// +build ignore" {
-			return true
+	if base, ok := strings.CutSuffix(arg, "/..."); ok {
+		if base == "" || base == "." {
+			return ".", true
 		}
-		if strings.HasPrefix(line, "package ") {
-			return false
+		return base, true
+	}
+	if sep := string(filepath.Separator); sep != "/" {
+		if arg == sep+"..." {
+			return sep, true
+		}
+		if base, ok := strings.CutSuffix(arg, sep+"..."); ok {
+			if base == "" || base == "." {
+				return ".", true
+			}
+			return base, true
 		}
 	}
-	return false
+	return arg, false
 }

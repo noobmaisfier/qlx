@@ -173,15 +173,27 @@ func walk(raw []byte, t reflect.Type, path string) (string, bool) {
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return "", false
 	}
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if s, ok := shaperOf(t); ok {
+	var seenShaper map[reflect.Type]bool
+	for {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		s, ok := shaperOf(t)
+		if !ok {
+			break
+		}
+		if seenShaper[t] {
+			return "", false
+		}
+		if seenShaper == nil {
+			seenShaper = map[reflect.Type]bool{}
+		}
+		seenShaper[t] = true
 		inner := s.JSONInner()
 		if inner == nil {
 			return "", false
 		}
-		return walk(raw, inner, path)
+		t = inner
 	}
 	if k, ok := keyedOf(t); ok {
 		keys := k.JSONKeys()

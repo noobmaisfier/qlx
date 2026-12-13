@@ -120,7 +120,7 @@ func floatBitSize(k reflect.Kind) int {
 // string sentinel via strconv.FormatFloat; finite floats keep plain numbers.
 func marshalKeyValue(v any) ([]byte, error) {
 	rv := reflect.ValueOf(v)
-	if rv.IsValid() && isFloatKind(rv.Kind()) {
+	if rv.IsValid() && isFloatKind(rv.Kind()) && !hasMarshaler(rv.Type(), reflect.PointerTo(rv.Type())) {
 		f := rv.Float()
 		if math.IsInf(f, 0) || math.IsNaN(f) {
 			return json.Marshal(strconv.FormatFloat(f, 'g', -1, floatBitSize(rv.Kind())))

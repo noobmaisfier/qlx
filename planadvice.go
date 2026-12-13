@@ -261,13 +261,33 @@ const (
 	HashJoinMethod        JoinMethod = "HASH_JOIN"
 )
 
+func validJoinMethod(m JoinMethod) bool {
+	switch m {
+	case MergeJoinMaterialize, MergeJoinPlain,
+		NestedLoopMaterialize, NestedLoopMemoize, NestedLoopPlain,
+		HashJoinMethod:
+		return true
+	}
+	return false
+}
+
 // Using is METHOD(a b): each target is on the inner side of its own join of
 // that method.
-func (m JoinMethod) Using(ts ...AdviceTarget) AdviceItem { return simpleTag(string(m), ts) }
+func (m JoinMethod) Using(ts ...AdviceTarget) AdviceItem {
+	if !validJoinMethod(m) {
+		return AdviceItem{err: fmt.Errorf("%w: invalid join method %q", ErrShape, m)}
+	}
+	return simpleTag(string(m), ts)
+}
 
 // Together is METHOD((a b)): the targets together form the inner side of one
 // join of that method.
-func (m JoinMethod) Together(ts ...AdviceTarget) AdviceItem { return groupedTag(string(m), ts) }
+func (m JoinMethod) Together(ts ...AdviceTarget) AdviceItem {
+	if !validJoinMethod(m) {
+		return AdviceItem{err: fmt.Errorf("%w: invalid join method %q", ErrShape, m)}
+	}
+	return groupedTag(string(m), ts)
+}
 
 // HashJoin is HASH_JOIN(targets...).
 func HashJoin(ts ...AdviceTarget) AdviceItem { return HashJoinMethod.Using(ts...) }
@@ -315,6 +335,9 @@ func (a AdviceSet) String() (string, error) {
 	for _, it := range a.items {
 		if it.err != nil {
 			return "", it.err
+		}
+		if it.text == "" {
+			return "", fmt.Errorf("%w: empty advice item", ErrShape)
 		}
 		parts = append(parts, it.text)
 	}

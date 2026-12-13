@@ -86,7 +86,11 @@ func Elem(v any) (text string, null bool, err error) {
 	case float64:
 		return float(x, 64), false, nil
 	case time.Time:
-		return x.Format("2006-01-02 15:04:05.999999999Z07:00"), false, nil
+		layout := "2006-01-02 15:04:05.999999999Z07:00"
+		if _, off := x.Zone(); off%60 != 0 {
+			layout = "2006-01-02 15:04:05.999999999Z07:00:00"
+		}
+		return x.Format(layout), false, nil
 	case [16]byte:
 		h := fmt.Sprintf("%x", x[:])
 		return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], false, nil

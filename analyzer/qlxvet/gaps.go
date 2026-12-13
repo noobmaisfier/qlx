@@ -218,7 +218,7 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 				}
 			})
 		}
-	case recvName(fn) != "" && noWindowMethods[fn.Name()]:
+	case recvName(fn) != "" && (noWindowMethods[fn.Name()] || (recvName(fn) == "WindowSpec" && fn.Name() == "OrderBy")):
 		clause := strings.ToUpper(fn.Name())
 		for _, a := range call.Args {
 			c.walkOuter(a, func(n ast.Node) {
@@ -236,8 +236,8 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 
 var noWindowMethods = map[string]bool{
 	"Where": true, "Having": true, "On": true, "GroupBy": true,
-	"Returning": true, "Set": true, "Row": true, "Values": true,
-	"DoUpdate": true, "DoUpdateWhere": true, "Filter": true,
+	"Returning": true, "Set": true, "SetPatch": true, "Row": true, "Values": true, "Chunks": true,
+	"DoUpdate": true, "DoUpdateWhere": true, "Filter": true, "PartitionBy": true,
 	"WhenMatched": true, "WhenNotMatched": true, "WhenNotMatchedBySource": true,
 	"ThenUpdate": true, "ThenInsert": true,
 }
@@ -600,7 +600,7 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 	}
 	colTable := func(col ast.Expr) types.Object {
 		base, _ := unwrapSubscript(col)
-		if s, ok := base.(*ast.SelectorExpr); ok {
+		if s := c.resolveColSel(base, 0); s != nil && c.isFieldSel(s) {
 			return c.tableVar(s.X)
 		}
 		return nil

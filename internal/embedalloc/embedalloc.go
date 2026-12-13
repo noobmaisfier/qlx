@@ -7,6 +7,11 @@ import (
 	"unsafe"
 )
 
+type embedVisit struct {
+	ptr uintptr
+	typ reflect.Type
+}
+
 // UnexportedEmbedPointers allocates every nil anonymous embedded pointer to a
 // struct of an unexported type reachable under v without allocating a named
 // pointer or entering slices, maps, interfaces, or types for which skip(t)
@@ -14,10 +19,10 @@ import (
 // to unexported *inner structs are still allocated when decoding structs so
 // valid non-null payloads decode (caller recover handles null if needed).
 func UnexportedEmbedPointers(v reflect.Value, skip func(reflect.Type) bool) {
-	walk(v, skip, map[reflect.Type]bool{})
+	walk(v, skip, map[embedVisit]bool{}, map[reflect.Type]bool{})
 }
 
-func walk(v reflect.Value, skip func(reflect.Type) bool, seen map[reflect.Type]bool) {
+func walk(v reflect.Value, skip func(reflect.Type) bool, seen map[embedVisit]bool, activeAnon map[reflect.Type]bool) {
 	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			return
@@ -31,11 +36,14 @@ func walk(v reflect.Value, skip func(reflect.Type) bool, seen map[reflect.Type]b
 	if skip != nil && skip(t) {
 		return
 	}
-	if seen[t] {
+	vis := embedVisit{ptr: v.UnsafeAddr(), typ: t}
+	if seen[vis] || activeAnon[t] {
 		return
 	}
-	seen[t] = true
-	defer delete(seen, t)
+	seen[vis] = true
+	defer delete(seen, vis)
+	activeAnon[t] = true
+	defer delete(activeAnon, t)
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		tag := f.Tag.Get("json")
@@ -53,8 +61,8 @@ func walk(v reflect.Value, skip func(reflect.Type) bool, seen map[reflect.Type]b
 			}
 			if f.Type.Kind() == reflect.Pointer {
 				if fv.IsNil() {
-					if f.IsExported() {
-						continue // encoding/json allocates exported embeds itself
+					if f.IsExported() || activeAnon[et] {
+						continue // encoding/json allocates exported embeds itself; avoid allocating recursive anonymous embeds
 					}
 					nv := reflect.New(et)
 					switch {
@@ -66,10 +74,10 @@ func walk(v reflect.Value, skip func(reflect.Type) bool, seen map[reflect.Type]b
 						continue
 					}
 				}
-				walk(fv, skip, seen)
+				walk(fv, skip, seen, activeAnon)
 				continue
 			}
-			walk(fv, skip, seen)
+			walk(fv, skip, seen, activeAnon)
 			continue
 		}
 		if !f.IsExported() {
@@ -77,10 +85,10 @@ func walk(v reflect.Value, skip func(reflect.Type) bool, seen map[reflect.Type]b
 		}
 		switch f.Type.Kind() {
 		case reflect.Struct:
-			walk(fv, skip, seen)
+			walk(fv, skip, seen, map[reflect.Type]bool{})
 		case reflect.Pointer:
 			if f.Type.Elem().Kind() == reflect.Struct && !fv.IsNil() {
-				walk(fv, skip, seen)
+				walk(fv, skip, seen, map[reflect.Type]bool{})
 			}
 		}
 	}

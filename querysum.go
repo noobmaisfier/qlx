@@ -34,10 +34,29 @@ func DescribeSQL(sql string) QueryInfo {
 	if strings.HasPrefix(s, tagPrefix) {
 		if end := strings.Index(s, " */"); end > 0 {
 			info.Name = s[len(tagPrefix):end]
-			s = strings.TrimLeft(s[end+3:], " \t\r\n")
+			s = s[end+3:]
 		}
 	}
-	s = strings.TrimLeft(s, "( \t\r\n")
+	for {
+		s = strings.TrimLeft(s, "( \t\r\n")
+		switch {
+		case strings.HasPrefix(s, "/*"):
+			end := strings.Index(s[2:], "*/")
+			if end < 0 {
+				return info
+			}
+			s = s[end+4:]
+		case strings.HasPrefix(s, "--"):
+			if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+				s = s[nl+1:]
+			} else {
+				return info
+			}
+		default:
+			goto verb
+		}
+	}
+verb:
 	word, rest := firstWord(s)
 	if !strings.EqualFold(word, "WITH") {
 		info.Operation = strings.ToUpper(word)

@@ -168,13 +168,64 @@ func gen(ledger, dir, pkg string, out io.Writer) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	want := make(map[string]bool, len(res.Files))
+	var extSubdir string
 	for name, src := range res.Files {
+		slash := filepath.ToSlash(name)
+		want[slash] = true
+		if extSubdir == "" && l.Extension != "" && strings.HasPrefix(slash, "ext/") {
+			if rest := strings.TrimPrefix(slash, "ext/"); rest != "" {
+				if idx := strings.IndexByte(rest, '/'); idx > 0 {
+					extSubdir = filepath.Join(dir, "ext", rest[:idx])
+				}
+			}
+		}
 		dst := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
 		if err := os.WriteFile(dst, src, 0o644); err != nil {
 			return err
+		}
+	}
+	walkRoot := dir
+	if l.Extension != "" {
+		walkRoot = extSubdir
+	}
+	if walkRoot != "" {
+		var dirs []string
+		err := filepath.WalkDir(walkRoot, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if l.Extension == "" && path == filepath.Join(dir, "ext") {
+					return filepath.SkipDir
+				}
+				if path != dir && path != walkRoot {
+					dirs = append(dirs, path)
+				}
+				return nil
+			}
+			if strings.HasSuffix(path, "pgcat_test.go") {
+				return nil
+			}
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return err
+			}
+			if !want[filepath.ToSlash(rel)] {
+				if err := os.Remove(path); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for i := len(dirs) - 1; i >= 0; i-- {
+			_ = os.Remove(dirs[i]) // only removes if empty
 		}
 	}
 	printReport(out, res.Report)

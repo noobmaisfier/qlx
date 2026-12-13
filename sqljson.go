@@ -33,8 +33,14 @@ func renderPassing(b *builder, ps []passItem, declared map[string]bool) {
 	if len(ps) == 0 {
 		return
 	}
+	seen := make(map[string]bool, len(ps))
 	b.write(" PASSING ")
 	joinParts(b, len(ps), func(i int) {
+		if seen[ps[i].name] {
+			b.fail(fmt.Errorf("%w: duplicate PASSING variable %q", ErrShape, ps[i].name))
+			return
+		}
+		seen[ps[i].name] = true
 		if isTypedNil(ps[i].val) {
 			b.fail(fmt.Errorf("%w: PASSING %q has no value", ErrShape, ps[i].name))
 			return
@@ -235,13 +241,13 @@ func (j JSONValueBuilder[T]) NullOnError() JSONValueBuilder[T]  { j.n.onErr = "N
 // DefaultOnEmpty returns v when the path matches nothing. The result is then
 // never NULL for that reason, but the type stays nullable.
 func (j JSONValueBuilder[T]) DefaultOnEmpty(v T) JSONValueBuilder[T] {
-	j.n.onEmpty, j.n.emptyDef = "DEFAULT", literalNode{v}
+	j.n.onEmpty, j.n.emptyDef = "DEFAULT", literalNode{cloneArg(v)}
 	return j
 }
 
 // DefaultOnError returns v when evaluation fails.
 func (j JSONValueBuilder[T]) DefaultOnError(v T) JSONValueBuilder[T] {
-	j.n.onErr, j.n.errDef = "DEFAULT", literalNode{v}
+	j.n.onErr, j.n.errDef = "DEFAULT", literalNode{cloneArg(v)}
 	return j
 }
 
@@ -506,6 +512,9 @@ func sqlLiteral(v any) (string, error) {
 		return sqlLiteral(a.QLXArg())
 	}
 	if t, ok := v.(time.Time); ok {
+		if t.Year() < 1 {
+			return "", fmt.Errorf("%w: a time before year 1 has no literal form here", ErrParams)
+		}
 		// RFC3339Nano prints the offset as ±hh:mm and drops its seconds,
 		// which would move the instant for a zone with a sub-minute offset
 		// (an LMT zone, say) and shift the wall clock of a timestamp column.

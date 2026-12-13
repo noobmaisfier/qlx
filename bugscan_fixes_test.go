@@ -1,0 +1,190 @@
+package qlx_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	q "github.com/noobmaisfier/qlx"
+	. "github.com/noobmaisfier/qlx/fixture"
+	"github.com/noobmaisfier/qlx/qt"
+)
+
+type unhashableWrap struct{ v any }
+
+type panicDescOrderable struct{ p *int }
+
+func (o *panicDescOrderable) Asc() q.OrderTerm  { return Users.ID.Asc() }
+func (o *panicDescOrderable) Desc() q.OrderTerm { _ = *o.p; return Users.ID.Desc() }
+
+func TestBugscanCoreFixes(t *testing.T) {
+	d := q.Dialect{Version: q.PG19}
+
+	t.Run("Cache comparable container holding unhashable value", func(t *testing.T) {
+		c := q.NewCache(4)
+		for _, shape := range []any{
+			unhashableWrap{v: []string{"a"}},
+			[1]any{map[string]int{"k": 1}},
+		} {
+			if _, err := c.Render(d, shape, func() q.Statement {
+				return q.Select(Users.ID).From(Users)
+			}); !errors.Is(err, q.ErrShape) {
+				t.Errorf("%T: want ErrShape, got %v", shape, err)
+			}
+		}
+	})
+
+	t.Run("Zero-value Cache and ShapeCache", func(t *testing.T) {
+		var c q.Cache
+		st, err := c.Render(d, "k", func() q.Statement {
+			return q.Select(Users.ID).From(Users)
+		})
+		if err != nil || !strings.Contains(st.SQL, "SELECT") {
+			t.Fatalf("zero Cache.Render: st=%+v err=%v", st, err)
+		}
+		if stats := c.Stats(); stats.Size != 1 || stats.Misses != 1 {
+			t.Fatalf("zero Cache.Stats: %+v", stats)
+		}
+
+		var sc q.ShapeCache
+		sql, args, err := sc.Resolve(d, q.Select(Users.ID).From(Users).Where(Users.ID.Eq(1)))
+		if err != nil || len(args) != 1 || !strings.Contains(sql, "SELECT") {
+			t.Fatalf("zero ShapeCache.Resolve: sql=%q args=%v err=%v", sql, args, err)
+		}
+		if stats := sc.Stats(); stats.Size != 1 {
+			t.Fatalf("zero ShapeCache.Stats: %+v", stats)
+		}
+		sc.Reset()
+	})
+
+	t.Run("Execute snapshots mutable args", func(t *testing.T) {
+		v := []int64{1, 2}
+		cmd := q.Execute("by_id", v)
+		v[0] = 999
+		_, args, err := q.SQL(d, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := args[0].([]int64)
+		if got[0] != 1 || got[1] != 2 {
+			t.Fatalf("Execute args mutated after construction: %v", got)
+		}
+	})
+
+	t.Run("JSONValue defaults snapshot mutable values and reject pre-year-1 time", func(t *testing.T) {
+		doc := q.NewParam[qt.RawJSON]()
+		raw := qt.RawJSON{V: []byte(`{"a":1}`)}
+		b := q.JSONValue(doc, q.Root(), q.PgJSONB).DefaultOnEmpty(raw).DefaultOnError(raw)
+		raw.V[6] = '9'
+		st, err := q.Render(d, q.Select(b.Expr().As("v")).From(Users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Args(doc.Bind(qt.RawJSON{V: []byte(`{}`)})); err != nil {
+			t.Fatal(err)
+		}
+		sql := st.SQL
+		if strings.Contains(sql, "9") || !strings.Contains(sql, `{"a":1}`) {
+			t.Fatalf("default mutated after construction: %s", sql)
+		}
+
+		badTime := q.JSONValue(doc, q.Root(), q.PgTimestamptz).DefaultOnEmpty(time.Date(0, 1, 2, 0, 0, 0, 0, time.UTC))
+		if _, err := q.Render(d, q.Select(badTime.Expr()).From(Users)); !errors.Is(err, q.ErrParams) {
+			t.Fatalf("year 0 time literal: want ErrParams, got %v", err)
+		}
+	})
+
+	t.Run("Duplicate PASSING variable rejected", func(t *testing.T) {
+		doc := q.NewParam[qt.RawJSON]()
+		p := q.Root().Filter(q.Var("x").Gt(0))
+		ex := q.JSONExists(doc, p).Passing(q.Pass("x", q.Val[int64](1)), q.Pass("x", q.Val[int64](2)))
+		if _, err := q.Render(d, q.Select(Users.ID).From(Users).Where(ex.Pred())); !errors.Is(err, q.ErrShape) {
+			t.Fatalf("duplicate PASSING: want ErrShape, got %v", err)
+		}
+	})
+
+	t.Run("AggExpr Eq/Ne with None render IS NULL / IS NOT NULL", func(t *testing.T) {
+		s := q.Sum(q.NewNumCol[int32](Users.TableRef, "n"))
+		sql1, args1, err1 := q.SQL(d, q.Select(Users.ID).From(Users).GroupBy(Users.ID).Having(s.Eq(qt.None[int64]())))
+		if err1 != nil || len(args1) != 0 || !strings.Contains(sql1, "IS NULL") {
+			t.Fatalf("AggExpr.Eq(None): sql=%q args=%v err=%v", sql1, args1, err1)
+		}
+		sql2, args2, err2 := q.SQL(d, q.Select(Users.ID).From(Users).GroupBy(Users.ID).Having(s.Ne(qt.None[int64]())))
+		if err2 != nil || len(args2) != 0 || !strings.Contains(sql2, "IS NOT NULL") {
+			t.Fatalf("AggExpr.Ne(None): sql=%q args=%v err=%v", sql2, args2, err2)
+		}
+	})
+
+	t.Run("CountAll rejects Distinct and OrderBy", func(t *testing.T) {
+		if _, _, err := q.SQL(d, q.Select(q.CountAll().Distinct().As("c")).From(Users)); !errors.Is(err, q.ErrShape) {
+			t.Errorf("CountAll().Distinct(): want ErrShape, got %v", err)
+		}
+		if _, _, err := q.SQL(d, q.Select(q.CountAll().OrderBy(Users.ID.Asc()).As("c")).From(Users)); !errors.Is(err, q.ErrShape) {
+			t.Errorf("CountAll().OrderBy(): want ErrShape, got %v", err)
+		}
+	})
+
+	t.Run("Keyset After rejects NULL key value", func(t *testing.T) {
+		ncol := q.NewNumCol[qt.Null[int64]](Users.TableRef, "balance")
+		k := q.KeyAsc(ncol)
+		for _, pred := range []q.Pred{
+			q.After(k.After(qt.None[int64]())),
+			q.After(q.KeyDesc(Users.ID).After(7), k.After(qt.None[int64]())),
+		} {
+			if _, _, err := q.SQL(d, q.Select(Users.ID).From(Users).Where(pred)); !errors.Is(err, q.ErrShape) {
+				t.Errorf("After(NULL): want ErrShape, got %v", err)
+			}
+		}
+	})
+
+	t.Run("TableFunc.As clears prior As error", func(t *testing.T) {
+		x := q.NewField[int64]("x")
+		var nilField *q.Field[int64]
+		bad := q.GenerateSeries(q.Val[int64](1), q.Val[int64](5)).As("s", nilField)
+		fixed := bad.As("s", x)
+		sql, _, err := q.SQL(d, q.Select(q.RefNum(fixed, x)).From(fixed))
+		if err != nil || !strings.Contains(sql, "generate_series") {
+			t.Fatalf("TableFunc.As recovery failed: sql=%q err=%v", sql, err)
+		}
+	})
+
+	t.Run("NewSorts rejects typed nil Orderable", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic on typed-nil Orderable")
+			}
+		}()
+		s := q.NewSorts(map[string]q.Orderable{"bad": (*panicDescOrderable)(nil)})
+		_ = s
+	})
+
+	t.Run("Zero ExplainOption and zero Direction rejected", func(t *testing.T) {
+		if _, _, err := q.SQL(d, q.Explain(q.Select(Users.ID).From(Users), q.ExplainOption{})); !errors.Is(err, q.ErrShape) {
+			t.Errorf("ExplainOption{}: want ErrShape, got %v", err)
+		}
+		if _, _, err := q.SQL(d, q.FetchFrom(q.Direction{}, "cur")); !errors.Is(err, q.ErrShape) {
+			t.Errorf("Direction{}: want ErrShape, got %v", err)
+		}
+	})
+
+	t.Run("Invalid JoinMethod and zero AdviceItem rejected", func(t *testing.T) {
+		if _, err := q.Advice(q.JoinMethod("BOGUS_JOIN").Using(q.On(Users))).String(); !errors.Is(err, q.ErrShape) {
+			t.Errorf("invalid JoinMethod: want ErrShape, got %v", err)
+		}
+		if _, err := q.Advice(q.AdviceItem{}).String(); !errors.Is(err, q.ErrShape) {
+			t.Errorf("empty AdviceItem: want ErrShape, got %v", err)
+		}
+	})
+
+	t.Run("DescribeSQL handles nested Tagged", func(t *testing.T) {
+		sql, _, err := q.SQL(d, q.Tagged("outer", q.Tagged("inner", q.Select(Users.ID).From(Users))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := q.DescribeSQL(sql)
+		if info.Name != "outer" || info.Operation != "SELECT" {
+			t.Fatalf("got %+v, want Name=outer Operation=SELECT (sql=%q)", info, sql)
+		}
+	})
+}

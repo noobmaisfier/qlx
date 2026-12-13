@@ -99,6 +99,10 @@ func Explain(s Statement, opts ...ExplainOption) Command {
 	return cmd(func(b *builder) {
 		analyze := false
 		for _, o := range opts {
+			if o.kw == "" {
+				b.fail(fmt.Errorf("%w: empty EXPLAIN option", ErrShape))
+				return
+			}
 			analyze = analyze || o.kw == "ANALYZE"
 		}
 		for _, o := range opts {
@@ -201,7 +205,7 @@ func Prepare(name string, s Statement, decls ...ParamDecl) Command {
 
 // Execute renders EXECUTE name (args). The arguments are bound parameters.
 func Execute(name string, args ...any) Command {
-	args = slices.Clone(args)
+	args = cloneSlice(args)
 	return cmd(func(b *builder) {
 		b.write("EXECUTE ")
 		b.ident(name)
@@ -339,6 +343,10 @@ func DirBackward(n int64) Direction { return dirN("BACKWARD", n) }
 func DirCount(n int64) Direction    { return dirN("", n) }
 
 func (d Direction) render(b *builder) {
+	if d.kw == "" && d.n == nil {
+		b.fail(fmt.Errorf("%w: empty Direction", ErrShape))
+		return
+	}
 	b.write(d.kw)
 	if d.n != nil {
 		if d.kw != "" {

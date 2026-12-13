@@ -47,7 +47,7 @@ func NewSorts(allowed map[string]Orderable) Sorts {
 		if name == "" || strings.ContainsAny(name, ",") || name[0] == '-' || name[0] == '+' || strings.TrimSpace(name) != name {
 			panic(fmt.Sprintf("qlx: invalid sort name %q", name))
 		}
-		if o == nil {
+		if isTypedNil(o) {
 			panic(fmt.Sprintf("qlx: sort name %q has no column", name))
 		}
 		m[name] = o

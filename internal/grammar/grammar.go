@@ -154,7 +154,7 @@ func tokenize(s string) []string {
 			word := s[i:j]
 			i = j
 			if word == "%prec" {
-				for i < n && (s[i] == ' ' || s[i] == '\t') {
+				for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
 					i++
 				}
 				for i < n && isIdent(s[i]) {

@@ -89,6 +89,10 @@ func (n aggNode) render(b *builder) {
 	b.write("(")
 	switch {
 	case n.star:
+		if n.distinct || len(n.order) > 0 {
+			b.fail(fmt.Errorf("%w: count(*) does not support DISTINCT or ORDER BY", ErrShape))
+			return
+		}
 		b.write("*")
 	default:
 		if n.distinct {
@@ -161,8 +165,18 @@ func (a AggExpr[T]) Over(w WindowSpec) WinExpr[T] {
 func (a AggExpr[T]) agg(op string, v T) AggPred {
 	return AggPred{cmpNode{l: a.n, op: op, r: clonedArgNode(v)}}
 }
-func (a AggExpr[T]) Eq(v T) AggPred  { return a.agg("=", v) }
-func (a AggExpr[T]) Ne(v T) AggPred  { return a.agg("<>", v) }
+func (a AggExpr[T]) Eq(v T) AggPred {
+	if isNullArg(v) {
+		return AggPred{isNullNode{n: a.n}}
+	}
+	return a.agg("=", v)
+}
+func (a AggExpr[T]) Ne(v T) AggPred {
+	if isNullArg(v) {
+		return AggPred{isNullNode{n: a.n, not: true}}
+	}
+	return a.agg("<>", v)
+}
 func (a AggExpr[T]) Gt(v T) AggPred  { return a.agg(">", v) }
 func (a AggExpr[T]) Gte(v T) AggPred { return a.agg(">=", v) }
 func (a AggExpr[T]) Lt(v T) AggPred  { return a.agg("<", v) }

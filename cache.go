@@ -57,17 +57,62 @@ func NewCache(max int) *Cache {
 	return &Cache{max: max, ll: list.New(), m: map[cacheKey]*list.Element{}, flight: map[cacheKey]*flight{}}
 }
 
+func (c *Cache) ensureLocked() {
+	if c.m != nil {
+		return
+	}
+	if c.max < 1 {
+		c.max = 1
+	}
+	c.ll = list.New()
+	c.m = map[cacheKey]*list.Element{}
+	c.flight = map[cacheKey]*flight{}
+}
+
+// isComparableValue reports whether v can safely be hashed/compared as a map
+// key at run time, recursing into interfaces, structs, and arrays whose static
+// type is Comparable() even when an embedded interface holds a slice/map/func.
+func isComparableValue(v reflect.Value) bool {
+	if !v.IsValid() {
+		return true
+	}
+	if !v.Type().Comparable() {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Interface:
+		return v.IsNil() || isComparableValue(v.Elem())
+	case reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			if !isComparableValue(v.Index(i)) {
+				return false
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if !isComparableValue(v.Field(i)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Render returns the cached statement for the shape, building and rendering
 // it with build on a miss. Errors are not cached. shape must be comparable;
 // otherwise Render returns an error wrapping ErrShape. Goroutines that miss on
 // the same shape at the same time share one render. Misses counts renders, so
 // a build that fails is not counted.
 func (c *Cache) Render(d Dialect, shape any, build func() Statement) (Stmt, error) {
-	if shape != nil && !reflect.TypeOf(shape).Comparable() {
+	if c == nil {
+		return Stmt{}, fmt.Errorf("%w: nil Cache", ErrShape)
+	}
+	if !isComparableValue(reflect.ValueOf(shape)) {
 		return Stmt{}, fmt.Errorf("%w: cache shape of type %T is not comparable", ErrShape, shape)
 	}
 	key := cacheKey{d.version(), shape}
 	c.mu.Lock()
+	c.ensureLocked()
 	if el, ok := c.m[key]; ok {
 		c.ll.MoveToFront(el)
 		st := el.Value.(*cacheEntry).st
@@ -120,8 +165,14 @@ func (c *Cache) Render(d Dialect, shape any, build func() Statement) (Stmt, erro
 
 // Stats reports hits, misses, evictions and the current size.
 func (c *Cache) Stats() CacheStats {
+	if c == nil {
+		return CacheStats{}
+	}
 	c.mu.Lock()
-	n := c.ll.Len()
+	n := 0
+	if c.ll != nil {
+		n = c.ll.Len()
+	}
 	c.mu.Unlock()
 	return CacheStats{c.hits.Load(), c.misses.Load(), c.evictions.Load(), n}
 }

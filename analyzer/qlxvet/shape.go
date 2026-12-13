@@ -421,6 +421,15 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 			if l := findLinks(links, "OrderBy"); len(l) > 0 {
 				c.report(l[0].call, "V013", "OrderBy applies to JSONArrayAgg only, not "+fn.Name())
 			}
+		case isFunc(fn, "Union"), isFunc(fn, "UnionAll"), isFunc(fn, "Intersect"), isFunc(fn, "IntersectAll"), isFunc(fn, "Except"), isFunc(fn, "ExceptAll"):
+			for _, a := range root.Args {
+				qcArg := c.resolveQueryExpr(a, 0)
+				for _, l := range qcArg.links {
+					if kw, ok := lockClause[l.name]; ok {
+						c.report(l.call, "V028", kw+" is not allowed with a set operation: the server rejects it; lock the rows with a query of their own, or select from a locked subquery")
+					}
+				}
+			}
 		}
 		return
 	}
@@ -546,6 +555,8 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 	}
 	with := ""
 	switch {
+	case hasLink(links, "Union", "UnionAll", "Intersect", "IntersectAll", "Except", "ExceptAll"):
+		with = "a set operation"
 	case hasLink(links, "Distinct", "DistinctOn"):
 		with = "DISTINCT clause"
 	case hasLink(links, "GroupBy", "GroupByAll"):
@@ -559,6 +570,27 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 				with = "window functions"
 			case c.isAggregateExpr(a):
 				with = "aggregate functions"
+			}
+			if with != "" {
+				break
+			}
+		}
+	}
+	if with == "" {
+		for _, l := range findLinks(links, "OrderBy") {
+			if spread(l.call) {
+				continue
+			}
+			for _, a := range l.call.Args {
+				switch {
+				case c.hasWindowMethod(a):
+					with = "window functions"
+				case c.isAggregateExpr(a):
+					with = "aggregate functions"
+				}
+				if with != "" {
+					break
+				}
 			}
 			if with != "" {
 				break
@@ -752,6 +784,12 @@ func (c *checker) shapeUpdate(root *ast.CallExpr, links []link, complete bool) {
 		switch l.name {
 		case "SetPatch":
 			has = true
+			if len(l.call.Args) == 1 && !spread(l.call) {
+				if rv, ok := c.rowValuesCall(l.call.Args[0], 0); ok {
+					k, _ := c.assignTargets(rv.Args)
+					keys = append(keys, k...)
+				}
+			}
 		case "Set":
 			if !noArgs(l.call) {
 				has = true

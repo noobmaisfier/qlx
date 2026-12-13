@@ -105,10 +105,15 @@ func KeyOrder(keys ...KeyDef) []OrderTerm {
 // single index range scan. With mixed directions it renders the equivalent
 // expansion (a > $1) OR (a = $1 AND b < $2). With no key it is absent.
 func After(keys ...Key) Pred {
-	switch len(keys) {
-	case 0:
+	if len(keys) == 0 {
 		return Pred{}
-	case 1:
+	}
+	for _, k := range keys {
+		if k.n != nil && isNullArg(k.v) {
+			return Pred{failNode{fmt.Errorf("%w: null key value in After", ErrShape)}}
+		}
+	}
+	if len(keys) == 1 {
 		return Pred{cmpNode{l: reqNode(keys[0].n, "After"), op: keyOp(keys[0]), r: argNode{keys[0].v}}}
 	}
 	same := true

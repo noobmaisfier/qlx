@@ -56,8 +56,15 @@ type Tracer interface {
 // error are still reported when Close completes.
 func Traced(db Querier, t Tracer) Querier {
 	d := traced{db, t}
-	if s, ok := db.(TxStarter); ok {
+	s, isTx := db.(TxStarter)
+	bs, isBatch := db.(BatchSender)
+	switch {
+	case isTx && isBatch:
+		return tracedStarterBatch{tracedStarter{d, s}, bs}
+	case isTx:
 		return tracedStarter{d, s}
+	case isBatch:
+		return tracedBatch{d, bs}
 	}
 	return d
 }
@@ -78,6 +85,21 @@ func (d tracedStarter) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx,
 	return tracedTx{tx, traced{tx, d.t}}, nil
 }
 
+type tracedBatch struct {
+	traced
+	bs BatchSender
+}
+
+func (d tracedBatch) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	ctx, done := d.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
+	return &tracedBatchResults{BatchResults: d.bs.SendBatch(ctx, b), done: done, start: time.Now()}
+}
+
+type tracedStarterBatch struct {
+	tracedStarter
+	bs BatchSender
+}
+
 // batchNumArgs is the total number of arguments queued in b. b.Len() is the
 // number of statements, not arguments, so it must not be reported as NumArgs.
 func batchNumArgs(b *pgx.Batch) int {
@@ -93,14 +115,9 @@ func batchNumArgs(b *pgx.Batch) int {
 	return n
 }
 
-func (d tracedStarter) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+func (d tracedStarterBatch) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	ctx, done := d.t.TraceQuery(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
-	start := time.Now()
-	if bs, ok := d.s.(BatchSender); ok {
-		return &tracedBatchResults{BatchResults: bs.SendBatch(ctx, b), done: done, start: start}
-	}
-	res := d.Querier.(BatchSender).SendBatch(ctx, b)
-	return &tracedBatchResults{BatchResults: res, done: done, start: start}
+	return &tracedBatchResults{BatchResults: d.bs.SendBatch(ctx, b), done: done, start: time.Now()}
 }
 
 type tracedTx struct {

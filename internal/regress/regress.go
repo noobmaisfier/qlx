@@ -109,6 +109,13 @@ func Split(file, src string) []Stmt {
 					i++
 				}
 			}
+			// A block comment separates surrounding tokens in SQL (SELECT/**/1).
+			if s := cur.String(); len(s) > 0 {
+				last := s[len(s)-1]
+				if last != ' ' && last != '\t' && last != '\n' && last != '\r' {
+					cur.WriteByte(' ')
+				}
+			}
 		case c == '\'' || c == '"':
 			// E'...' escape strings: a backslash escapes the next
 			// character there (E'it\'s; ok' is one string), unlike in

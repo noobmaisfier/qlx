@@ -1735,8 +1735,7 @@
    ],
    "ret": "void",
    "strict": true,
-   "volatility": "v",
-   "since": 19
+   "volatility": "v"
   },
   {
    "name": "binary_upgrade_set_next_heap_pg_class_oid",

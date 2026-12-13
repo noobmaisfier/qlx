@@ -3,6 +3,8 @@ package qtest
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,4 +37,18 @@ func TestRunRegress(t *testing.T) {
 	if err := runOne(good, RegressOptions{Dialect: d, Normalize: unknown}); err == nil {
 		t.Fatal("no oracle must fail")
 	}
+}
+
+func TestLoadKnownPanicsOnMalformedJSON(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected LoadKnown to panic on malformed JSON")
+		}
+	}()
+	_ = LoadKnown(bad)
 }

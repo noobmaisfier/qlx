@@ -3,8 +3,12 @@ package pgxexec
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/big"
 	"reflect"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -32,7 +36,15 @@ import (
 func RegisterRangeTypes(m *pgtype.Map) {
 	registerCatalogTypes(m)
 	registerRangeCodecs(m)
-	m.TryWrapEncodePlanFuncs = append([]pgtype.TryWrapEncodePlanFunc{tryWrapRangeEncode, tryWrapMultirangeEncode, tryWrapIntervalEncode}, m.TryWrapEncodePlanFuncs...)
+	m.TryWrapEncodePlanFuncs = append([]pgtype.TryWrapEncodePlanFunc{
+		tryWrapRangeEncode,
+		tryWrapMultirangeEncode,
+		tryWrapIntervalEncode,
+		tryWrapTimestamptzEncode,
+		tryWrapDateEncode,
+		tryWrapLocalTimeEncode,
+		tryWrapNumericEncode,
+	}, m.TryWrapEncodePlanFuncs...)
 	m.TryWrapEncodePlanFuncs = append(m.TryWrapEncodePlanFuncs, tryWrapArrayLiteral) // last resort: text form, for the simple protocol
 	m.TryWrapScanPlanFuncs = append([]pgtype.TryWrapScanPlanFunc{tryWrapRangeScan, tryWrapMultirangeScan, tryWrapArrayGuard}, m.TryWrapScanPlanFuncs...)
 }
@@ -96,6 +108,202 @@ func tryWrapIntervalEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, 
 		}
 	}
 	return nil, nil, false
+}
+
+// ---- qt scalar wrappers for binary protocol / COPY ----
+
+type qtEncodePlan[T any] struct {
+	next  pgtype.EncodePlan
+	adapt func(T, bool) (any, error)
+	name  string
+}
+
+func (p *qtEncodePlan[T]) SetNext(n pgtype.EncodePlan) { p.next = n }
+
+func (p *qtEncodePlan[T]) Encode(value any, buf []byte) ([]byte, error) {
+	v, valid, ok := unwrapQTValue[T](value)
+	if !ok {
+		return nil, fmt.Errorf("pgxexec: cannot encode %T as %s", value, p.name)
+	}
+	if !valid {
+		return nil, nil
+	}
+	adapted, err := p.adapt(v, true)
+	if err != nil {
+		return nil, err
+	}
+	return p.next.Encode(adapted, buf)
+}
+
+func unwrapQTValue[T any](value any) (v T, valid bool, ok bool) {
+	if inner, vld, isNull := unwrapNullEncode(value); isNull {
+		if !vld {
+			return v, false, true
+		}
+		tv, tok := inner.(T)
+		return tv, true, tok
+	}
+	if isTypedNilPointer(value) {
+		if _, isPtr := value.(*T); isPtr {
+			return v, false, true
+		}
+		return v, false, false
+	}
+	switch x := value.(type) {
+	case T:
+		return x, true, true
+	case *T:
+		return *x, true, true
+	}
+	return v, false, false
+}
+
+func tryWrapQT[T any](value any, name string, adapt func(T, bool) (any, error)) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+	v, valid, ok := unwrapQTValue[T](value)
+	if !ok {
+		return nil, nil, false
+	}
+	// Plan against a valid representative so pgtype finds the codec plan even
+	// when the sample is NULL/zero.
+	sample, err := adapt(v, valid)
+	if err != nil {
+		var zero T
+		sample, _ = adapt(zero, false)
+	}
+	return &qtEncodePlan[T]{adapt: adapt, name: name}, sample, true
+}
+
+type timestamptzValuer struct{ v pgtype.Timestamptz }
+
+func (a timestamptzValuer) TimestamptzValue() (pgtype.Timestamptz, error) { return a.v, nil }
+
+func tryWrapTimestamptzEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+	return tryWrapQT(value, "qt.Timestamptz", func(v qt.Timestamptz, valid bool) (any, error) {
+		if !valid {
+			return timestamptzValuer{}, nil
+		}
+		switch v.Sign() {
+		case 1:
+			return timestamptzValuer{pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}}, nil
+		case -1:
+			return timestamptzValuer{pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}, nil
+		}
+		return timestamptzValuer{pgtype.Timestamptz{Time: v.Time(), Valid: true}}, nil
+	})
+}
+
+type dateValuer struct{ v pgtype.Date }
+
+func (a dateValuer) DateValue() (pgtype.Date, error) { return a.v, nil }
+
+func tryWrapDateEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+	return tryWrapQT(value, "qt.Date", func(v qt.Date, valid bool) (any, error) {
+		if !valid {
+			return dateValuer{}, nil
+		}
+		switch {
+		case v == qt.DateInfinity:
+			return dateValuer{pgtype.Date{InfinityModifier: pgtype.Infinity, Valid: true}}, nil
+		case v == qt.DateNegInfinity:
+			return dateValuer{pgtype.Date{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}, nil
+		}
+		return dateValuer{pgtype.Date{Time: v.Time(), Valid: true}}, nil
+	})
+}
+
+type localTimeValuer struct{ v pgtype.Timestamp }
+
+func (a localTimeValuer) TimestampValue() (pgtype.Timestamp, error) { return a.v, nil }
+
+func tryWrapLocalTimeEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+	return tryWrapQT(value, "qt.LocalTime", func(v qt.LocalTime, valid bool) (any, error) {
+		if !valid {
+			return localTimeValuer{}, nil
+		}
+		switch v.Sign() {
+		case 1:
+			return localTimeValuer{pgtype.Timestamp{InfinityModifier: pgtype.Infinity, Valid: true}}, nil
+		case -1:
+			return localTimeValuer{pgtype.Timestamp{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}, nil
+		}
+		return localTimeValuer{pgtype.Timestamp{Time: time.Time(v), Valid: true}}, nil
+	})
+}
+
+type numericValuer struct{ v pgtype.Numeric }
+
+func (a numericValuer) NumericValue() (pgtype.Numeric, error) { return a.v, nil }
+
+func tryWrapNumericEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+	return tryWrapQT(value, "qt.Numeric", func(v qt.Numeric, valid bool) (any, error) {
+		if !valid {
+			return numericValuer{}, nil
+		}
+		n, err := parsePGNumeric(string(v))
+		if err != nil {
+			return nil, err
+		}
+		return numericValuer{n}, nil
+	})
+}
+
+func parsePGNumeric(s string) (pgtype.Numeric, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return pgtype.Numeric{}, fmt.Errorf("qt: invalid numeric %q", s)
+	}
+	switch strings.ToLower(s) {
+	case "nan":
+		return pgtype.Numeric{NaN: true, Valid: true}, nil
+	case "infinity", "+infinity", "inf", "+inf":
+		return pgtype.Numeric{InfinityModifier: pgtype.Infinity, Valid: true}, nil
+	case "-infinity", "-inf":
+		return pgtype.Numeric{InfinityModifier: pgtype.NegativeInfinity, Valid: true}, nil
+	}
+	orig := s
+	neg := false
+	switch s[0] {
+	case '+':
+		s = s[1:]
+	case '-':
+		neg = true
+		s = s[1:]
+	}
+	mant := s
+	var expDelta int64
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		mant = s[:idx]
+		e, err := strconv.ParseInt(s[idx+1:], 10, 32)
+		if err != nil {
+			return pgtype.Numeric{}, fmt.Errorf("qt: invalid numeric %q: %w", orig, err)
+		}
+		expDelta = e
+	}
+	intPart, fracPart, hasDot := strings.Cut(mant, ".")
+	if hasDot && strings.Contains(fracPart, ".") {
+		return pgtype.Numeric{}, fmt.Errorf("qt: invalid numeric %q", orig)
+	}
+	if intPart == "" && fracPart == "" {
+		return pgtype.Numeric{}, fmt.Errorf("qt: invalid numeric %q", orig)
+	}
+	digits := intPart + fracPart
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return pgtype.Numeric{}, fmt.Errorf("qt: invalid numeric %q", orig)
+		}
+	}
+	bi, ok := new(big.Int).SetString(digits, 10)
+	if !ok {
+		return pgtype.Numeric{}, fmt.Errorf("qt: invalid numeric %q", orig)
+	}
+	if neg {
+		bi.Neg(bi)
+	}
+	exp := expDelta - int64(len(fracPart))
+	if exp < math.MinInt32 || exp > math.MaxInt32 {
+		return pgtype.Numeric{}, fmt.Errorf("qt: numeric exponent out of range in %q", orig)
+	}
+	return pgtype.Numeric{Int: bi, Exp: int32(exp), Valid: true}, nil
 }
 
 // ---- ranges ----

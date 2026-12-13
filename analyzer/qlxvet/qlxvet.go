@@ -123,9 +123,11 @@ func run(pass *analysis.Pass) (any, error) {
 		c.file(f)
 	}
 	if auditFlag {
+		seenIg := map[*ignore]bool{}
 		for _, byLine := range c.ignores {
 			for _, ig := range byLine {
-				if ig.reason != "" {
+				if ig.reason != "" && !seenIg[ig] {
+					seenIg[ig] = true
 					pass.Reportf(ig.pos, "V011 suppressed finding: %s", ig.reason)
 				}
 			}
@@ -239,6 +241,31 @@ func isQLXValue(t types.Type) bool {
 	return n.Obj().Pkg().Path() == qlxPath && n.Obj().Exported()
 }
 
+func embedsTableRefType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && embedsTableRef(n)
+}
+
+func isQLXImmutableReturn(fn *types.Func, t types.Type) bool {
+	if fn == nil || fn.Pkg() == nil || t == nil {
+		return false
+	}
+	path := fn.Pkg().Path()
+	if isQLXValue(t) && (path == qlxPath || strings.HasPrefix(path, qlxPath+"/pgcat/")) {
+		return true
+	}
+	if fn.Name() == "As" && embedsTableRefType(t) {
+		return true
+	}
+	return false
+}
+
 func isQLXGeneratedFile(f *ast.File) bool {
 	for _, cg := range f.Comments {
 		for _, cm := range cg.List {
@@ -265,8 +292,13 @@ func (c *checker) file(f *ast.File) {
 		switch n := n.(type) {
 		case *ast.ExprStmt:
 			c.discarded(n)
+		case *ast.DeferStmt:
+			c.checkDiscardedCall(n.Call)
+		case *ast.GoStmt:
+			c.checkDiscardedCall(n.Call)
 		case *ast.AssignStmt:
 			c.ignoredError(n)
+			c.checkDiscardedAssign(n)
 		case *ast.CompositeLit:
 			c.gapLit(n)
 		case *ast.StructType:
@@ -323,15 +355,37 @@ func (c *checker) discarded(s *ast.ExprStmt) {
 	if !ok {
 		return
 	}
-	fn := c.callee(call)
-	if fn == nil || isFunc(fn, "Register") {
+	c.checkDiscardedCall(call)
+}
+
+func (c *checker) checkDiscardedAssign(a *ast.AssignStmt) {
+	if len(a.Lhs) != len(a.Rhs) {
 		return
 	}
-	if isFunc(fn, "SQL") || isFunc(fn, "Render") {
+	for i, lhs := range a.Lhs {
+		id, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok || id.Name != "_" {
+			continue
+		}
+		if call, ok := ast.Unparen(a.Rhs[i]).(*ast.CallExpr); ok {
+			c.checkDiscardedCall(call)
+		}
+	}
+}
+
+func (c *checker) checkDiscardedCall(call *ast.CallExpr) {
+	if call == nil {
+		return
+	}
+	fn := c.anyCallee(call)
+	if fn == nil || (fn.Pkg() != nil && fn.Pkg().Path() == qlxPath && isFunc(fn, "Register")) {
+		return
+	}
+	if fn.Pkg() != nil && fn.Pkg().Path() == qlxPath && (isFunc(fn, "SQL") || isFunc(fn, "Render")) {
 		c.report(call, "V004", "result of "+fn.Name()+" is discarded: the rendered statement and its error are lost")
 		return
 	}
-	if tv, ok := c.pass.TypesInfo.Types[call]; ok && isQLXValue(tv.Type) {
+	if tv, ok := c.pass.TypesInfo.Types[call]; ok && isQLXImmutableReturn(fn, tv.Type) {
 		c.report(call, "V001", "result of "+fn.Name()+" is discarded: QLX builders are immutable, so this call has no effect (assign the result)")
 	}
 }
@@ -1128,6 +1182,10 @@ func (c *checker) checkScopeMerge(root *ast.CallExpr, links []link, both, outer 
 }
 
 func (c *checker) reportOutOfScope(n *ast.SelectorExpr, root *ast.CallExpr, sc *scope) {
+	c.reportOutOfScopeAt(n, n, root, sc)
+}
+
+func (c *checker) reportOutOfScopeAt(at ast.Expr, n *ast.SelectorExpr, root *ast.CallExpr, sc *scope) {
 	if sc.unknown || !c.isFieldSel(n) {
 		return
 	}
@@ -1141,7 +1199,7 @@ func (c *checker) reportOutOfScope(n *ast.SelectorExpr, root *ast.CallExpr, sc *
 	if c.sameTableMaybe(v, sc) {
 		return // a copy or parameter of an in-scope table: identity unknown
 	}
-	c.report(n, "V006", "column "+types.ExprString(n)+" belongs to table variable "+v.Name()+", which is not in this query's FROM/JOIN scope")
+	c.report(at, "V006", "column "+types.ExprString(n)+" belongs to table variable "+v.Name()+", which is not in this query's FROM/JOIN scope")
 }
 
 // typedNameArgNodes collects the typedName arguments of Scalar,
@@ -1186,6 +1244,10 @@ func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope)
 				}
 			case *ast.SelectorExpr:
 				c.reportOutOfScope(n, root, sc)
+			case *ast.Ident:
+				if sel := c.resolveColSel(n, 0); sel != nil {
+					c.reportOutOfScopeAt(n, sel, root, sc)
+				}
 			}
 			return true
 		})
@@ -1220,6 +1282,10 @@ func (c *checker) checkValueScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *s
 				}
 			case *ast.SelectorExpr:
 				c.reportOutOfScope(n, root, sc)
+			case *ast.Ident:
+				if sel := c.resolveColSel(n, 0); sel != nil {
+					c.reportOutOfScopeAt(n, sel, root, sc)
+				}
 			}
 			return true
 		})
@@ -1398,7 +1464,7 @@ func (c *checker) groupByCheck(root *ast.CallExpr, links []link) {
 		switch x := a.(type) {
 		case *ast.CallExpr:
 			if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "As" && len(x.Args) == 1 {
-				if col, ok := ast.Unparen(sel.X).(*ast.SelectorExpr); ok && c.isColumn(col) {
+				if col := c.resolveColSel(sel.X, 0); col != nil && c.isColumn(col) {
 					hasBare = true
 					bare = col
 					continue
@@ -1419,7 +1485,10 @@ func (c *checker) groupByCheck(root *ast.CallExpr, links []link) {
 				hasAgg = true
 			}
 		case *ast.Ident:
-			if isAggType(c.exprType(x)) {
+			if col := c.resolveColSel(x, 0); col != nil && c.isColumn(col) {
+				hasBare = true
+				bare = x
+			} else if isAggType(c.exprType(x)) {
 				hasAgg = true
 			}
 		}
@@ -1434,6 +1503,32 @@ func funcName(c *checker, call *ast.CallExpr) string {
 		return fn.Name()
 	}
 	return ""
+}
+
+func (c *checker) resolveColSel(e ast.Expr, depth int) *ast.SelectorExpr {
+	if depth > 3 || e == nil {
+		return nil
+	}
+	e = ast.Unparen(e)
+	if s, ok := e.(*ast.SelectorExpr); ok {
+		return s
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	obj := c.varObj(id)
+	if obj == nil || c.selReassigned(obj) {
+		return nil
+	}
+	init := c.singleInit(obj)
+	if init == nil {
+		init = c.pkgVarInit(obj)
+	}
+	if init == nil {
+		return nil
+	}
+	return c.resolveColSel(init, depth+1)
 }
 
 func (c *checker) isColumn(s *ast.SelectorExpr) bool {

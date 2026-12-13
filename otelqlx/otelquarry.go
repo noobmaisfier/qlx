@@ -71,7 +71,9 @@ type Instrumentation struct {
 func New(opts ...Option) (*Instrumentation, error) {
 	cfg := config{queryText: true}
 	for _, o := range opts {
-		o(&cfg)
+		if o != nil {
+			o(&cfg)
+		}
 	}
 	if cfg.tp == nil {
 		cfg.tp = otel.GetTracerProvider()

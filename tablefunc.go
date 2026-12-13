@@ -50,6 +50,7 @@ func FuncRange(min, until int, schema, name string, args ...Value) TableFunc {
 func (t TableFunc) As(alias string, cols ...NameRef) TableFunc {
 	t.alias = alias
 	t.cols = nil
+	t.err = nil
 	for _, c := range cols {
 		if isTypedNil(c) {
 			if t.err == nil {

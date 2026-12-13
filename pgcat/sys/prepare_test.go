@@ -61,7 +61,7 @@ var wrapperCases = []wrapperCase{
 		return qlx.Select(BinaryUpgradeSetMissingValue(qlx.NewParam[uint32](), qlx.NewParam[string](), qlx.NewParam[string]()))
 	}},
 	{"BinaryUpgradeSetNextArrayPgTypeOid", 0, 0, func() qlx.Statement { return qlx.Select(BinaryUpgradeSetNextArrayPgTypeOid(qlx.NewParam[uint32]())) }},
-	{"BinaryUpgradeSetNextAttributeVersions", 19, 0, func() qlx.Statement {
+	{"BinaryUpgradeSetNextAttributeVersions", 0, 0, func() qlx.Statement {
 		return qlx.Select(BinaryUpgradeSetNextAttributeVersions(qlx.NewParam[[]qt.LSN]()))
 	}},
 	{"BinaryUpgradeSetNextHeapPgClassOid", 0, 0, func() qlx.Statement { return qlx.Select(BinaryUpgradeSetNextHeapPgClassOid(qlx.NewParam[uint32]())) }},

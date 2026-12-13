@@ -25,13 +25,19 @@ func (v Vector) Value() (driver.Value, error) {
 // Scan implements sql.Scanner.
 func (v *Vector) Scan(src any) error {
 	s, ok, err := textOf(src)
-	if err != nil || !ok {
-		*v = nil
+	if err != nil {
 		return err
 	}
+	if !ok {
+		*v = nil
+		return nil
+	}
 	f, err := parseFloats(s)
+	if err != nil {
+		return err
+	}
 	*v = f
-	return err
+	return nil
 }
 
 // HalfVector is a pgvector halfvec; values are held as float32.
@@ -122,9 +128,12 @@ func hstoreQuote(s string) string {
 // Scan implements sql.Scanner for the hstore text form.
 func (h *Hstore) Scan(src any) error {
 	s, ok, err := textOf(src)
-	if err != nil || !ok {
-		*h = nil
+	if err != nil {
 		return err
+	}
+	if !ok {
+		*h = nil
+		return nil
 	}
 	m := Hstore{}
 	i := 0

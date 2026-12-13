@@ -247,16 +247,51 @@ func ParseInterval(s string) (Interval, error) {
 		}
 		k++
 		var add int64
-		switch strings.TrimSuffix(fields[k], "s") {
-		case "year":
+		switch strings.TrimSuffix(strings.ToLower(fields[k]), "s") {
+		case "year", "yr":
 			add, err = scaleInt64(n, 12)
 			if err == nil {
 				months, err = addInt64(months, add)
 			}
-		case "mon":
+		case "mon", "month":
 			months, err = addInt64(months, n)
+		case "week":
+			add, err = scaleInt64(n, 7)
+			if err == nil {
+				days, err = addInt64(days, add)
+			}
 		case "day":
 			days, err = addInt64(days, n)
+		case "hour", "hr":
+			add, err = scaleInt64(n, 3600_000_000)
+			if err == nil {
+				out.Micros, err = addInt64(out.Micros, add)
+			}
+		case "minute", "min":
+			add, err = scaleInt64(n, 60_000_000)
+			if err == nil {
+				out.Micros, err = addInt64(out.Micros, add)
+			}
+		case "second", "sec":
+			add, err = scaleInt64(n, 1_000_000)
+			if err == nil {
+				out.Micros, err = addInt64(out.Micros, add)
+			}
+		case "millisecond", "m":
+			if strings.HasPrefix(strings.ToLower(fields[k]), "milli") || strings.ToLower(fields[k]) == "ms" {
+				add, err = scaleInt64(n, 1_000)
+				if err == nil {
+					out.Micros, err = addInt64(out.Micros, add)
+				}
+			} else {
+				return Interval{}, fmt.Errorf("qt: unknown interval unit %q in %q", fields[k], s)
+			}
+		case "microsecond", "u":
+			if strings.HasPrefix(strings.ToLower(fields[k]), "micro") || strings.ToLower(fields[k]) == "us" {
+				out.Micros, err = addInt64(out.Micros, n)
+			} else {
+				return Interval{}, fmt.Errorf("qt: unknown interval unit %q in %q", fields[k], s)
+			}
 		default:
 			return Interval{}, fmt.Errorf("qt: unknown interval unit %q in %q", fields[k], s)
 		}
@@ -309,37 +344,39 @@ func parseClock(f string) (int64, error) {
 			frac, err3 = strconv.ParseFloat("."+fracStr, 64)
 		}
 	}
-	if err1 != nil || err2 != nil || err3 != nil || m > 59 || secInt < 0 || secInt >= 60 {
+	if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || m > 59 || secInt < 0 || secInt >= 60 {
 		return 0, fmt.Errorf("qt: bad interval time %q", orig)
 	}
-	hus, err := scaleInt64(h, 3600_000_000)
-	if err != nil {
-		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
-	}
-	mus, err := scaleInt64(m, 60_000_000)
-	if err != nil {
-		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
-	}
-	secUs, err := scaleInt64(secInt, 1_000_000)
-	if err != nil {
-		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
-	}
 	fracUs, err := intervalFloat(frac, 1e6, true)
-	if err != nil {
+	if err != nil || fracUs < 0 {
 		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
 	}
-	sus, err := addInt64(secUs, fracUs)
-	if err != nil {
+	maxMag := uint64(math.MaxInt64)
+	if sign < 0 {
+		maxMag = uint64(math.MaxInt64) + 1
+	}
+	uh := uint64(h)
+	if uh > maxMag/3600_000_000 {
 		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
 	}
-	us, err := addInt64(hus, mus)
-	if err == nil {
-		us, err = addInt64(us, sus)
-	}
-	if err != nil {
+	mag := uh * 3600_000_000
+	mus := uint64(m) * 60_000_000
+	if mus > maxMag-mag {
 		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
 	}
-	return sign * us, nil
+	mag += mus
+	sus := uint64(secInt)*1_000_000 + uint64(fracUs)
+	if sus > maxMag-mag {
+		return 0, fmt.Errorf("%w in %q", errIntervalRange, orig)
+	}
+	mag += sus
+	if sign < 0 {
+		if mag == uint64(math.MaxInt64)+1 {
+			return math.MinInt64, nil
+		}
+		return -int64(mag), nil
+	}
+	return int64(mag), nil
 }
 
 func isUnsignedDigits(s string) bool {

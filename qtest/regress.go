@@ -3,6 +3,8 @@ package qtest
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"testing"
 
@@ -36,13 +38,19 @@ type RegressOptions struct {
 }
 
 // LoadKnown reads a {"id": "reason"} file; a missing file is an empty set.
+// Any other read error or invalid JSON panics rather than hiding regressions.
 func LoadKnown(path string) map[string]string {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return map[string]string{}
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]string{}
+		}
+		panic(fmt.Errorf("qtest.LoadKnown(%s): %w", path, err))
 	}
 	m := map[string]string{}
-	_ = json.Unmarshal(b, &m)
+	if err := json.Unmarshal(b, &m); err != nil {
+		panic(fmt.Errorf("qtest.LoadKnown(%s): %w", path, err))
+	}
 	return m
 }
 

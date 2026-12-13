@@ -55,6 +55,9 @@ type ShapeCache struct {
 // The static analyzer cannot tell a data-dependent shape from a legitimate
 // one, so this is the check that sees the real program.
 func (c *ShapeCache) OnThrash(fn func(ShapeStats)) {
+	if c == nil {
+		return
+	}
 	if fn == nil {
 		c.thrash.Store(nil)
 		return
@@ -128,6 +131,9 @@ type ShapeStats struct {
 // long-lived process that wants a clean start after a burst of shapes. The
 // OnThrash callback stays registered and may fire again.
 func (c *ShapeCache) Reset() {
+	if c == nil {
+		return
+	}
 	for i := range c.shards {
 		sh := &c.shards[i]
 		sh.mu.Lock()
@@ -143,6 +149,9 @@ func (c *ShapeCache) Reset() {
 
 // Stats reports the counters.
 func (c *ShapeCache) Stats() ShapeStats {
+	if c == nil {
+		return ShapeStats{}
+	}
 	n := 0
 	for i := range c.shards {
 		sh := &c.shards[i]
@@ -159,6 +168,9 @@ var hashBuilders = sync.Pool{New: func() any { return &builder{hash: true, slots
 // shape only the first time it is seen. binds supply the values of typed
 // parameters. A Stmt that was rendered by hand is passed through unchanged.
 func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, []any, error) {
+	if c == nil {
+		return "", nil, fmt.Errorf("%w: nil ShapeCache", ErrShape)
+	}
 	if isTypedNil(s) {
 		return "", nil, fmt.Errorf("%w: nil statement", ErrShape)
 	}
@@ -222,6 +234,12 @@ func (c *ShapeCache) miss(d Dialect, s Statement, binds []Binding, key shapeKey,
 	default:
 		sh := &c.shards[key.h1%shapeShards]
 		sh.mu.Lock()
+		if sh.m == nil {
+			sh.m = map[shapeKey]*shapeEntry{}
+			if sh.max < 1 {
+				sh.max = 1024 // matches NewShapeCache(32768) / 32 shards for zero-value ShapeCache
+			}
+		}
 		old, exists := sh.m[key]
 		if exists && old.nslots == len(st.slots) && old.sql == st.SQL {
 			// another goroutine stored the same shape first

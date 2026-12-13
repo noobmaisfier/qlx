@@ -6,7 +6,6 @@ import (
 	"go/format"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode"
 )
@@ -911,23 +910,16 @@ func emit(l *Ledger, pkg string, ws []*wrapper) ([]byte, error) {
 }
 
 func emitOne(out *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bool) {
-	var b bytes.Buffer
-	emitOneTo(&b, w, nullable, imports)
 	schema := "pg_catalog"
 	if w.fn != nil && w.fn.Schema != "" {
 		schema = w.fn.Schema
 	} else if w.op != nil && w.op.Schema != "" {
 		schema = w.op.Schema
 	}
-	text := b.String()
-	if schema != "pg_catalog" {
-		text = strings.ReplaceAll(text, `"pg_catalog"`, strconv.Quote(schema))
-		text = strings.ReplaceAll(text, "calls pg_catalog.", "calls "+schema+".")
-	}
-	out.WriteString(text)
+	emitOneTo(out, w, schema, nullable, imports)
 }
 
-func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bool) {
+func emitOneTo(b *bytes.Buffer, w *wrapper, schema string, nullable bool, imports map[string]bool) {
 	name := w.name
 	if nullable {
 		name += "N"
@@ -1037,7 +1029,7 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 	since, until := w.versions()
 	switch {
 	case w.fn != nil:
-		fmt.Fprintf(b, "// %s calls pg_catalog.%s(%s).", name, w.fn.Name, strings.Join(w.fn.Args, ", "))
+		fmt.Fprintf(b, "// %s calls %s.%s(%s).", name, schema, w.fn.Name, strings.Join(w.fn.Args, ", "))
 	default:
 		o := w.op
 		fmt.Fprintf(b, "// %s applies the operator %s", name, o.Name)
@@ -1066,7 +1058,7 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 	}
 	if w.srf {
 		fmt.Fprintf(b, "func %s%s(%s) qlx.TableFunc {\n", name, tp, strings.Join(params, ", "))
-		fmt.Fprintf(b, "\treturn qlx.FuncRange(%d, %d, \"pg_catalog\", %q%s)\n}\n\n", since, until, w.fn.Name, callArgs)
+		fmt.Fprintf(b, "\treturn qlx.FuncRange(%d, %d, %q, %q%s)\n}\n\n", since, until, schema, w.fn.Name, callArgs)
 		if len(w.outs) > 0 {
 			emitOutCols(b, w, name, imports)
 		}
@@ -1074,34 +1066,34 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 	}
 	if w.fn != nil && w.fn.Kind == "a" {
 		fmt.Fprintf(b, "func %s%s(%s) qlx.AggExpr[%s] {\n", name, tp, strings.Join(params, ", "), ret)
-		fmt.Fprintf(b, "\treturn qlx.AggCall[%s](%d, %d, \"pg_catalog\", %q%s)\n}\n\n", ret, since, until, w.fn.Name, callArgs)
+		fmt.Fprintf(b, "\treturn qlx.AggCall[%s](%d, %d, %q, %q%s)\n}\n\n", ret, since, until, schema, w.fn.Name, callArgs)
 		return
 	}
 	if w.fn != nil && w.fn.Kind == "w" {
 		fmt.Fprintf(b, "func %s%s(%s) qlx.WinFn[%s] {\n", name, tp, strings.Join(params, ", "), ret)
-		fmt.Fprintf(b, "\treturn qlx.WinCall[%s](%d, %d, \"pg_catalog\", %q%s)\n}\n\n", ret, since, until, w.fn.Name, callArgs)
+		fmt.Fprintf(b, "\treturn qlx.WinCall[%s](%d, %d, %q, %q%s)\n}\n\n", ret, since, until, schema, w.fn.Name, callArgs)
 		return
 	}
 	fmt.Fprintf(b, "func %s%s(%s) qlx.Expr[%s] {\n", name, tp, strings.Join(params, ", "), ret)
 	switch {
 	case w.fn != nil && until > 0:
-		fmt.Fprintf(b, "\treturn qlx.FuncCallRange[%s](%d, %d, \"pg_catalog\", %q%s)\n", ret, since, until, w.fn.Name, callArgs)
+		fmt.Fprintf(b, "\treturn qlx.FuncCallRange[%s](%d, %d, %q, %q%s)\n", ret, since, until, schema, w.fn.Name, callArgs)
 	case w.fn == nil && until > 0 && w.op.Left == "":
-		fmt.Fprintf(b, "\treturn qlx.PrefixOpRange[%s](%d, %d, \"pg_catalog\", %q, %s)\n", ret, since, until, w.op.Name, args[0])
+		fmt.Fprintf(b, "\treturn qlx.PrefixOpRange[%s](%d, %d, %q, %q, %s)\n", ret, since, until, schema, w.op.Name, args[0])
 	case w.fn == nil && until > 0:
-		fmt.Fprintf(b, "\treturn qlx.BinaryOpRange[%s](%d, %d, \"pg_catalog\", %q, %s, %s)\n", ret, since, until, w.op.Name, args[0], args[1])
+		fmt.Fprintf(b, "\treturn qlx.BinaryOpRange[%s](%d, %d, %q, %q, %s, %s)\n", ret, since, until, schema, w.op.Name, args[0], args[1])
 	case w.fn != nil && since > 0:
-		fmt.Fprintf(b, "\treturn qlx.FuncCallSince[%s](%d, \"pg_catalog\", %q%s)\n", ret, since, w.fn.Name, callArgs)
+		fmt.Fprintf(b, "\treturn qlx.FuncCallSince[%s](%d, %q, %q%s)\n", ret, since, schema, w.fn.Name, callArgs)
 	case w.fn != nil:
-		fmt.Fprintf(b, "\treturn qlx.FuncCall[%s](\"pg_catalog\", %q%s)\n", ret, w.fn.Name, callArgs)
+		fmt.Fprintf(b, "\treturn qlx.FuncCall[%s](%q, %q%s)\n", ret, schema, w.fn.Name, callArgs)
 	case w.op.Left == "" && since > 0:
-		fmt.Fprintf(b, "\treturn qlx.PrefixOpSince[%s](%d, \"pg_catalog\", %q, %s)\n", ret, since, w.op.Name, args[0])
+		fmt.Fprintf(b, "\treturn qlx.PrefixOpSince[%s](%d, %q, %q, %s)\n", ret, since, schema, w.op.Name, args[0])
 	case w.op.Left == "":
-		fmt.Fprintf(b, "\treturn qlx.PrefixOp[%s](\"pg_catalog\", %q, %s)\n", ret, w.op.Name, args[0])
+		fmt.Fprintf(b, "\treturn qlx.PrefixOp[%s](%q, %q, %s)\n", ret, schema, w.op.Name, args[0])
 	case since > 0:
-		fmt.Fprintf(b, "\treturn qlx.BinaryOpSince[%s](%d, \"pg_catalog\", %q, %s, %s)\n", ret, since, w.op.Name, args[0], args[1])
+		fmt.Fprintf(b, "\treturn qlx.BinaryOpSince[%s](%d, %q, %q, %s, %s)\n", ret, since, schema, w.op.Name, args[0], args[1])
 	default:
-		fmt.Fprintf(b, "\treturn qlx.BinaryOp[%s](\"pg_catalog\", %q, %s, %s)\n", ret, w.op.Name, args[0], args[1])
+		fmt.Fprintf(b, "\treturn qlx.BinaryOp[%s](%q, %q, %s, %s)\n", ret, schema, w.op.Name, args[0], args[1])
 	}
 	b.WriteString("}\n\n")
 }

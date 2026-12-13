@@ -521,8 +521,15 @@ type observed struct {
 // receiving the first response, not reading the rows.
 func Observed(db Querier, obs Observer) Querier {
 	o := observed{db, obs}
-	if s, ok := db.(TxStarter); ok {
+	s, isTx := db.(TxStarter)
+	bs, isBatch := db.(BatchSender)
+	switch {
+	case isTx && isBatch:
+		return observedStarterBatch{observedStarter{o, s}, bs}
+	case isTx:
 		return observedStarter{o, s}
+	case isBatch:
+		return observedBatch{o, bs}
 	}
 	return o
 }
@@ -543,15 +550,24 @@ func (d observedStarter) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.T
 	return observedTx{tx, observed{tx, d.obs}}, nil
 }
 
-func (d observedStarter) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+type observedBatch struct {
+	observed
+	bs BatchSender
+}
+
+func (d observedBatch) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	start := time.Now()
-	var res pgx.BatchResults
-	if bs, ok := d.s.(BatchSender); ok {
-		res = bs.SendBatch(ctx, b)
-	} else {
-		res = d.Querier.(BatchSender).SendBatch(ctx, b)
-	}
-	return &observedBatchResults{BatchResults: res, ctx: ctx, obs: d.obs, start: start}
+	return &observedBatchResults{BatchResults: d.bs.SendBatch(ctx, b), ctx: ctx, obs: d.obs, start: start}
+}
+
+type observedStarterBatch struct {
+	observedStarter
+	bs BatchSender
+}
+
+func (d observedStarterBatch) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	start := time.Now()
+	return &observedBatchResults{BatchResults: d.bs.SendBatch(ctx, b), ctx: ctx, obs: d.obs, start: start}
 }
 
 type observedTx struct {

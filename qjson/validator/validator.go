@@ -134,10 +134,13 @@ func (v *Validator) Validate(s any) error {
 		return err
 	}
 	out := make(qjson.Errors, 0, len(ve))
+	v.mu.RLock()
+	msgFn := v.msg
+	v.mu.RUnlock()
 	for _, fe := range ve {
 		msg := ""
-		if v.msg != nil {
-			msg = v.msg(fe)
+		if msgFn != nil {
+			msg = msgFn(fe)
 		}
 		out = append(out, qjson.FieldError{
 			Field: fe.Field(),
@@ -184,7 +187,9 @@ func RegisterOpts(v *validator.Validate, sample any) error {
 // SetMessageFunc replaces the message of every FieldError. It returns v so it
 // can be chained.
 func (v *Validator) SetMessageFunc(fn func(validator.FieldError) string) *Validator {
+	v.mu.Lock()
 	v.msg = fn
+	v.mu.Unlock()
 	return v
 }
 

@@ -156,3 +156,44 @@ func TestRowsSkipsBuildIgnoreFiles(t *testing.T) {
 		t.Fatalf("unexpected qlx_rows.go (%v):\n%s", err, got)
 	}
 }
+
+func TestRowsBuildTagsBlankFieldAndTargetGlob(t *testing.T) {
+	// Non-matching GOOS build tags must be ignored and blank '_' fields skipped (#30, #33).
+	dir := writeSrc(t, "package p\n\n//qlx:row\ntype Row struct {\n\t_ [0]byte\n\tID int64\n}\n")
+	if err := os.WriteFile(filepath.Join(dir, "other_os.go"), []byte("//go:build plan9\n\npackage p\n\n//qlx:row\ntype Plan9Only struct{ X MissingType }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := cmdRows([]string{"-dir", dir}, &out); err != nil {
+		t.Fatalf("cmdRows failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "qlx_rows.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "return []any{&r.ID}") || strings.Contains(string(got), "&r._") || strings.Contains(string(got), "Plan9Only") {
+		t.Fatalf("unexpected qlx_rows.go:\n%s", got)
+	}
+
+	// '...' inside a directory name must not enable recursive traversal (#37).
+	root := t.TempDir()
+	parent := filepath.Join(root, "a...b")
+	sub := filepath.Join(parent, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rowSrc := []byte("package p\n\n//qlx:row\ntype Item struct{ ID int64 }\n")
+	if err := os.WriteFile(filepath.Join(parent, "a.go"), rowSrc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "b.go"), rowSrc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := cmdRows([]string{"-dir", parent}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "qlx_rows.go")); err == nil {
+		t.Fatal("non-recursive target with '...' in path walked subdirectory")
+	}
+}

@@ -297,3 +297,45 @@ func TestDiffMergedAgainstSingleMajor(t *testing.T) {
 		t.Errorf("a new function must still be reported: exit %d\n%s", code, out.String())
 	}
 }
+
+func TestGenRemovesStaleFiles(t *testing.T) {
+	dir := t.TempDir()
+	ledger := filepath.Join(dir, "l.json")
+	data, err := json.Marshal(&pgcat.Ledger{
+		Versions: []int{18},
+		Funcs: []pgcat.Fn{{
+			Name: "abs", Kind: "f", Args: []string{"int4"}, Ret: "int4", Volatility: "i",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ledger, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(dir, "out")
+	stale := filepath.Join(outDir, "num", "stale.go")
+	keepHandwritten := filepath.Join(outDir, "num", "pgcat_test.go")
+	keepExt := filepath.Join(outDir, "ext", "citext", "funcs.go")
+	for _, p := range []string{stale, keepHandwritten, keepExt} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("package dummy\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"gen", "-ledger", ledger, "-o", outDir}, &out, &errb); code != 0 {
+		t.Fatalf("pgcat gen failed (%d): %s", code, errb.String())
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale file was not removed: %v", err)
+	}
+	if _, err := os.Stat(keepHandwritten); err != nil {
+		t.Fatalf("pgcat_test.go must be preserved: %v", err)
+	}
+	if _, err := os.Stat(keepExt); err != nil {
+		t.Fatalf("ext/ must be preserved during core gen: %v", err)
+	}
+}

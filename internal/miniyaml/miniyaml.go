@@ -183,9 +183,15 @@ func (p *parser) list(indent int) (any, error) {
 			}
 			out = append(out, v)
 		case isKeyValue(rest):
-			// "- key: value" opens a mapping whose keys sit two columns in.
-			p.lines[p.pos] = line{l.no, indent + 2, rest}
-			v, err := p.mapping(indent + 2)
+			// "- key: value" opens a mapping aligned with the key's column,
+			// measured past all spaces after "-" (not assumed to be 2).
+			off := 1
+			for off < len(l.text) && (l.text[off] == ' ' || l.text[off] == '\t') {
+				off++
+			}
+			col := l.indent + off
+			p.lines[p.pos] = line{l.no, col, rest}
+			v, err := p.mapping(col)
 			if err != nil {
 				return nil, err
 			}
@@ -202,12 +208,68 @@ func (p *parser) list(indent int) (any, error) {
 	return out, nil
 }
 
-func isKeyValue(s string) bool {
-	if strings.HasPrefix(s, "[") || strings.HasPrefix(s, "\"") || strings.HasPrefix(s, "'") {
-		return false
+func splitKeyValue(s string) (keyRaw, rest string, quoted bool, ok bool) {
+	if s == "" || strings.HasPrefix(s, "[") {
+		return "", "", false, false
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		end := scanQuotedPrefix(s)
+		if end < 0 {
+			return "", "", false, false
+		}
+		keyRaw = s[:end]
+		j := end
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j >= len(s) || s[j] != ':' {
+			return "", "", false, false
+		}
+		if j+1 < len(s) && s[j+1] != ' ' && s[j+1] != '\t' {
+			return "", "", false, false
+		}
+		return keyRaw, strings.TrimSpace(s[j+1:]), true, true
 	}
 	i := strings.Index(s, ":")
-	return i > 0 && (i == len(s)-1 || s[i+1] == ' ')
+	if i <= 0 || (i < len(s)-1 && s[i+1] != ' ') {
+		return "", "", false, false
+	}
+	return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+1:]), false, true
+}
+
+func scanQuotedPrefix(s string) int {
+	q := s[0]
+	i := 1
+	for i < len(s) {
+		if q == '"' {
+			if s[i] == '\\' {
+				if i+1 >= len(s) {
+					return -1
+				}
+				i += 2
+				continue
+			}
+			if s[i] == '"' {
+				return i + 1
+			}
+			i++
+		} else {
+			if s[i] == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				return i + 1
+			}
+			i++
+		}
+	}
+	return -1
+}
+
+func isKeyValue(s string) bool {
+	_, _, _, ok := splitKeyValue(s)
+	return ok
 }
 
 func (p *parser) mapping(indent int) (any, error) {
@@ -220,18 +282,20 @@ func (p *parser) mapping(indent int) (any, error) {
 		if l.indent > indent {
 			return nil, fmt.Errorf("line %d: unexpected indentation", l.no)
 		}
-		if !isKeyValue(l.text) {
+		key, rest, quoted, ok := splitKeyValue(l.text)
+		if !ok {
 			return nil, fmt.Errorf("line %d: expected \"key: value\", got %q", l.no, l.text)
 		}
-		i := strings.Index(l.text, ":")
-		key := strings.TrimSpace(l.text[:i])
-		if k, err := unquote(key); err == nil {
+		if quoted {
+			k, err := unquote(key)
+			if err != nil {
+				return nil, fmt.Errorf("line %d: %w", l.no, err)
+			}
 			key = k
 		}
 		if _, dup := out[key]; dup {
 			return nil, fmt.Errorf("line %d: duplicate key %q", l.no, key)
 		}
-		rest := strings.TrimSpace(l.text[i+1:])
 		p.pos++
 		if rest == "" {
 			if p.pos < len(p.lines) && (p.lines[p.pos].indent > indent ||
@@ -256,10 +320,18 @@ func (p *parser) mapping(indent int) (any, error) {
 }
 
 func unquote(s string) (string, error) {
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return strconv.Unquote(s)
+	if len(s) > 0 && s[0] == '"' {
+		u, err := strconv.Unquote(s)
+		if err != nil {
+			return "", fmt.Errorf("invalid double-quoted string: %w", err)
+		}
+		return u, nil
 	}
-	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+	if len(s) > 0 && s[0] == '\'' {
+		end := scanQuotedPrefix(s)
+		if end != len(s) {
+			return "", fmt.Errorf("invalid single-quoted string")
+		}
 		return strings.ReplaceAll(s[1:len(s)-1], "''", "'"), nil
 	}
 	return "", fmt.Errorf("not quoted")
@@ -286,16 +358,19 @@ func scalar(s string, no int) (any, error) {
 			return nil, fmt.Errorf("line %d: unexpected trailing content after inline list", no)
 		}
 		return out, nil
-	}
-	if u, err := unquote(s); err == nil {
+	case strings.HasPrefix(s, "\"") || strings.HasPrefix(s, "'"):
+		u, err := unquote(s)
+		if err != nil {
+			return nil, fmt.Errorf("line %d: %w", no, err)
+		}
 		return u, nil
 	}
 	switch s {
-	case "true", "True":
+	case "true", "True", "TRUE":
 		return true, nil
-	case "false", "False":
+	case "false", "False", "FALSE":
 		return false, nil
-	case "null", "Null", "~":
+	case "null", "Null", "NULL", "~":
 		return nil, nil
 	}
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {

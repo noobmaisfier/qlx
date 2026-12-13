@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -359,6 +360,16 @@ func (s *Schema) Normalize() {
 // hash of everything before it. Equal schemas give byte-equal files.
 func (s *Schema) Lock() ([]byte, error) {
 	cp := *s
+	cp.Schemas = slices.Clone(s.Schemas)
+	cp.Tables = make([]Table, len(s.Tables))
+	for i, t := range s.Tables {
+		t.Columns = slices.Clone(t.Columns)
+		t.Constraints = slices.Clone(t.Constraints)
+		cp.Tables[i] = t
+	}
+	cp.Types = slices.Clone(s.Types)
+	cp.Enums = slices.Clone(s.Enums)
+	cp.Funcs = slices.Clone(s.Funcs)
 	cp.Normalize()
 	cp.Hash = ""
 	body, err := json.MarshalIndent(cp, "", "  ")

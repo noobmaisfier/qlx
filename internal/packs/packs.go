@@ -4,7 +4,10 @@
 // `pgcat extract -ext NAME` and `pgcat gen`, so a pack never lists an API.
 package packs
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // Type maps one extension type to a Go type.
 type Type struct {
@@ -71,6 +74,14 @@ var all = []Pack{
 func Lookup(name string) (Pack, bool) {
 	for _, p := range all {
 		if p.Name == name {
+			if len(p.Types) > 0 {
+				p.Types = slices.Clone(p.Types)
+				for i := range p.Types {
+					if p.Types[i].Imports != nil {
+						p.Types[i].Imports = slices.Clone(p.Types[i].Imports)
+					}
+				}
+			}
 			return p, true
 		}
 	}
