@@ -85,8 +85,12 @@ func emitFuncs(f *file, m *mapper, nm *namer, s *catalog.Schema, res *Result) {
 			}
 		}
 		base := nm.local(fn.Schema, fn.Name)
-		goName := nm.take(base, suffix)
-		if goName != base {
+		// Every overload of schema.name is one group: the argument-type
+		// suffix the second overload takes is by design, not a rename.
+		// Only a name held by another object (a table, an enum, another
+		// function) is a rename worth warning about.
+		goName, renamed := nm.takeOwned(base, suffix, "func:"+qual)
+		if renamed {
 			m.warn(fmt.Sprintf("function %s is called %s in Go, not %s: that name is taken by another object. "+
 				"The name changes again if the other object goes away: rename one of them to settle it", qual, goName, base))
 		}

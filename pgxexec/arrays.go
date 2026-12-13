@@ -4,16 +4,59 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noobmaisfier/qlx/internal/pgtext"
 	"github.com/noobmaisfier/qlx/qt"
 )
+
+var byteSliceType = reflect.TypeFor[[]byte]()
+
+// hasByteSlice reports whether one of ts is an exact []byte, the only case
+// checkArrayIntoByteSlice can refuse.
+func hasByteSlice(ts []reflect.Type) bool {
+	for _, t := range ts {
+		if t == byteSliceType {
+			return true
+		}
+	}
+	return false
+}
+
+// checkArrayIntoByteSlice refuses an exact []byte destination for a column
+// whose type is a PostgreSQL array. pgx has an early plan for *[]byte that
+// bypasses the array codec: in text format it receives the whole array
+// literal ("{1,2}"), in binary format the elements' bytes ([1 2]), both
+// without an error. bytea and text are not arrays and keep working, and a
+// [][]T or pgtype.Array[T] destination is not an exact []byte, so it is not
+// checked here.
+func checkArrayIntoByteSlice(m *pgtype.Map, fds []pgconn.FieldDescription, dstTypes []reflect.Type) error {
+	if m == nil {
+		return nil
+	}
+	var errs []error
+	for i, fd := range fds {
+		if i >= len(dstTypes) || dstTypes[i] != byteSliceType {
+			continue
+		}
+		dt, ok := m.TypeForOID(fd.DataTypeOID)
+		if !ok {
+			continue
+		}
+		if _, isArray := dt.Codec.(*pgtype.ArrayCodec); !isArray {
+			continue
+		}
+		errs = append(errs, fmt.Errorf("pgxexec: column %q has array type OID %d and cannot be read into []byte (text format would give it the array literal, binary format the elements' bytes): read it into []T, [][]T or pgtype.Array[T]", fd.Name, fd.DataTypeOID))
+	}
+	return errors.Join(errs...)
+}
 
 // ---- arrays ----
 
@@ -200,8 +243,13 @@ func tryWrapArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bo
 	if _, isValuer := value.(driver.Valuer); isValuer || rv.Kind() != reflect.Slice {
 		return nil, nil, false // a slice type with its own text form (qt.Multirange, qt.Vector)
 	}
-	if et := rv.Type().Elem(); et.Kind() == reflect.Uint8 || et.Kind() == reflect.Slice || et.Kind() == reflect.Array && et.Elem().Kind() != reflect.Uint8 {
-		return nil, nil, false // []byte, and multi-dimensional shapes, are not ours
+	if et := rv.Type().Elem(); et.Kind() == reflect.Uint8 ||
+		et.Kind() == reflect.Slice && !et.Implements(driverValuerType) ||
+		et.Kind() == reflect.Array && et.Elem().Kind() != reflect.Uint8 {
+		// []byte, multi-dimensional shapes, and slice elements without a
+		// text form are not ours. A slice element with its own Value form
+		// (qt.Multirange, qt.Vector) is one array element, not a dimension.
+		return nil, nil, false
 	}
 	if elementHasRegisteredPgType(rv.Type().Elem()) {
 		return nil, nil, false // pgx plans this element itself; see arrayLiteral

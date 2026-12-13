@@ -208,6 +208,21 @@ func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
 	}
 }
 
+// Text sort keys in the fingerprint are COLLATE "C": the server computing it
+// may have any database collation, and the order of aggregated records must
+// not depend on it.
+func TestFingerprintSQLSortsTextInCCollation(t *testing.T) {
+	for _, want := range []string{
+		`co2.conname COLLATE "C", co2.oid`,
+		`vd.ns COLLATE "C", vd.tbl COLLATE "C", vd.attnum`,
+		`cr.conname COLLATE "C", cr.oid`,
+	} {
+		if !strings.Contains(FingerprintSQL, want) {
+			t.Errorf("FingerprintSQL lacks the C-collated sort key %q", want)
+		}
+	}
+}
+
 func TestTextArrayHandlesNoSchemas(t *testing.T) {
 	expr, vars, err := textArray(nil)
 	if err != nil {

@@ -264,6 +264,8 @@ FROM "public"."orders"
 
 `q.Window()` describes the partition, order and frame (`Rows`, `Range`, `Groups`). `.Over(w)` applies it to `RowNumber`, `Rank`, `DenseRank`, `Lag`, `Lead`, `FirstValue`, `LastValue`, or any aggregate. On PostgreSQL 19, `Lag(...).IgnoreNulls()` renders `IGNORE NULLS`.
 
+`DistinctOn` accepts a window function, as PostgreSQL 18 does (`SELECT DISTINCT ON (row_number() OVER ()) ...`); a row lock combined with a window function is still refused (V028).
+
 ### Common Table Expressions (WITH)
 
 ```go
@@ -533,6 +535,12 @@ Only plain values are accepted (integers, bools, floats, times, uuids, bytes,
 NULL and printable-ASCII strings without quote or backslash); anything else,
 including a string like `x' OR '1'='1`, is refused with `ErrParams` instead of
 escaped.
+
+`pgxexec.CopyIn` uses binary COPY, so every column needs a codec with a binary
+format. A non-NULL value of a text-only type (`money`, `timetz`, an extension
+type registered by `LoadTypes`) is refused with an error instead of writing its
+text bytes as binary; use a type pgx has a binary codec for, or copy through
+text.
 
 ### UPDATE and DELETE
 
@@ -835,6 +843,11 @@ A query that compiles and passes the analyzer is accepted by PostgreSQL. That
 claim is checked by differential fuzzing, and every counter-example becomes a
 regression case.
 
+`qlx verify` compares `schema.lock` with the live database in both directions:
+a table or enum that exists only in the database is drift too, not silently
+ignored. A lock whose fingerprint format is older than the binary's is refused
+with a message asking you to regenerate it (`qlx gen`).
+
 ## Modules
 
 | Module | What it is | README |
@@ -902,6 +915,16 @@ types are query-side types; they never appear in a result struct.
 | pgvector | `qt.Vector`, `qt.HalfVector` or `qt.SparseVector` |
 | an enum | the generated enum type |
 | geometry, network, full text, ... | the matching `qt` scalar type (`qt.Point`, `qt.Geometry`, `qt.TSVector`, `qt.MacAddr`, ...) |
+
+`[]byte` is only for `bytea` (and text): an array column read into `[]byte` is
+refused, because pgx would hand it the array literal or the elements' bytes;
+use `[]T`, `[][]T` or `pgtype.Array[T]`. A multi-dimensional column read into
+`[][]T` keeps its shape but requires lower bounds of 1 (`pgtype.Array[T]`
+otherwise), and `[]qt.Multirange[T]` is a one-dimensional array whose elements
+are multiranges. `qt.Date.In` follows PostgreSQL's DST rules (a skipped
+midnight shifts forward, an ambiguous one takes the second occurrence) and
+`qt.Date.AddMonths` clamps to the target month's last day (`2024-01-31 + 1
+month` is `2024-02-29`).
 
 `qt.Null[T]` is the general nullable wrapper: `.Valid`, `.V`, `qt.Some(v)` and
 `qt.None[T]()`. `qt.Opt[T]` is **not** a result type: it is an input type for
@@ -987,7 +1010,10 @@ Details that cause real bugs:
   contract; with strict decoding, sending its key is a 400 (`unknown_field`),
   which is usually what an allow-list wants.
 - **An embedded struct without a tag is flattened**; with a tag it becomes a
-  named object. `json:"-"` on the embedded field removes all of it.
+  named object. `json:"-"` on the embedded field removes all of it. An
+  embedded field of an unexported struct type follows the same rules (and
+  `qjson` strict mode validates it under its tag); an unexported non-struct
+  embed is ignored.
 - **Case and duplicates.** Decoding prefers an exact key match, otherwise
   matches case-insensitively; when two keys map to the same field, the last
   one wins. `qjson` does not reject duplicate keys.

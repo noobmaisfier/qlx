@@ -75,7 +75,9 @@ const FingerprintVersionCurrent = 4
 // any fingerprint collision is an md5 collision only. No separator bytes
 // (chr(30)/chr(31) in the earlier draft) are used, so a crafted identifier
 // cannot shift a field boundary. Function calls are pg_catalog-qualified
-// so a search_path cannot shadow them.
+// so a search_path cannot shadow them, and text sort keys are COLLATE "C"
+// so the record order does not depend on the database collation of the
+// server computing the fingerprint.
 //
 // Check constraints (contype 'c') contribute their name, columns and
 // validated state only. Deliberately NOT hashed: check expressions and
@@ -132,7 +134,7 @@ typefacts AS MATERIALIZED (
            COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(e.enumlabel::text)::text || ':' || e.enumlabel::text, '' ORDER BY e.enumsortorder)
                      FROM pg_enum e WHERE e.enumtypid = t2.oid), '') AS labels,
            COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(co2.conname::text)::text || ':' || co2.conname::text ||
-                                                pg_catalog.octet_length(co2.convalidated::text)::text || ':' || co2.convalidated::text, '' ORDER BY co2.conname, co2.oid)
+                                                pg_catalog.octet_length(co2.convalidated::text)::text || ':' || co2.convalidated::text, '' ORDER BY co2.conname COLLATE "C", co2.oid)
                      FROM pg_constraint co2 WHERE co2.contypid = t2.oid AND co2.contype = 'c'), '') AS checks
     FROM pg_type t2
 ),
@@ -190,7 +192,7 @@ FROM (
         FROM rels c
         CROSS JOIN LATERAL (
             SELECT COALESCE((
-                SELECT pg_catalog.string_agg(pg_catalog.octet_length(vd.rec)::text || ':' || vd.rec, '' ORDER BY vd.ns, vd.tbl, vd.attnum)
+                SELECT pg_catalog.string_agg(pg_catalog.octet_length(vd.rec)::text || ':' || vd.rec, '' ORDER BY vd.ns COLLATE "C", vd.tbl COLLATE "C", vd.attnum)
                 FROM (
                     SELECT n3.nspname AS ns, c3.relname AS tbl, a3.attnum,
                            pg_catalog.octet_length(n3.nspname::text)::text || ':' || n3.nspname::text ||
@@ -263,7 +265,7 @@ FROM (
         ) colseg
         CROSS JOIN LATERAL (
             SELECT COALESCE((
-                SELECT pg_catalog.string_agg(pg_catalog.octet_length(cr.rec)::text || ':' || cr.rec, '' ORDER BY cr.conname, cr.oid)
+                SELECT pg_catalog.string_agg(pg_catalog.octet_length(cr.rec)::text || ':' || cr.rec, '' ORDER BY cr.conname COLLATE "C", cr.oid)
                 FROM (
                     SELECT rawk.conname, rawk.oid,
                            pg_catalog.octet_length(rawk.conname)::text || ':' || rawk.conname ||

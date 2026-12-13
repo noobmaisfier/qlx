@@ -318,11 +318,9 @@ func (q SelectQuery) render(b *builder) {
 	}
 	if len(q.distinctOn) > 0 {
 		b.write("DISTINCT ON (")
-		// PostgreSQL processes DISTINCT before window functions, so a
-		// window function cannot appear here; aggregates may.
-		b.withoutWindow(func() {
-			joinParts(b, len(q.distinctOn), func(i int) { valNode(q.distinctOn[i]).render(b) })
-		})
+		// PostgreSQL 18 accepts a window function here, like in ORDER BY
+		// (SELECT DISTINCT ON (row_number() OVER ()) 1).
+		joinParts(b, len(q.distinctOn), func(i int) { valNode(q.distinctOn[i]).render(b) })
 		b.write(") ")
 	}
 	joinParts(b, len(q.items), func(i int) {

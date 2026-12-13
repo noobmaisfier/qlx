@@ -37,12 +37,88 @@ func TestPrettyKeepsNonASCIIDollarQuote(t *testing.T) {
 }
 
 // With standard_conforming_strings=off a backslash escapes the next byte, so
-// \' does not end the literal. Pretty scans conservatively either way and
+// \' does not end the literal. This input only has one complete reading (off):
+// under on the first literal stops at the quote after the backslash and the
+// last quote opens an unterminated one. Pretty trusts the complete reading and
 // never inserts a line break inside the string.
 func TestPrettyConservativePlainString(t *testing.T) {
 	in := "SELECT 'it\\'s WHERE x' FROM t"
-	got := q.Pretty(in)
-	if !strings.Contains(got, "'it\\'s WHERE x'") {
-		t.Errorf("Pretty split a backslash-escaped literal:\n in: %q\nout: %q", in, got)
+	want := "SELECT 'it\\'s WHERE x'\nFROM t"
+	if got := q.Pretty(in); got != want {
+		t.Errorf("Pretty split a backslash-escaped literal:\n in: %q\nout: %q\nwant: %q", in, got, want)
+	}
+}
+
+// Pretty follows both readings of standard_conforming_strings: with the
+// setting on (the default) a backslash in a plain string is literal, with it
+// off it escapes. When the readings disagree and only one is complete, that
+// one decides what is protected; a literal is never split either way.
+func TestPrettyStringReadings(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{
+			// Under on: 'a\' closes, 'b WHERE c' is a second literal, so the
+			// WHERE stays inside it. Under off: the first literal swallows
+			// the quote and the last one is unterminated. Only on is complete.
+			name: "on: second literal kept whole",
+			in:   "SELECT 'a\\', 'b WHERE c' FROM t",
+			want: "SELECT 'a\\', 'b WHERE c'\nFROM t",
+		},
+		{
+			name: "off: escaped quote kept",
+			in:   "SELECT 'it\\'s WHERE x' FROM t",
+			want: "SELECT 'it\\'s WHERE x'\nFROM t",
+		},
+		{
+			// Both readings close at the final quote; the backslashes stay.
+			name: "windows path",
+			in:   "SELECT 'C:\\path\\to\\file' FROM t",
+			want: "SELECT 'C:\\path\\to\\file'\nFROM t",
+		},
+		{
+			name: "regex",
+			in:   "SELECT x FROM t WHERE y ~ 'a\\.b'",
+			want: "SELECT x\nFROM t\nWHERE y ~ 'a\\.b'",
+		},
+		{
+			// E'...' escapes the quote under both settings.
+			name: "E string",
+			in:   "SELECT E'a\\'b WHERE x' FROM t",
+			want: "SELECT E'a\\'b WHERE x'\nFROM t",
+		},
+		{
+			// A dollar quote protects the backslash-quote inside it.
+			name: "dollar quote",
+			in:   "SELECT $q$a\\'b WHERE x$q$ FROM t",
+			want: "SELECT $q$a\\'b WHERE x$q$\nFROM t",
+		},
+		{
+			name: "U& string",
+			in:   "SELECT U&'d\\0061t' FROM t",
+			want: "SELECT U&'d\\0061t'\nFROM t",
+		},
+		{
+			name: "comments keep keywords",
+			in:   "SELECT 1 /* WHERE FROM */ -- WHERE\nFROM t",
+			want: "SELECT 1 /* WHERE FROM */ -- WHERE\nFROM t",
+		},
+		{
+			name: "quoted identifier with doubled quote",
+			in:   "SELECT \"a\"\" WHERE b\" FROM t",
+			want: "SELECT \"a\"\" WHERE b\"\nFROM t",
+		},
+		{
+			// Both readings are incomplete: protect what either protects and
+			// do not panic.
+			name: "unterminated literal",
+			in:   "SELECT 'abc WHERE",
+			want: "SELECT 'abc WHERE",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := q.Pretty(c.in); got != c.want {
+				t.Errorf("Pretty(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
 	}
 }

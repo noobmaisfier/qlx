@@ -229,6 +229,36 @@ func TestRenameWarnings(t *testing.T) {
 	}
 }
 
+// The argument-type suffix of an overload is by design (the second overload of
+// f is FText), not a rename: no warning. A function whose natural name is held
+// by another object still warns (TestRenameWarnings covers a table).
+func TestOverloadSuffixIsNotARename(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+			{OID: 25, Schema: "pg_catalog", Name: "text", Kind: "b"},
+		},
+		Funcs: []catalog.Func{
+			{Schema: "public", Name: "f", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 23, Strict: true, Volatility: "v"},
+			{Schema: "public", Name: "f", Kind: "f", ArgTypes: []uint32{25}, ArgNames: []string{"x"}, ReturnType: 25, Strict: true, Volatility: "v"},
+		},
+	}
+	res, err := Generate(s, Config{Package: "db", Schemas: []string{"public"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 0 {
+		t.Errorf("an overload suffix warned as a rename: %v", res.Warnings)
+	}
+	src := string(res.Files["functions.go"])
+	for _, want := range []string{"func F(", "func FText("} {
+		if !strings.Contains(src, want) {
+			t.Errorf("functions.go lacks %q:\n%s", want, src)
+		}
+	}
+}
+
 // ["public", "public"] is not two schemas: it must generate exactly like
 // ["public"], same file names, same content, same Names.
 func TestDuplicateSchemasGenerateLikeOne(t *testing.T) {

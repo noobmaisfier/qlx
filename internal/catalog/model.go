@@ -156,8 +156,10 @@ func (s *Schema) TypeByOID(oid uint32) (Type, bool) {
 // (domain base, array element, range/multirange subtype, composite field),
 // but an enum reachable only from a function signature moves no
 // fingerprint, so verify compares the label lists themselves.
-// Only enums present in the lock are reported (mirroring the table check);
-// labels compare in recorded (enumsortorder) sequence.
+// It compares lock -> live only: an enum that exists in the database but not
+// in the lock is not reported here, the caller adds that reverse presence
+// check (cmdVerify does, for tables and enums alike). Labels compare in
+// recorded (enumsortorder) sequence.
 func EnumDrift(lock, live *Schema) []string {
 	nameOf := func(s *Schema) map[uint32]string {
 		m := make(map[uint32]string, len(s.Types))

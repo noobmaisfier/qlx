@@ -178,6 +178,7 @@ func singular(s string) string {
 // or a table to another schema, cannot make Users mean another table.
 type namer struct {
 	used      map[string]bool
+	owner     map[string]string // claimed name -> the object group that holds it
 	principal string
 	multi     bool
 	tableSym  map[string]tableOwner // table symbol -> the (schema, table) that owns it
@@ -194,7 +195,7 @@ func (o tableOwner) String() string { return o.schema + "." + o.table }
 func newNamer(cfg Config) *namer {
 	// Spec is taken by register.go's `var Spec = qlx.SchemaSpec{...}` in
 	// the same package: a table called "spec" must not claim it.
-	n := &namer{used: map[string]bool{"Spec": true}, tableSym: map[string]tableOwner{}}
+	n := &namer{used: map[string]bool{"Spec": true}, owner: map[string]string{}, tableSym: map[string]tableOwner{}}
 	if len(cfg.Schemas) > 1 {
 		n.multi, n.principal = true, cfg.Schemas[0]
 	}
@@ -234,15 +235,37 @@ func (n *namer) claimTable(sym, schema, table string) {
 }
 
 func (n *namer) take(name string, fallbackSuffix string) string {
+	cand, _ := n.takeOwned(name, fallbackSuffix, "")
+	return cand
+}
+
+// takeOwned claims a unique top-level identifier for owner, a string naming
+// the object group: every overload of schema.f shares "func:schema.f". renamed
+// reports whether reaching the final name stepped over a name held by another
+// owner (or by an anonymous claim, such as a table or an enum). A member of
+// the same group taking the next suffixed name is a normal overload, not a
+// rename.
+func (n *namer) takeOwned(name, fallbackSuffix, owner string) (out string, renamed bool) {
+	// heldByOther reports whether c is taken by someone else.
+	heldByOther := func(c string) bool {
+		return n.used[c] && (owner == "" || n.owner[c] != owner)
+	}
 	cand := name
-	if n.used[cand] && fallbackSuffix != "" {
-		cand = name + fallbackSuffix
+	if n.used[cand] {
+		renamed = heldByOther(cand)
+		if fallbackSuffix != "" {
+			cand = name + fallbackSuffix
+		}
 	}
 	for i := 2; n.used[cand]; i++ {
+		renamed = renamed || heldByOther(cand)
 		cand = name + fallbackSuffix + itoa(i)
 	}
 	n.used[cand] = true
-	return cand
+	if owner != "" {
+		n.owner[cand] = owner
+	}
+	return cand, renamed
 }
 
 func itoa(i int) string {

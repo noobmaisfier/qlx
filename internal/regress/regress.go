@@ -183,9 +183,181 @@ func Split(file, src string) []Stmt {
 
 // copyFromStdin reports whether sql is a COPY ... FROM stdin statement, whose
 // data psql feeds on the following lines instead of parsing them as SQL.
+//
+// The check is lexical, not a substring match: it skips comments (nested
+// block comments included), strings ('...', E'...'), quoted identifiers
+// ("...") and dollar quotes, tracks the parenthesis depth, and only reads
+// FROM/TO at depth 0 as the COPY's direction. So a FROM STDIN inside a
+// parenthesised query, a string or a comment is not the COPY's source, and
+// COPY ... TO stdout, COPY ... FROM PROGRAM '...' and COPY ... FROM 'file'
+// are not stdin either.
 func copyFromStdin(sql string) bool {
-	u := strings.ToUpper(strings.Join(strings.Fields(sql), " "))
-	return strings.HasPrefix(u, "COPY ") && strings.Contains(u, " FROM STDIN")
+	i, n := 0, len(sql)
+	isIdent := func(c byte) bool {
+		return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80
+	}
+	// skip whitespace and comments (block comments nest, as in PostgreSQL).
+	skip := func() {
+		for i < n {
+			switch {
+			case sql[i] == ' ' || sql[i] == '\t' || sql[i] == '\n' || sql[i] == '\r':
+				i++
+			case sql[i] == '-' && i+1 < n && sql[i+1] == '-':
+				for i < n && sql[i] != '\n' {
+					i++
+				}
+			case sql[i] == '/' && i+1 < n && sql[i+1] == '*':
+			blk:
+				for d := 0; i < n; {
+					switch {
+					case sql[i] == '/' && i+1 < n && sql[i+1] == '*':
+						d++
+						i += 2
+					case sql[i] == '*' && i+1 < n && sql[i+1] == '/':
+						d--
+						i += 2
+						if d == 0 {
+							break blk
+						}
+					default:
+						i++
+					}
+				}
+			default:
+				return
+			}
+		}
+	}
+	// quoted returns the index just past a '...' or "..." starting at i,
+	// where a doubled quote is one character.
+	quoted := func(q byte) int {
+		j := i + 1
+		for j < n {
+			if sql[j] == q {
+				if j+1 < n && sql[j+1] == q {
+					j += 2
+					continue
+				}
+				break
+			}
+			j++
+		}
+		if j < n {
+			j++
+		}
+		return j
+	}
+	first := true
+	depth := 0
+	dir := "" // "FROM" or "TO" seen at depth 0
+	// other records a token that is not a keyword. It reports whether
+	// scanning may go on: a string-like token after the direction is the
+	// COPY's file name, never stdin.
+	other := func() bool {
+		if first || depth == 0 && dir != "" {
+			return false
+		}
+		first = false
+		return true
+	}
+	for {
+		skip()
+		if i >= n {
+			return false
+		}
+		c := sql[i]
+		switch {
+		case (c == 'E' || c == 'e') && i+1 < n && sql[i+1] == '\'':
+			// E'...': a backslash escapes the next character.
+			j := i + 2
+			for j < n {
+				if sql[j] == '\\' && j+1 < n {
+					j += 2
+					continue
+				}
+				if sql[j] == '\'' {
+					if j+1 < n && sql[j+1] == '\'' {
+						j += 2
+						continue
+					}
+					break
+				}
+				j++
+			}
+			if j < n {
+				j++
+			}
+			i = j
+			if !other() {
+				return false
+			}
+		case c == '\'' || c == '"':
+			i = quoted(c)
+			if !other() {
+				return false
+			}
+		case c == '$':
+			// Dollar quote ($tag$ ... $tag$), if this is an opening tag.
+			j := i + 1
+			for j < n && isIdent(sql[j]) && sql[j] != '$' {
+				j++
+			}
+			if j < n && sql[j] == '$' {
+				tag := sql[i : j+1]
+				if end := strings.Index(sql[j+1:], tag); end >= 0 {
+					i = j + 1 + end + len(tag)
+					if !other() {
+						return false
+					}
+					continue
+				}
+			}
+			i++
+			first = false
+		case c == '(':
+			depth++
+			i++
+			first = false
+		case c == ')':
+			if depth > 0 {
+				depth--
+			}
+			i++
+			first = false
+		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80:
+			j := i + 1
+			for j < n && isIdent(sql[j]) {
+				j++
+			}
+			w := strings.ToUpper(sql[i:j])
+			i = j
+			if first {
+				if w != "COPY" {
+					return false
+				}
+				first = false
+				continue
+			}
+			if depth != 0 {
+				continue
+			}
+			switch w {
+			case "FROM", "TO":
+				dir = w
+			case "STDIN":
+				return dir == "FROM"
+			case "STDOUT":
+				return false
+			case "PROGRAM":
+				if dir != "" {
+					return false
+				}
+			}
+		default:
+			i++
+			first = false
+		}
+	}
 }
 
 // skipCopyData returns the index of the newline that ends the \. line closing

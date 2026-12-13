@@ -102,7 +102,7 @@ func windows() {
 	use(q.DeleteFrom(Users).Where(Users.ID.Eq(1)).Returning(q.RowNumber().Over(w.Spec())))                                                      // want `V019 window function in RETURNING`
 	use(q.Select(q.CountAll().Filter(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc())).Eq(1))).From(Users))                                // want `V019 window function in FILTER`
 	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.ToX(q.RowNumber().Over(w.Spec())))) // want `V019 window function in THENUPDATE`
-	use(q.Select(Users.ID).From(Users).DistinctOn(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))))                                      // want `V019 window function in DISTINCTON`
+	use(q.Select(Users.ID).From(Users).DistinctOn(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))))                                      // fine
 	use(q.Select(Users.ID).From(Users).DistinctOn(Users.ID))                                                                                    // fine
 }
 

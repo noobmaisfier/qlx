@@ -58,6 +58,35 @@ func TestSplitCopyFromStdin(t *testing.T) {
 	}
 }
 
+// COPY detection is lexical, not a substring match: FROM STDIN inside a
+// string, a dollar-quoted body, a comment or a parenthesised query is not the
+// COPY's own source, and only COPY ... FROM stdin starts a data block (FROM
+// PROGRAM '...' and FROM 'file' do not).
+func TestSplitCopyDetectionIsLexical(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"string in a query", "COPY (SELECT 'x FROM STDIN') TO stdout;\nSELECT 1;\nSELECT 2;\n", 3},
+		{"dollar quote", "COPY (SELECT $$FROM STDIN$$) TO stdout;\nSELECT 1;\n", 2},
+		{"program mentioning FROM STDIN", "COPY t FROM PROGRAM 'echo FROM STDIN';\nSELECT 1;\n", 2},
+		{"file source", "COPY t FROM '/tmp/x';\nSELECT 1;\n", 2},
+		{"nested comment", "COPY t /* outer /* FROM STDIN */ still */ FROM PROGRAM 'x';\nSELECT 1;\n", 2},
+		{"stdin with options and comment", "COPY /* c */ t FROM stdin WITH (FORMAT csv);\n1;2\n\\.\nSELECT 1;\n", 2},
+		{"quoted table name", "COPY \"from\" FROM stdin;\n1\n\\.\nSELECT 1;\n", 2},
+	}
+	for _, tc := range cases {
+		ss := Split("f", tc.src)
+		if len(ss) != tc.want {
+			for _, s := range ss {
+				t.Logf("%s: %d: %q", tc.name, s.Index, s.SQL)
+			}
+			t.Errorf("%s: got %d statements, want %d", tc.name, len(ss), tc.want)
+		}
+	}
+}
+
 // In an E'...' string a backslash escapes the quote and the semicolon
 // inside stays inside; in a plain string a backslash is ordinary.
 func TestSplitEscapeStrings(t *testing.T) {

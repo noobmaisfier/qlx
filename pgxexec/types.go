@@ -47,17 +47,38 @@ func binaryRefused(oid uint32) error {
 
 func (c textOnlyCodec) PlanEncode(m *pgtype.Map, oid uint32, format int16, value any) pgtype.EncodePlan {
 	if format != pgtype.TextFormatCode {
-		return nil
+		return refusedEncode{oid: oid}
 	}
 	return c.TextCodec.PlanEncode(m, oid, format, value)
 }
 
 func (c textOnlyCodec) PlanScan(m *pgtype.Map, oid uint32, format int16, target any) pgtype.ScanPlan {
 	if format != pgtype.TextFormatCode {
-		return nil
+		return refusedScan{oid: oid}
 	}
 	return c.TextCodec.PlanScan(m, oid, format, target)
 }
+
+// refusedEncode and refusedScan are the binary-format answer of a text-only
+// codec: a plan that fails with binaryRefused when used. Returning nil instead
+// let pgx fall through to its driver.Valuer fallback (which wrote the text form
+// as binary) or to "cannot find encode plan", hiding the real reason.
+type refusedEncode struct{ oid uint32 }
+
+func (p refusedEncode) Encode(value any, buf []byte) ([]byte, error) {
+	// NULL has no format: keep what the driver.Valuer fallback did for a
+	// NULL wrapper (qt.Null, pgtype.Text, ...), so only actual values fail.
+	if v, ok := value.(driver.Valuer); ok {
+		if dv, err := v.Value(); err == nil && dv == nil {
+			return nil, nil
+		}
+	}
+	return nil, binaryRefused(p.oid)
+}
+
+type refusedScan struct{ oid uint32 }
+
+func (p refusedScan) Scan(src []byte, target any) error { return binaryRefused(p.oid) }
 
 func (c textOnlyCodec) DecodeDatabaseSQLValue(m *pgtype.Map, oid uint32, format int16, src []byte) (driver.Value, error) {
 	if format != pgtype.TextFormatCode {

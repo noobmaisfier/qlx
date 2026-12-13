@@ -105,7 +105,7 @@ func TestAggregatesRefusedOutsideAggClauses(t *testing.T) {
 }
 
 // Window functions are refused inside aggregate arguments and inside
-// window specs / DISTINCT ON.
+// window specs, but DISTINCT ON is not a window context.
 func TestWindowsRefusedInAggregatesAndSpecs(t *testing.T) {
 	bad := map[string]q.Statement{
 		"window in aggregate arg": q.Select(q.SumBig(q.RowNumber().Over(q.Window()))).From(Users),
@@ -113,11 +113,16 @@ func TestWindowsRefusedInAggregatesAndSpecs(t *testing.T) {
 			q.Window().PartitionBy(q.RowNumber().Over(q.Window())))).From(Users),
 		"window in spec order": q.Select(q.RowNumber().Over(
 			q.Window().OrderBy(q.RowNumber().Over(q.Window()).Asc()))).From(Users),
-		"window in distinct on": q.Select(Users.ID).From(Users).
-			DistinctOn(q.RowNumber().Over(q.Window())),
 	}
 	for name, st := range bad {
 		wantErrShape(t, name, st)
+	}
+
+	// PostgreSQL 18 accepts SELECT DISTINCT ON (row_number() OVER ()) 1.
+	sql := wantOK(t, "window in distinct on", q.Select(Users.ID).From(Users).
+		DistinctOn(q.RowNumber().Over(q.Window())))
+	if !strings.Contains(sql, "DISTINCT ON (row_number() OVER ())") {
+		t.Errorf("window in distinct on: %q", sql)
 	}
 
 	// An aggregate *over* a grouped column stays legal, and an aggregate

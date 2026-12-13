@@ -31,7 +31,7 @@
 qlx init     # Write starter qlx.yaml and migrations/001_init.sql (flags: -package, -out, -dir)
 qlx gen      # Read schema, write generated Go package then schema.lock last (flags: -config, -from-lock); transactional: a failed gen leaves both untouched
 qlx check    # CI check: fails if generated package or schema.lock is out of sync (flags: -config)
-qlx verify   # Fails if a live database ($DATABASE_URL or database_url) drifted from schema.lock
+qlx verify   # Fails if a live database ($DATABASE_URL or database_url) drifted from schema.lock (both directions: a table or enum only in the database is drift too)
 qlx doctor   # Checks lock validity, config, and database_url or PostgreSQL server binaries
 qlx watch    # Watches migrations and config file, regenerating on every change
 qlx prepare  # Runs PREPARE on a live or throwaway server for queries dumped by qtest.Dump (-queries)
@@ -40,7 +40,7 @@ qlx sql2go   # Converts SQL text to QLX Go code (-e "SQL", -q, -pkg; requires -t
 qlx regress  # Maintainer tool: translates PostgreSQL regression SQL and tracks outcomes (-tags sql2go)
 ```
 > Note: `qlx vet` was removed (exits with code 2). Run `qlxvet` directly via `go vet -vettool=$(which qlxvet) ./...`.
-> Schema locks carry a fingerprint format version (current: v2, covering columns, primary/unique/foreign-key and exclusion constraints including actions, NULLS NOT DISTINCT, relation kind and view updatability). Old-format (v1) locks are refused by `gen`/`check`/`verify`/`doctor` with an explicit upgrade message: regenerate once with a plain `qlx gen` against your database or migrations (`-from-lock` cannot upgrade a lock). Already-generated binaries keep working with their embedded fingerprints until regenerated. `qlx sql2go` emits `q.MinN`/`q.MaxN` for nullable-column `min`/`max` and canonicalizes integer literals (leading zeros are not preserved).
+> Schema locks carry a fingerprint format version (current: v4, covering every column's full type graph, collation, nullability, default, identity and generation, the base-column facts a view depends on, relation kind and view updatability, and primary/unique/foreign-key/exclusion constraints including actions, `ON DELETE SET NULL` column lists, PERIOD, NULLS NOT DISTINCT, and check-constraint names/columns/validated state). Any older lock (v1/v2/v3) is refused by `gen`/`check`/`verify`/`doctor` with an explicit upgrade message: regenerate once with a plain `qlx gen` against your database or migrations (`-from-lock` cannot upgrade a lock). A lock newer than the binary is refused too. Already-generated binaries keep working with their embedded fingerprints until regenerated. `qlx sql2go` emits `q.MinN`/`q.MaxN` for nullable-column `min`/`max` and canonicalizes integer literals (leading zeros are not preserved).
 
 ### 2.2 `qlx.yaml` Reference (`qlx.yaml`, `qlx.yml`, or `qlx.json`)
 
@@ -70,7 +70,7 @@ nullable: null                   # Must be "null" (qt.Null[T])
 not_null:                        # View/matview columns guaranteed non-null when inference cannot prove it
   - rich_accounts.id
 json_types:                      # Strongly typed JSON/JSONB columns (table.col or schema.table.col)
-  users.settings: example.com/app/model.Settings
+  users.settings: example.com/app/model.Settings  # validated: a typo, an excluded table, a non-JSON column or a json array is refused
 overrides:                       # Override PostgreSQL types globally or per schema.type
   numeric:
     type: github.com/shopspring/decimal.Decimal
@@ -131,7 +131,7 @@ defer client.Close()
 ```
 * **Dialect versions**: `qlx.Dialect{Version: qlx.PG16}` .. `qlx.PG19` (zero value defaults to newest, `PG19`). `pgxexec.Connect` auto-detects `server_version_num` and fails with `qlx.ErrUnsupportedByServer` before any network call if a query uses a feature newer than the server.
 * **Schema & row verification**:
-  - `pgxexec.VerifySchema(ctx, client.DB(), db.Spec, "users", "orders")`: Checks live database tables/columns/constraints against `db.Spec` (pass table names to limit scope). The fingerprint covers primary/unique/foreign-key and exclusion constraints (including ON DELETE/ON UPDATE actions), NULLS NOT DISTINCT, relation kind and view updatability; check-constraint definitions and deparsed expressions are deliberately outside its scope.
+  - `pgxexec.VerifySchema(ctx, client.DB(), db.Spec, "users", "orders")`: Checks live database tables/columns/constraints against `db.Spec` (pass table names to limit scope). The fingerprint covers each column's full type graph (enum labels, domain NOT NULL/CHECK, followed through arrays, ranges and composites), collation, nullability and default, the base-column facts a view depends on, relation kind and view updatability, and primary/unique/foreign-key/exclusion constraints (including ON DELETE/ON UPDATE actions, `ON DELETE SET NULL` column lists, PERIOD, NULLS NOT DISTINCT, and only the key columns of a PK with INCLUDE); check-constraint expressions and deparsed text are deliberately outside its scope.
   - `pgxexec.VerifyRow[R](ctx, conn, stmt, opts...)`: Accepts a `pgxexec.Describer` (`*pgx.Conn`, e.g. from `client.Pool.Acquire`, or `pgx.Tx`), asks PostgreSQL to `PREPARE` the query without executing it, and verifies that `R` (struct or 1-column scalar/slice/`qt.Null[T]`/codec) matches column count, names, scan plans, and nullability (`pgxexec.AllowNullable()` option available).
 
 ### 4.2 Methods on `*pgxexec.Client`
@@ -234,6 +234,7 @@ n, err := client.CopyIn(ctx, st, pgxexec.CopyRows([][]any{
 }))
 ```
 - `q.CopyIn(...).Where(...).InlineArgs()` is also available; arguments in `Where` must be inlineable because `COPY` does not accept bound parameters.
+- Binary COPY needs a codec with a binary format for every column: a non-NULL value of a text-only type (`money`, `timetz`, an extension type registered by `LoadTypes`) is refused with an error instead of writing its text bytes as binary (a NULL still copies). Use a type pgx has a binary codec for, or copy through text.
 - For SQL `COPY` with options (e.g. `CopyTableOut` / `CopyQueryOut` / `CopyIn`), options include `q.WithFormat(...)`, `q.WithDelimiter(...)`, `q.WithQuote(...)`, `q.WithNull(...)`, `q.WithHeader(...)`, `q.WithOnError(...)`, `q.WithRejectLimit(...)`, `q.WithLogVerbosity(...)`, `q.WithForceQuote(...)`, `q.WithForceNotNull(...)`, `q.WithForceNull(...)`.
 
 #### Pipelines & Batches (One Round Trip)
@@ -262,6 +263,8 @@ br, err := b.Send(ctx, client.Pool)
 defer br.Close()
 rows1, err := pgxexec.BatchAll[db.User](br)
 one2, err  := pgxexec.BatchOne[int64](br)
+// BatchAll/BatchOne use the same scan plan as All/One: an ambiguous field
+// mapping is an error, not a silently chosen field.
 // Positional scanning variants: BatchAllScan[T] / BatchOneScan[T]
 ```
 
@@ -321,6 +324,7 @@ QLX provides first-class Go representations for PostgreSQL data types. Never use
 ### 5.2 Date & Time
 - `qt.Date`: PostgreSQL `date` (days since 1970-01-01 Unix epoch). Formats to/from JSON `"YYYY-MM-DD"`.
   - Constructors: `qt.DateOf(year, month, day)`, `qt.DateFromTime(t)`, `qt.Today(loc)`, `qt.ParseDate("2026-03-30")`.
+  - `In(loc)` is midnight there under PostgreSQL's DST rules (a skipped midnight shifts forward, an ambiguous one takes the second occurrence, a skipped dateline day resolves like the following midnight); `AddMonths(n)` clamps the day to the target month's last day (`2024-01-31 + 1 month` is `2024-02-29`), as PostgreSQL's `+ interval` does.
 - `qt.TimeOfDay`: PostgreSQL `time without time zone` (microsecond resolution since midnight). JSON `"15:04:05.999999"`.
   - Constructors: `qt.TimeOfDayOf(hour, min, sec, micro)`, `qt.TimeOfDayFromTime(t)`, `qt.ParseTimeOfDay("15:04:05")`.
   - `On(date, loc)` follows PostgreSQL wall-clock semantics: nonexistent times (spring-forward gap) shift forward past the gap, ambiguous times (fall-back) resolve to the second (standard-time) occurrence, and `24:00:00` is next-day midnight. Probing covers transitions up to 3 hours; dateline skips and non-15-minute historical shifts fall back to Go's normalisation.
@@ -366,7 +370,7 @@ The integer domain is `0 <= n < 2^48`. `IDOf` itself does not check it (it just 
   - Fields/Accessors: `.Lower`, `.Upper`, `.LowerInc`, `.UpperInc`, `.Empty`, `.Null` (and `.Lower()`, `.Upper()`, `.LowerInclusive()`, `.UpperInclusive()`, `.IsEmpty()` / `RangeReader` / `RangeWriter`).
   - Note: A nullable range column is `qt.Range[T]` with `.Null = true` rather than `qt.Null[qt.Range[T]]` so the pgx codec fills it directly.
   - Implements `fmt.Stringer` (`.String()` returns e.g. `[1,5)` or `empty`).
-- `qt.Multirange[T]`: Slice `[]Range[T]`. Implements `fmt.Stringer` (`.String()` returns e.g. `{[1,3),empty}`).
+- `qt.Multirange[T]`: Slice `[]Range[T]`. Implements `fmt.Stringer` (`.String()` returns e.g. `{[1,3),empty}`) and `driver.Valuer` (its text form), so `[]qt.Multirange[T]` is a one-dimensional array whose elements are multiranges, sent as an array literal in the simple protocol.
 
 ### 5.7 Extension & PostgreSQL Text-Form Types
 - **Extensions**:
@@ -436,7 +440,7 @@ func HandleCreate(w http.ResponseWriter, r *http.Request) {
     _ = req
 }
 ```
-(`qjson.Decode` and `qjson.DecodeInto` read from `io.Reader`; `qjson.DecodeRequest` reads `*http.Request`.)
+(`qjson.Decode` and `qjson.DecodeInto` read from `io.Reader`; `qjson.DecodeRequest` reads `*http.Request`.) `DecodeInto` reports `encoding/json`'s reflect panics on unsettable destinations (for example an embedded pointer to a struct of an unexported type) as the usual `invalid_json` error; a panic from your own `UnmarshalJSON` still propagates.
 
 ### 6.2 Strict URL Query String Decoding (`qjson.DecodeQuery`)
 Decodes `r.URL.Query()` with the same strictness (`unknown_param`, `invalid_param`, `invalid_query`). Treats empty parameters (`?q=`) as absent unless `qjson.KeepEmptyParams()` is passed. Tag priority: `query` -> `form` -> `json` -> field name. A `json:"-,"` tag names the field `-` (the parameter literally called `-`), while a bare `json:"-"` skips the field, matching `encoding/json`. (`qjson.DecodeQueryInto` and `qjson.QueryName` are also available.)
@@ -504,6 +508,8 @@ if err := v.Validate(dto); err != nil {
    pairs, err := client.All[q.Tuple2[int64, string]](ctx,
        q.Select(Users.ID, Users.Email).From(Users))
    ```
+
+> **`[]byte` vs arrays**: a `[]byte` destination is only for `bytea` (and text). An array column read into `[]byte` is refused: pgx's early plan would hand it the array literal (text) or the elements' bytes (binary) without an error. Use `[]T`, `[][]T` or `pgtype.Array[T]`. A multi-dimensional column read into `[][]T` keeps its shape but requires lower bounds of 1; `[]qt.Multirange[T]` is one-dimensional (the multirange is one element, not a dimension).
 
 > **Outer-Join Nullability Rule**: A `NOT NULL` column on the optional side of a `LEFT`, `RIGHT`, or `FULL JOIN` can be `NULL` in results. Wrap it in `q.Nullable(col)` (produces `Expr[qt.Null[T]]`) and scan into `qt.Null[T]` — `qlxvet` V018 enforces this!
 
@@ -595,6 +601,7 @@ users, err := client.All[UserSummary](ctx,
     OrderBy(Users.CreatedAt.Desc().NullsLast()).
     Limit(20).Offset(40)) // or .FetchFirst(20).WithTies()
 ```
+- `DistinctOn(...)` accepts a window function, as PostgreSQL 18 does (`SELECT DISTINCT ON (row_number() OVER ()) ...`); a row lock with a window function is still refused (V028).
 - **Row locking** (cannot be combined with `Distinct`, `GroupBy`, `Having`, aggregates, or window functions — enforced by `qlxvet` V028):
   - `.ForUpdate()`, `.ForNoKeyUpdate()`, `.ForShare()`, `.ForKeyShare()`
   - Modifiers: `.Of(Users)`, `.SkipLocked()`, `.NoWait()`
@@ -1006,7 +1013,7 @@ go vet -vettool=$(which qlxvet) -targets=16,17,18,19 ./...
 * Flags: `-targets` (default `18,19`, keep in sync with `qlx.yaml` `targets`), `-audit` (reports all `//qlx:ignore` suppressions with V011).
 * Suppress a finding with a comment on the same or previous line: `//qlx:ignore <mandatory reason>` (missing reason triggers `V010`).
 * Key rule codes (`V001`–`V033`, `V027` retired):
-  - `V001` discarded immutable builder; `V002` `Update`/`DeleteFrom` without `Where`/`All`; `V003`/`V005` `Register` rules; `V004` discarded `SQL`/`Render`; `V006` out-of-scope column (including `SelectExists` with inner/outer scope distinction and `pgxexec.Exists`); `V007`/`V014` aggregate/GROUP BY mismatch; `V008` missing required INSERT columns (in `Row` and `RowValues`); `V009` feature newer than `-targets`; `V012`/`V013` malformed/contradictory clauses (no false-positive `V012` on `InsertInto(...)` passed to concrete `InsertQuery` parameters like `InsertMany`/`InsertManyReturning`/`Chunks`, `V013` if such a base already has rows or if `RowValues` uses `ToIf`, and `SelectExists` 1-column width checks); `V015` EXPLAIN option rules; `V018` result type `R` vs SELECT columns mismatch (count, order, names, Go types, nullability; resolves `q.Select(cols.Select()...)` from `q.Cols(...)` and `q.SelectExists(...)`); `V019`/`V020` window rules; `V021`/`V022` table function / SQL-JSON rules; `V026` conflict target/assign table mismatch; `V028` `FOR UPDATE/SHARE` with `DISTINCT`/`GROUP BY`/aggregates/windows; `V029` `DISTINCT` vs `ORDER BY`; `V030` `ToNull()` on non-nullable column; `V031` `qt.Opt[qt.Null[T]]` without `json:",omitzero"` (skips `qlx`-generated files); `V032` `OrderBy`/`Limit`/`Offset`/`FetchFirst` on `qpage` base `SELECT`; `V033` `qpage.Sorts` without `Tiebreak`.
+  - `V001` discarded immutable builder; `V002` `Update`/`DeleteFrom` without `Where`/`All`; `V003`/`V005` `Register` rules; `V004` discarded `SQL`/`Render`; `V006` out-of-scope column (including `SelectExists` with inner/outer scope distinction and `pgxexec.Exists`); `V007`/`V014` aggregate/GROUP BY mismatch; `V008` missing required INSERT columns (in `Row` and `RowValues`, including `RowValues` rows passed to `Values`); `V009` feature newer than `-targets`; `V012`/`V013` malformed/contradictory clauses (no false-positive `V012` on `InsertInto(...)` passed to concrete `InsertQuery` parameters like `InsertMany`/`InsertManyReturning`/`Chunks`, `V013` if such a base already has rows or if `RowValues` uses `ToIf`, and `SelectExists` 1-column width checks); `V015` EXPLAIN option rules; `V018` result type `R` vs SELECT columns mismatch (count, order, names, Go types, nullability; resolves `q.Select(cols.Select()...)` from `q.Cols(...)` and `q.SelectExists(...)`); `V019`/`V020` window rules; `V021`/`V022` table function / SQL-JSON rules; `V026` conflict target/assign table mismatch; `V028` `FOR UPDATE/SHARE` with `DISTINCT`/`GROUP BY`/aggregates/windows; `V029` `DISTINCT` vs `ORDER BY`; `V030` `ToNull()` on non-nullable column; `V031` `qt.Opt[qt.Null[T]]` without `json:",omitzero"` (skips `qlx`-generated files); `V032` `OrderBy`/`Limit`/`Offset`/`FetchFirst` on `qpage` base `SELECT`; `V033` `qpage.Sorts` without a `Tiebreak` that carries a key (an empty `Tiebreak()` does not count).
 
 ---
 

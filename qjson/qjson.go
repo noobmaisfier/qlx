@@ -195,7 +195,23 @@ func Decode[T any](r io.Reader, opts ...Option) (T, error) {
 
 // DecodeInto reads exactly one JSON value from r into dst, which must be a
 // non-nil pointer.
-func DecodeInto(dst any, r io.Reader, opts ...Option) error {
+func DecodeInto(dst any, r io.Reader, opts ...Option) (err error) {
+	// encoding/json panics on some destinations it cannot set, for example an
+	// embedded pointer to a struct of an unexported type ("reflect:
+	// reflect.Value.Set using value obtained using unexported field"). No
+	// input may crash the caller, so those become the usual invalid_json
+	// error. The recover covers the whole function: the error path re-decodes
+	// the body to name the field and panics again. Any other panic (a bug, or
+	// a choice of the caller's UnmarshalJSON) is re-thrown unchanged.
+	defer func() {
+		if p := recover(); p != nil {
+			msg, ok := panicMessage(p)
+			if !ok || !strings.HasPrefix(msg, "reflect:") {
+				panic(p)
+			}
+			err = &Error{Code: CodeInvalidJSON, Msg: msg, Err: panicErr(p)}
+		}
+	}()
 	cfg := defaultConfig()
 	for _, o := range opts {
 		if o != nil {
@@ -206,10 +222,7 @@ func DecodeInto(dst any, r io.Reader, opts ...Option) error {
 		return &Error{Code: CodeEmptyBody, Msg: "no body"}
 	}
 
-	var (
-		data []byte
-		err  error
-	)
+	var data []byte
 	if cfg.maxBytes > 0 && cfg.maxBytes != math.MaxInt64 {
 		data, err = io.ReadAll(io.LimitReader(r, cfg.maxBytes+1))
 		if err == nil && int64(len(data)) > cfg.maxBytes {
@@ -252,6 +265,26 @@ func DecodeInto(dst any, r io.Reader, opts ...Option) error {
 		return checkNested(data, dst)
 	}
 	return nil
+}
+
+// panicMessage is the text of a recovered panic value when it is a string or
+// an error, the forms reflect and encoding/json use.
+func panicMessage(p any) (string, bool) {
+	switch v := p.(type) {
+	case string:
+		return v, true
+	case error:
+		return v.Error(), true
+	}
+	return "", false
+}
+
+// panicErr keeps the original panic value reachable through Error.Err.
+func panicErr(p any) error {
+	if e, ok := p.(error); ok {
+		return e
+	}
+	return fmt.Errorf("%v", p)
 }
 
 func decodeError(err error, data []byte, dst any) error {

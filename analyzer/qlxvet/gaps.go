@@ -221,8 +221,7 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 
 var noWindowMethods = map[string]bool{
 	"Where": true, "Having": true, "On": true, "GroupBy": true,
-	"DistinctOn": true,
-	"Returning":  true, "Set": true, "Row": true, "Values": true,
+	"Returning": true, "Set": true, "Row": true, "Values": true,
 	"DoUpdate": true, "DoUpdateWhere": true, "Filter": true,
 	"WhenMatched": true, "WhenNotMatched": true, "WhenNotMatchedBySource": true,
 	"ThenUpdate": true, "ThenInsert": true,

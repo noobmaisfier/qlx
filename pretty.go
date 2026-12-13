@@ -7,11 +7,13 @@ import "strings"
 // literals and comments, so the result is the same statement and safe to log
 // or to paste into psql.
 //
-// A plain '...' string is scanned conservatively: a backslash is taken to
-// escape the next byte, which is the standard_conforming_strings=off reading.
-// With the setting on that can only stop formatting early inside what the
-// server reads as SQL; it never splits a literal, so the text is unchanged
-// under either setting.
+// A plain '...' string is read under both settings of
+// standard_conforming_strings: off, where a backslash escapes the next byte,
+// and on (the PostgreSQL default), where it is literal. When exactly one
+// reading is lexically complete, its quoting decides what is protected;
+// otherwise Pretty only formats where both readings agree the text is outside
+// a quoted name, literal or comment. The text of a literal is never split, so
+// the result is the same statement under either setting.
 func (s Stmt) Pretty() string { return Pretty(s.SQL) }
 
 var clauseWords = []string{
@@ -23,97 +25,24 @@ var clauseWords = []string{
 
 // Pretty formats rendered SQL; see Stmt.Pretty.
 func Pretty(sql string) string {
+	spans := prettySpans(sql)
 	var out strings.Builder
 	depth := 0
 	n := len(sql)
+	si := 0
 	for i := 0; i < n; {
+		for si < len(spans) && spans[si].end <= i {
+			si++
+		}
+		if si < len(spans) && spans[si].start <= i {
+			// Quoted name, literal or comment: copied verbatim, so a clause
+			// keyword inside it neither breaks the line nor ends the construct.
+			out.WriteString(sql[i:spans[si].end])
+			i = spans[si].end
+			continue
+		}
 		c := sql[i]
 		switch {
-		case c == '"': // quoted identifier, "" escapes
-			j := i + 1
-			for j < n {
-				if sql[j] == '"' {
-					if j+1 < n && sql[j+1] == '"' {
-						j += 2
-						continue
-					}
-					break
-				}
-				j++
-			}
-			out.WriteString(sql[i:min(j+1, n)])
-			i = j + 1
-		case c == '\'' || ((c == 'E' || c == 'e') && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isWord(sql[i-1]))):
-			j := i
-			if c == 'E' || c == 'e' {
-				j++
-			}
-			j++ // opening quote
-			for j < n {
-				if sql[j] == '\\' {
-					// Conservative: also under standard_conforming_strings=on,
-					// where the backslash is literal, this only keeps more
-					// text verbatim and never cuts a literal open.
-					j += 2
-					continue
-				}
-				if sql[j] == '\'' {
-					if j+1 < n && sql[j+1] == '\'' {
-						j += 2
-						continue
-					}
-					break
-				}
-				j++
-			}
-			out.WriteString(sql[i:min(j+1, n)])
-			i = j + 1
-		case c == '-' && i+1 < n && sql[i+1] == '-':
-			// Line comment: verbatim up to the newline, so a clause keyword
-			// inside it neither breaks the line nor ends the comment.
-			j := i + 2
-			for j < n && sql[j] != '\n' {
-				j++
-			}
-			out.WriteString(sql[i:j])
-			i = j
-		case c == '/' && i+1 < n && sql[i+1] == '*':
-			// Block comment, copied verbatim; PostgreSQL nests them.
-			j, nest := i+2, 1
-			for j < n && nest > 0 {
-				switch {
-				case j+1 < n && sql[j] == '/' && sql[j+1] == '*':
-					nest++
-					j += 2
-				case j+1 < n && sql[j] == '*' && sql[j+1] == '/':
-					nest--
-					j += 2
-				default:
-					j++
-				}
-			}
-			out.WriteString(sql[i:j])
-			i = j
-		case c == '$':
-			// Dollar-quoted string: $tag$ ... $tag$ (the tag is empty or
-			// identifier-like, may not start with a digit, and follows
-			// PostgreSQL's dolq_start/dolq_cont byte sets, so $1 stays a
-			// parameter). Its content is copied verbatim.
-			j := i + 1
-			for j < n && isDollarTagByte(sql[j]) {
-				j++
-			}
-			if j < n && sql[j] == '$' && (j == i+1 || !(sql[i+1] >= '0' && sql[i+1] <= '9')) {
-				tag := sql[i : j+1]
-				if end := strings.Index(sql[j+1:], tag); end >= 0 {
-					stop := j + 1 + end + len(tag)
-					out.WriteString(sql[i:stop])
-					i = stop
-					continue
-				}
-			}
-			out.WriteByte(c)
-			i++
 		case c == '(':
 			depth++
 			out.WriteByte(c)
@@ -137,6 +66,167 @@ func Pretty(sql string) string {
 		}
 	}
 	return out.String()
+}
+
+// span is a half-open byte range of SQL inside a quoted name, a literal or a
+// comment: Pretty copies it verbatim.
+type span struct{ start, end int }
+
+// prettySpans decides which spans are protected. The two readings of a plain
+// '...' string disagree when a backslash precedes a quote, so both are
+// computed: when exactly one is lexically complete it is trusted, otherwise
+// only text outside both readings' protected spans may be formatted.
+func prettySpans(sql string) []span {
+	on, closedOn := scanSQL(sql, false)
+	off, closedOff := scanSQL(sql, true)
+	switch {
+	case closedOn && !closedOff:
+		return on
+	case closedOff && !closedOn:
+		return off
+	default:
+		return unionSpans(on, off)
+	}
+}
+
+// unionSpans merges two sorted span lists into their union.
+func unionSpans(a, b []span) []span {
+	out := make([]span, 0, len(a)+len(b))
+	ia, ib := 0, 0
+	for ia < len(a) || ib < len(b) {
+		var s span
+		if ib == len(b) || (ia < len(a) && a[ia].start <= b[ib].start) {
+			s = a[ia]
+			ia++
+		} else {
+			s = b[ib]
+			ib++
+		}
+		if k := len(out) - 1; k >= 0 && s.start <= out[k].end {
+			if s.end > out[k].end {
+				out[k].end = s.end
+			}
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// scanSQL scans sql with PostgreSQL's lexical rules and returns the protected
+// spans in order, plus whether every construct it opened was closed. stdOff
+// selects the standard_conforming_strings=off reading, where a backslash
+// escapes the next byte inside a plain '...' string; E'...' always escapes,
+// "" and ” escape by doubling, and $tag$ strings and comments are read the
+// same way under both settings.
+func scanSQL(sql string, stdOff bool) (spans []span, closed bool) {
+	closed = true
+	n := len(sql)
+	for i := 0; i < n; {
+		switch c := sql[i]; {
+		case c == '"': // quoted identifier, "" escapes
+			j := i + 1
+			for {
+				if j >= n {
+					closed = false
+					break
+				}
+				if sql[j] == '"' {
+					if j+1 < n && sql[j+1] == '"' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			spans = append(spans, span{i, j})
+			i = j
+		case c == '\'' || ((c == 'E' || c == 'e') && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isWord(sql[i-1]))):
+			escapes := stdOff || c == 'E' || c == 'e'
+			j := i
+			if c == 'E' || c == 'e' {
+				j++
+			}
+			j++ // opening quote
+			for {
+				if j >= n {
+					closed = false
+					break
+				}
+				if escapes && sql[j] == '\\' {
+					j += 2
+					continue
+				}
+				if sql[j] == '\'' {
+					if j+1 < n && sql[j+1] == '\'' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			if j > n {
+				j = n
+			}
+			spans = append(spans, span{i, j})
+			i = j
+		case c == '-' && i+1 < n && sql[i+1] == '-':
+			// Line comment: verbatim up to the newline.
+			j := i + 2
+			for j < n && sql[j] != '\n' {
+				j++
+			}
+			spans = append(spans, span{i, j})
+			i = j
+		case c == '/' && i+1 < n && sql[i+1] == '*':
+			// Block comment, copied verbatim; PostgreSQL nests them.
+			j, nest := i+2, 1
+			for j < n && nest > 0 {
+				switch {
+				case j+1 < n && sql[j] == '/' && sql[j+1] == '*':
+					nest++
+					j += 2
+				case j+1 < n && sql[j] == '*' && sql[j+1] == '/':
+					nest--
+					j += 2
+				default:
+					j++
+				}
+			}
+			if nest > 0 {
+				closed = false
+			}
+			spans = append(spans, span{i, j})
+			i = j
+		case c == '$':
+			// Dollar-quoted string: $tag$ ... $tag$ (the tag is empty or
+			// identifier-like, may not start with a digit, and follows
+			// PostgreSQL's dolq_start/dolq_cont byte sets, so $1 stays a
+			// parameter). Its content is copied verbatim.
+			j := i + 1
+			for j < n && isDollarTagByte(sql[j]) {
+				j++
+			}
+			if j < n && sql[j] == '$' && (j == i+1 || !(sql[i+1] >= '0' && sql[i+1] <= '9')) {
+				tag := sql[i : j+1]
+				if end := strings.Index(sql[j+1:], tag); end >= 0 {
+					stop := j + 1 + end + len(tag)
+					spans = append(spans, span{i, stop})
+					i = stop
+					continue
+				}
+				closed = false
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return spans, closed
 }
 
 func isWord(b byte) bool {

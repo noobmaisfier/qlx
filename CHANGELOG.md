@@ -37,10 +37,34 @@ code that compiled, or produced a value, before behave differently.
   from, `ON DELETE SET NULL (col)` column lists and PERIOD constraints
   are hashed too. Check constraints contribute their name, columns and
   validated state (their expressions stay unhashed: deparsed text is
-  search_path-sensitive). Locks in the v1/v2/v3 formats are refused by
-  `gen`/`check`/`verify`/`doctor` with the regeneration message;
-  regenerate once. A generated field for a column named `only` is now
+  search_path-sensitive). The current format is v4: `gen`/`check`/
+  `verify`/`doctor` refuse any older lock (v1/v2/v3) and any newer one with
+  an explicit message, so regenerate the lock once with `qlx gen`.
+  A generated field for a column named `only` is now
   `OnlyCol` (it previously shadowed `TableRef.Only()`).
+- **Ten `pgcat` wrappers now return `qlx.Expr[qt.Null[T]]`**:
+  `PgGetPartkeydef`, `PgGetRuledefOid`, `PgGetRuledefOidBool`,
+  `PgGetFunctionSqlbody`, `PgGetStatisticsobjdef`,
+  `PgCurrentXactIdIfAssigned`, `PgXactCommitTimestamp`,
+  `PgReadFileTextBool`, `PgReadFileTextInt8Int8Bool` and
+  `CurrentSettingTextBool`. They are STRICT, but still return NULL for
+  non-NULL input (an object that no longer exists, no transaction id
+  assigned, `missing_ok`, an unknown setting), so the non-null result type
+  failed at scan time on the first NULL. Adjust call sites.
+- **`pg.JsonbStripNulls` / `pg.JsonbStripNullsN` take two arguments and
+  require PostgreSQL 18**: they now wrap `jsonb_strip_nulls(jsonb, bool)`
+  (`strip_in_arrays`); the one-argument form was removed in 18. On an older
+  target the statement is refused with `ErrUnsupportedByServer`.
+- **`pgxexec.BatchAll` / `BatchOne` share the scan plan of `All` / `One`**:
+  an ambiguous mapping (two embedded fields for one column) is now an error
+  instead of a silently chosen field, and the column-name and missing-field
+  rules are the same as `All` / `One`. Positional results keep
+  `BatchAllScan` / `BatchOneScan`.
+- **`pgxexec.CopyIn` refuses a non-NULL value of a type that has only a
+  text codec** (`money`, `timetz`, an extension type registered by
+  `LoadTypes`, ...): binary COPY cannot carry its text form, and writing
+  text bytes as binary stored a wrong value (a NULL still copies). Use a
+  type pgx has a binary codec for, or copy through text.
 
 ### Added
 
@@ -77,8 +101,24 @@ code that compiled, or produced a value, before behave differently.
   used inside a subquery: selecting an ungrouped outer column through a
   scalar subquery is refused as PostgreSQL refuses it, while a column
   inside the subquery's own aggregate stays exempt.
+- `DISTINCT ON` accepts a window function, as PostgreSQL 18 does
+  (`SELECT DISTINCT ON (row_number() OVER ()) ...`); it was refused as a
+  window context. A row lock with a window function is still refused
+  (V028).
 - `Repack(nil, nil, "")` renders a bare `REPACK` (the table is optional;
   only `USING INDEX` requires one, and that without a table is refused).
+- A custom operator's compound operand is parenthesized
+  (`a OPERATOR(s) (b || c)`): `OPERATOR()` keeps the named operator's
+  precedence, so without them the server grouped `5 - (10 - 1)` as
+  `(5 - 10) - 1`.
+- `InsertQuery.Columns` with `Row`, `Values` or `DefaultValues` is refused
+  (`ErrShape`): it names the target list of `INSERT ... SELECT` only, and
+  was silently ignored otherwise.
+- Inlining a nil `[]byte` as a literal writes `NULL` (as binding it does),
+  not the empty `bytea`; a non-nil empty slice stays `decode('', 'hex')`.
+- An inlined `time.Time` whose zone offset has seconds keeps them
+  (`'...T03:04:05+00:09:21'`): RFC3339Nano prints `±hh:mm`, which moved the
+  instant (or the wall clock of a timestamp column) by the dropped seconds.
 - `qt.JSONB.Scan` installs a fresh slice instead of reusing the buffer,
   so scanning into a copied JSONB value no longer overwrites the
   original's bytes.
@@ -88,17 +128,31 @@ code that compiled, or produced a value, before behave differently.
   enforces, instead of issuing a cursor the next request must reject.
 - Fingerprint keys are injective for quoted names containing a dot
   (length-prefixed form; ordinary `schema.table` keys unchanged).
+- `catalog.Load` (so `qlx gen`/`verify`/`prepare`) fails when a requested
+  schema does not exist, naming the missing ones, instead of building an
+  empty model from a typo; `schemas: ["*"]` is resolved before it, as
+  before. A `PRIMARY KEY ... INCLUDE` lists only the key columns in
+  `Table.PrimaryKey` (the INCLUDE columns are not part of the key).
 - Relation identity in generated code is keyed by the same injective
   encoding as the fingerprint keys, not by `schema.table`: ID spaces,
   foreign-key targets, view facts and `qlx verify` can no longer confuse
   `"a.b"."c"` with `"a"."b.c"`. A dotted `exclude`, `json_types` or
-  `not_null` entry that matches two relations is refused instead of
-  silently applied to both.
+  `not_null` entry whose qualified and bare readings together match more
+  than one relation is refused instead of silently applied to both.
 - A column named `table_ref` and a table named `spec` no longer generate
   uncompilable code, and a `pgcat` wrapper renames a PostgreSQL argument
   that would shadow `qlx`, `qt` or a package its generated body imports.
 - `pgcat` records version-presence holes as one entry per contiguous run
-  instead of a single range covering versions that lack the entry.
+  instead of a single range covering versions that lack the entry; it
+  adopts an OUT shape only for the versions an entry exists in (a form
+  bounded away from the fresh server keeps no columns it never had), its
+  `Diff` lists every attribute a wrapper reads (kind, result, volatility,
+  strictness, set, schema, variadic, OUT modes, argument names), `shapeKey`
+  is length-prefixed (no two name lists can collide across a field
+  boundary), the facade re-exports an overload that still exists in the
+  newest catalog, extension schema names are kept raw (and quoted once by
+  the generator), and merging ledgers of two different extensions records
+  an error that `Marshal` refuses to write.
 - `qlxvet`: JSON columns scan into string/`[]byte`/`json.RawMessage`/
   `time.Time` without a finding; Go type aliases are unfolded for
   nullability and class checks; `DISTINCT ON` is compared positionally;
@@ -109,18 +163,35 @@ code that compiled, or produced a value, before behave differently.
   in parentheses count as handed on; every exported name of a multi-name
   `qt.Opt[qt.Null[T]]` field is checked (V031); `Register("")` is
   reported (V003); `One[any]` over several columns is reported, and
-  text/`bytea` columns scan into `qt.JSONB` without a finding.
+  text/`bytea` columns scan into `qt.JSONB` without a finding. An empty
+  `Tiebreak()` does not count as a tiebreak (V033), `RowValues` rows passed
+  to `Values` are checked against the INSERT target for required columns
+  (V008) and no longer guess a table, MERGE and every INSERT clause except
+  `FromQuery` are checked in the target table's scope, and conflict
+  targets/assignments follow `RowValues` inside `Values`.
 - `planadvice.On` takes a typed-nil table without dereferencing it.
 - `qt.Range.Value` and `qt.Multirange.Value` refuse the states
   `MarshalJSON` already refuses (an inclusive bound on an unbounded side,
   bounds on a NULL or empty range) instead of dropping them;
-  `qlx.Pretty` keeps dollar-quoted and lower-case `e'…'` strings verbatim;
-  `qpage` refuses a sort key type whose JSON cursor form cannot carry it
-  (a struct with unexported fields, an interface).
-- Tooling: `regress` statement splitting honours `E'…'` escapes,
-  `miniyaml` accepts trailing commas and the `...` end marker and
+  `qlx.Pretty` keeps dollar-quoted strings (including non-ASCII tags),
+  lower-case `e'…'` strings and line/block comments verbatim, and reads a
+  plain `'...'` string under both settings of
+  `standard_conforming_strings` (trusting the one complete reading, or
+  protecting what either reading protects when both are incomplete) so it
+  never splits a literal; `qpage` refuses a sort key type whose JSON
+  cursor form cannot carry it (a struct with unexported fields, an
+  interface).
+- Tooling: `regress` statement splitting honours `E'…'` escapes and
+  treats the data of `COPY ... FROM stdin` as data up to a line holding
+  only `\.` (a semicolon there does not split; `COPY ... TO stdout`,
+  `FROM PROGRAM` and `FROM 'file'` open no block, and a `FROM STDIN` inside
+  a string, comment, dollar quote or parenthesised query is not the
+  COPY's), `miniyaml` accepts trailing commas and the `...` end marker,
   rejects empty inline elements (`[,]`, `[1,,2]`) instead of producing
-  empty strings, `gover.Directive` handles devel toolchains, and
+  empty strings, and parses nested block sequences (`- - a`),
+  `gover.Directive` handles devel toolchains, `qlx rows -dir DIR/...`
+  walks an explicitly named root even when it is called `testdata`,
+  `vendor` or starts with a dot (only its subdirectories are skipped), and
   unknown `qlx` subcommands are diagnosed before any config is loaded.
 - Bulletproofing scan (renderer, sql2go, `qlxvet`, codegen, `qt`/`pgxexec`,
   `qpage`/`qjson`/`qext`): the `ShapeCache` hash no longer collides a
@@ -128,7 +199,7 @@ code that compiled, or produced a value, before behave differently.
   only inside `ON CONFLICT DO UPDATE`; aggregates (including via
   `FuncCall`/`Named` and `JSON_*AGG`) are refused in `WHERE`/`GROUP BY`/
   `ON`/`SET`/`VALUES`/`RETURNING`/`FILTER`, windows inside aggregate
-  arguments, `OVER` specs and `DISTINCT ON`; `INSERT … VALUES` values no
+  arguments and `OVER` specs; `INSERT … VALUES` values no
   longer see the target table's scope; the grouping check sees derived
   references; `Eq`/`Ne`/`In` treat typed-nil slices/maps as `IS NULL`;
   `CopyIn.Target()` refuses `ONLY` like the `COPY` rendering.
@@ -144,6 +215,11 @@ code that compiled, or produced a value, before behave differently.
   Searched `CASE` and `CAST` to built-in types now also convert (simple
   `CASE`, type modifiers and user types remain refused), and a type
   qualifier whose import path is unknown is refused instead of guessed.
+  A column resolved in an outer scope but captured by an inner same-named
+  alias is refused (alias the inner table differently), `DISTINCT` with
+  `OFFSET` inside `EXISTS` is refused (the select list is not irrelevant
+  there), and `uuid` maps to the standard library's import, as codegen
+  emits it.
 - `qlxvet`: builder chains rooted in a helper or a single-assignment
   variable get the same scope/shape checks as literal chains;
   aggregates are detected by type (`AggCall`, `GroupingFn`, pgcat
@@ -155,34 +231,67 @@ code that compiled, or produced a value, before behave differently.
   only the last one, as the renderer does. `ToIf` assignments no longer
   count toward duplicate/subscript findings, since the renderer drops
   them when the option is unset.
-- Codegen no longer silently emits uncompilable packages: function
-  parameters cannot shadow a package qualifier used in the generated
-  body, colliding import package names are refused at generation,
-  `RETURNS void/record/trigger` functions are skipped instead of
-  wrapped as `string`, names with newlines are sanitized in comments
+- Codegen no longer silently emits uncompilable or misnamed packages:
+  function parameters cannot shadow a package qualifier used in the
+  generated body, colliding import package names are refused at
+  generation, `RETURNS void/record/trigger` functions are skipped instead
+  of wrapped as `string`, names with newlines are sanitized in comments
   (with the offending file named in parse errors), `Names()` refuses
   exactly what `Generate` refuses for foreign-key method collisions,
-  and ambiguous dotted `overrides` keys are refused. `pgcat` merging
-  splits entries whose return/kind/strictness/volatility/schema differ
-  across versions, wrapper names are assigned jointly for functions and
-  operators, and parameters can no longer shadow `append`.
+  ambiguous dotted `overrides` keys are refused, a dotted `exclude` or
+  column entry is ambiguous only when its qualified and bare readings
+  together name more than one relation (a bare name matching several
+  schemas alone is the documented meaning), duplicate schema names are
+  deduplicated (`["public", "public"]` generates like `["public"]`),
+  `json_types` entries are validated (a typo, an excluded table, a
+  non-JSON column and an array of json are refused instead of silently
+  leaving the column as `RawMessage`), and a function or row type renamed
+  because another object holds its name is reported as a warning that
+  says the name moves again if that object goes away. Foreign-key cycles
+  are anchored on the smallest relation owning an ID space (the same
+  table gets the same ID type whichever one is visited first), and a
+  chain deeper than 64 relations is an error instead of a fresh ID space
+  per end. `pgcat` merging splits entries whose
+  return/kind/strictness/volatility/schema differ across versions,
+  wrapper names are assigned jointly for functions and operators,
+  and parameters can no longer shadow `append`.
 - `qt`/`pgxexec`: an explicit JSON `null` in `Opt[Range]`/`Opt[Multirange]`
   decodes as set-to-NULL, not unset; range states with no text form are
   rejected in binary and OID-text encoding too, not only in the simple
   protocol; named slice types get the anti-flattening guard (2-D and
-  non-1 lower-bound arrays are no longer silently flattened);
-  multi-dimensional array encoding is no longer poisoned by the literal
-  fallback; `Null[Range]`/`Null[Multirange]` can be scanned;
-  `VerifyRow` propagates catalog load failures instead of answering
-  beside the question; the scan plan cache is bounded; `TimeOfDay`/
-  `TimeTZ` refuse out-of-domain values at bind time, `QLXArg` sending
-  the unclamped text instead of a clamped valid time.
+  non-1 lower-bound arrays are no longer silently flattened), a
+  multi-dimensional `[][]T` destination keeps its shape but refuses a
+  lower bound other than 1 instead of resetting it, and a slice element
+  that is really one value (`[]byte`, `net.IP`, `qt.Multirange`,
+  `qt.Vector`) is one array element, not a dimension, so
+  `[]qt.Multirange[T]` is a one-dimensional array (written as an array
+  literal in the simple protocol too); multi-dimensional array encoding
+  is no longer poisoned by the literal fallback; `Null[Range]`/
+  `Null[Multirange]` can be scanned; an exact `[]byte` destination for an
+  array column is refused instead of receiving the array literal (text)
+  or the elements' bytes (binary) -- `bytea` and text are not arrays and
+  keep working, and `VerifyRow` checks it too; `VerifyRow` propagates
+  catalog load failures instead of answering beside the question; the
+  scan plan cache is bounded; `TimeOfDay`/`TimeTZ` refuse out-of-domain
+  values at bind time, `QLXArg` sending the unclamped text instead of a
+  clamped valid time; `Date.In` goes through `TimeOfDay.On` (a skipped
+  midnight shifts forward, an ambiguous one takes the second occurrence,
+  a skipped dateline day resolves like the following midnight), and
+  `Date.AddMonths` clamps the day to the target month's last day
+  (`2024-01-31 + 1 month` is `2024-02-29`), as PostgreSQL's `+ interval`
+  does.
 - `qpage` cursors: recursive key types no longer overflow the stack
   during declaration checks, nil map keys are refused when minting,
   `null` bounds and non-canonical float sentinels are refused when
-  opening. `qjson` strict mode visits map values under non-string keys
-  and recognizes pointer-receiver wrappers; `DecodeQuery` flattens
-  pointer embeds. `textsearch.Highlight{MaxWords: 1}` is emitted
+  opening. `qjson` strict mode visits map values under non-string keys,
+  recognizes pointer-receiver wrappers, and follows `encoding/json` for
+  anonymous fields (an embedded unexported struct type is flattened when
+  untagged and validated under its tag when tagged; an unexported
+  non-struct embed is ignored); `DecodeInto` turns the reflect panics of
+  `encoding/json` on unsettable destinations into the usual `invalid_json`
+  error (a panic from the caller's own `UnmarshalJSON` still propagates);
+  `DecodeQuery` flattens pointer embeds.
+  `textsearch.Highlight{MaxWords: 1}` is emitted
   verbatim and documented as inexprimable (PostgreSQL requires a
   positive `MinWords` below `MaxWords`), so the server refuses it
   instead of the excerpt being silently widened to the default.

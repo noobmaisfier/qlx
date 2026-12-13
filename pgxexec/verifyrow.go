@@ -100,6 +100,18 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 		}
 	}
 	var errs []error
+	// An exact []byte destination silently receives an array's text literal or
+	// its elements' bytes from pgx's early plan: refuse it here too, with the
+	// type map loaded so database-defined array OIDs are known.
+	dstTypes := make([]reflect.Type, len(targets))
+	for i, t := range targets {
+		if rt := reflect.TypeOf(t); rt != nil && rt.Kind() == reflect.Pointer {
+			dstTypes[i] = rt.Elem()
+		}
+	}
+	if err := checkArrayIntoByteSlice(m, sd.Fields, dstTypes); err != nil {
+		errs = append(errs, err)
+	}
 	type planUnwrapper interface{ nextPlan() pgtype.ScanPlan }
 	for i, f := range sd.Fields {
 		// The format pgx asks the server for is the one the type prefers.

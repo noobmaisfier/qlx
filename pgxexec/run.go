@@ -57,6 +57,11 @@ func newRowScanner[R any](rows pgx.Rows) (*rowScanner[R], error) {
 		if len(fds) != 1 {
 			return nil, errors.New("pgxexec: result type " + rt.String() + " is not a struct, so the query must select exactly one column")
 		}
+		if rt == byteSliceType {
+			if err := checkArrayIntoByteSlice(rows.TypeMap(), fds, []reflect.Type{rt}); err != nil {
+				return nil, err
+			}
+		}
 		return &rowScanner[R]{mode: modeScalar}, nil
 	}
 	if len(fds) == 1 && implementsValueCodec(&zero) {
@@ -74,6 +79,11 @@ func newRowScanner[R any](rows pgx.Rows) (*rowScanner[R], error) {
 			return &rowScanner[R]{mode: modeScalar}, nil
 		}
 		return nil, err
+	}
+	if hasByteSlice(plan.ft) {
+		if err := checkArrayIntoByteSlice(rows.TypeMap(), fds, plan.ft); err != nil {
+			return nil, err
+		}
 	}
 	return &rowScanner[R]{mode: modePlan, plan: plan, buf: make([]any, len(cols))}, nil
 }
@@ -123,6 +133,7 @@ func isSingleValueStruct(target any, rt reflect.Type) bool {
 type scanPlan struct {
 	offs []uintptr
 	typs []unsafe.Pointer // the *T type word for each field's T
+	ft   []reflect.Type   // each field's T, for checks that need the type itself
 }
 
 type planKey struct {
@@ -213,7 +224,7 @@ func buildPlan(rt reflect.Type, cols []string) (*scanPlan, error) {
 		}
 		byName[f.name] = f
 	}
-	p := &scanPlan{offs: make([]uintptr, len(cols)), typs: make([]unsafe.Pointer, len(cols))}
+	p := &scanPlan{offs: make([]uintptr, len(cols)), typs: make([]unsafe.Pointer, len(cols)), ft: make([]reflect.Type, len(cols))}
 	used := map[string]bool{}
 	for i, c := range cols {
 		f, ok := byName[strings.ToLower(c)]
@@ -226,6 +237,7 @@ func buildPlan(rt reflect.Type, cols []string) (*scanPlan, error) {
 		used[f.name] = true
 		p.offs[i] = f.off
 		p.typs[i] = typeWord(reflect.PointerTo(f.typ))
+		p.ft[i] = f.typ
 	}
 	for _, f := range fields {
 		if !used[f.name] {

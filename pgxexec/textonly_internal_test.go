@@ -18,11 +18,23 @@ func TestTextOnlyCodecRefusesBinary(t *testing.T) {
 	if c.FormatSupported(pgtype.BinaryFormatCode) || !c.FormatSupported(pgtype.TextFormatCode) {
 		t.Errorf("FormatSupported: binary=%v text=%v, want false/true", c.FormatSupported(pgtype.BinaryFormatCode), c.FormatSupported(pgtype.TextFormatCode))
 	}
-	if p := c.PlanEncode(m, moneyOID, pgtype.BinaryFormatCode, "$1.00"); p != nil {
-		t.Errorf("PlanEncode binary = %T, want nil", p)
+	p := c.PlanEncode(m, moneyOID, pgtype.BinaryFormatCode, "$1.00")
+	if p == nil {
+		t.Fatal("PlanEncode binary = nil, want a plan that refuses when used")
 	}
-	if p := c.PlanScan(m, moneyOID, pgtype.BinaryFormatCode, new(string)); p != nil {
-		t.Errorf("PlanScan binary = %T, want nil", p)
+	if _, err := p.Encode("$1.00", nil); err == nil || !strings.Contains(err.Error(), "binary") || !strings.Contains(err.Error(), "790") {
+		t.Errorf("PlanEncode binary error = %v, want a binary-format refusal naming OID 790", err)
+	}
+	// NULL has no format: the refusal keeps writing it as NULL.
+	if b, err := p.Encode(pgtype.Text{}, nil); err != nil || b != nil {
+		t.Errorf("PlanEncode binary NULL = %v, %v, want nil, nil", b, err)
+	}
+	sp := c.PlanScan(m, moneyOID, pgtype.BinaryFormatCode, new(string))
+	if sp == nil {
+		t.Fatal("PlanScan binary = nil, want a plan that refuses when used")
+	}
+	if err := sp.Scan([]byte{1}, new(string)); err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Errorf("PlanScan binary error = %v, want a binary-format refusal", err)
 	}
 	if _, err := c.DecodeValue(m, moneyOID, pgtype.BinaryFormatCode, []byte{1}); err == nil || !strings.Contains(err.Error(), "binary") {
 		t.Errorf("DecodeValue binary: err = %v, want a binary-format refusal", err)

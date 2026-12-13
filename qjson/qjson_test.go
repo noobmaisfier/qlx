@@ -304,3 +304,84 @@ func TestDecodeRequestRejectsEmptyAndWildcardSubtypes(t *testing.T) {
 		}
 	}
 }
+
+// encoding/json panics when it has to set an embedded pointer to a struct of
+// an unexported type. DecodeInto reports that as invalid_json instead of
+// crashing the handler, for every shape that reaches the field.
+type embeddedInner struct {
+	A int `json:"a"`
+}
+
+type embeddedPtr struct {
+	*embeddedInner `json:"e"`
+}
+
+func TestDecodeEmbeddedUnexportedPointer(t *testing.T) {
+	for _, in := range []string{
+		`{"e":{"a":1}}`,
+		`{"e":{"unknown":1}}`,
+		`{"e":null}`,
+		`{"e":{}}`,
+		`{"e":1}`,
+	} {
+		var v embeddedPtr
+		err := qjson.DecodeInto(&v, strings.NewReader(in))
+		var de *qjson.Error
+		if !errors.As(err, &de) || de.Code != qjson.CodeInvalidJSON {
+			t.Errorf("%s: want invalid_json, got %v", in, err)
+		}
+		if de != nil && de.Err == nil {
+			t.Errorf("%s: the original panic must stay reachable through Err", in)
+		}
+	}
+
+	var outer struct {
+		D embeddedPtr `json:"d"`
+	}
+	err := qjson.DecodeInto(&outer, strings.NewReader(`{"d":{"e":{"a":1}}}`))
+	var de *qjson.Error
+	if !errors.As(err, &de) || de.Code != qjson.CodeInvalidJSON {
+		t.Errorf("nested: want invalid_json, got %v", err)
+	}
+
+	// An empty body never reaches the field, and a pointer already set is
+	// decoded normally.
+	var v embeddedPtr
+	if err := qjson.DecodeInto(&v, strings.NewReader(`{}`)); err != nil {
+		t.Fatalf("empty object: %v", err)
+	}
+	v.embeddedInner = &embeddedInner{}
+	if err := qjson.DecodeInto(&v, strings.NewReader(`{"e":{"a":2}}`)); err != nil {
+		t.Fatalf("pre-filled pointer: %v", err)
+	}
+	if v.A != 2 {
+		t.Errorf("pre-filled pointer not updated: %+v", v)
+	}
+}
+
+type boomUnmarshaler struct{}
+
+func (boomUnmarshaler) UnmarshalJSON([]byte) error { panic("boom") }
+
+// Only the reflect panics of encoding/json are recovered: a panic from the
+// caller's own UnmarshalJSON still propagates.
+func TestDecodeUserPanicPropagates(t *testing.T) {
+	panicked := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicked = true
+				if r != "boom" {
+					t.Errorf("want the user panic, got %v", r)
+				}
+			}
+		}()
+		var v struct {
+			B boomUnmarshaler `json:"b"`
+		}
+		_ = qjson.DecodeInto(&v, strings.NewReader(`{"b":1}`))
+	}()
+	if !panicked {
+		t.Fatal("a panic from UnmarshalJSON must propagate")
+	}
+}
