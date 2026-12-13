@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 func TestInlineLiteralEdges(t *testing.T) {
@@ -33,5 +35,25 @@ func TestInlineLiteralEdges(t *testing.T) {
 	plus14 := time.FixedZone("UTC+14", 14*3600)
 	if _, err := inlineLiteral(time.Date(1, 1, 1, 5, 0, 0, 0, plus14)); !errors.Is(err, ErrParams) {
 		t.Errorf("year 1 +14h (year 0 in UTC): %v", err)
+	}
+}
+
+// A nil []byte is SQL NULL (as it is when bound as a parameter); only a
+// non-nil empty slice is the empty bytea.
+func TestInlineLiteralByteSlice(t *testing.T) {
+	cases := []struct {
+		v    any
+		want string
+	}{
+		{[]byte(nil), "NULL"},
+		{qt.Null[[]byte]{Valid: true, V: nil}, "NULL"},
+		{qt.None[[]byte](), "NULL"},
+		{[]byte{}, "decode('', 'hex')"},
+		{[]byte{0xde, 0xad}, "decode('dead', 'hex')"},
+	}
+	for _, c := range cases {
+		if got, err := inlineLiteral(c.v); err != nil || got != c.want {
+			t.Errorf("%#v: got %q, %v; want %q", c.v, got, err, c.want)
+		}
 	}
 }

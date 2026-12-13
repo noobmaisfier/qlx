@@ -29,22 +29,25 @@ type Fn struct {
 	Schema     string   `json:"schema,omitempty"`    // owning schema; empty means pg_catalog
 }
 
-// shapeKey is Sig plus the output columns: a function that keeps its name and
-// arguments but returns a different record in another major is a different
-// entry, with its own version range (pg_stat_get_wal has three shapes in 16 to
-// 19). Entries without Outs and entries with the same columns share a key.
-// It is the identity Diff compares across ledgers, where a changed result,
-// volatility or strictness must show up as a change of one entry — so it
-// deliberately ignores those attributes. Merge uses the stricter mergeKey.
+// shapeKey is the identity Diff compares across ledgers: the function's name,
+// argument types and output columns. Every field is length-prefixed, so no
+// name can shift a field boundary: ("b:c", "d") and ("b", "c:d") are
+// different shapes. It deliberately ignores the attributes Generate also
+// reads (result, volatility, strictness...) so a change there shows up as a
+// change of one entry; Merge uses the stricter mergeKey.
 func (f Fn) shapeKey() string {
-	if len(f.Outs) == 0 {
-		return f.Sig()
-	}
 	var b strings.Builder
-	b.WriteString(f.Sig())
-	b.WriteString("→")
+	field := func(s string) { fmt.Fprintf(&b, "%d:%s", len(s), s) }
+	field(f.Name)
+	fmt.Fprintf(&b, "(%d", len(f.Args))
+	for _, a := range f.Args {
+		field(a)
+	}
+	b.WriteString(")")
+	fmt.Fprintf(&b, "→%d", len(f.Outs))
 	for _, o := range f.Outs {
-		b.WriteString(o.Name + ":" + o.Type + ",")
+		field(o.Name)
+		field(o.Type)
 	}
 	return b.String()
 }
@@ -111,6 +114,59 @@ type Out struct {
 	Type string `json:"type"` // pg_type.typname
 }
 
+// fnShape is one known form of a function's OUT columns and the version range
+// it exists in.
+type fnShape struct {
+	since, until int
+	outs         []Out
+}
+
+func coversVersion(since, until, v int) bool {
+	return (since == 0 || since <= v) && (until == 0 || v < until)
+}
+
+func sameOuts(a, b []Out) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// shapeFor returns the one known shape that covers every version in vs. It
+// reports false when a version has no shape or two versions disagree: adopting
+// either form would claim columns the server may not have.
+func shapeFor(shapes []fnShape, vs []int) ([]Out, bool) {
+	if len(vs) == 0 {
+		return nil, false
+	}
+	var chosen []Out
+	for _, v := range vs {
+		var at []Out
+		for _, s := range shapes {
+			if !coversVersion(s.since, s.until, v) {
+				continue
+			}
+			if at != nil && !sameOuts(at, s.outs) {
+				return nil, false
+			}
+			at = s.outs
+		}
+		if at == nil {
+			return nil, false
+		}
+		if chosen != nil && !sameOuts(chosen, at) {
+			return nil, false
+		}
+		chosen = at
+	}
+	return chosen, true
+}
+
 // Sig is the identity of a function: name and argument types.
 func (f Fn) Sig() string { return f.Name + "(" + strings.Join(f.Args, ",") + ")" }
 
@@ -151,7 +207,16 @@ type Ledger struct {
 	Funcs     []Fn   `json:"funcs"`
 	Ops       []Op   `json:"ops"`
 	Casts     []Cast `json:"casts"`
+
+	// err records a conflict Merge found but cannot return: Merge keeps its
+	// signature for existing callers, so it stores the error here and Marshal
+	// refuses to write the ledger while it is set.
+	err error
 }
+
+// Err reports a conflict recorded by Merge, such as two different extension
+// identities in one merge.
+func (l *Ledger) Err() error { return l.err }
 
 // Normalize sorts the ledger into a canonical order.
 func (l *Ledger) Normalize() {
@@ -197,8 +262,13 @@ func (l *Ledger) Normalize() {
 	})
 }
 
-// Marshal renders the canonical JSON.
+// Marshal renders the canonical JSON. It refuses a ledger whose Merge
+// recorded a conflict (two extension identities), so the mixed ledger is
+// never written.
 func (l *Ledger) Marshal() ([]byte, error) {
+	if l.err != nil {
+		return nil, l.err
+	}
 	l.Normalize()
 	b, err := json.MarshalIndent(l, "", " ")
 	if err != nil {
@@ -241,12 +311,25 @@ func Parse(data []byte) (*Ledger, error) {
 // operator, or cast) whose result, kind, strictness, volatility or schema
 // changed between majors splits into one entry per attribute set, each
 // with its own range, instead of silently keeping the first-seen form.
+//
+// All ledgers must describe the same extension (or all the built-in
+// catalog): mixing two extension identities records an error on the result
+// (see Err) that Marshal refuses to write.
 func Merge(ledgers ...*Ledger) *Ledger {
 	out := &Ledger{}
 	have := map[int]bool{}
-	for _, l := range ledgers {
-		if out.Extension == "" {
+	for i, l := range ledgers {
+		// One ledger describes one extension (or the built-in catalog): two
+		// identities cannot be merged into one file without mislabelling the
+		// entries of one of them. Record the conflict; Marshal reports it.
+		if l.err != nil && out.err == nil {
+			out.err = l.err
+		}
+		if i == 0 {
 			out.Extension, out.Schema = l.Extension, l.Schema
+		} else if out.err == nil && l.Extension != out.Extension {
+			out.err = fmt.Errorf("pgcat merge: ledgers of different extensions: %q and %q", out.Extension, l.Extension)
+			out.Extension, out.Schema = "", ""
 		}
 		for _, v := range l.Versions {
 			have[v] = true
@@ -311,14 +394,15 @@ func Merge(ledgers ...*Ledger) *Ledger {
 			m[sig][v] = true
 		}
 	}
-	// An entry read before OUT columns were recorded (no Outs) adopts the
-	// richest shape known for its signature instead of becoming a shape of
-	// its own.
-	best := map[string][]Out{}
+	// An entry read before OUT columns were recorded (no Outs) adopts a known
+	// shape of its signature only when exactly one shape covers every version
+	// the entry exists in: a shape from another major would give it columns it
+	// never had.
+	shapes := map[string][]fnShape{}
 	for _, l := range ledgers {
 		for _, f := range l.Funcs {
-			if len(f.Outs) > len(best[f.Sig()]) {
-				best[f.Sig()] = f.Outs
+			if len(f.Outs) > 0 {
+				shapes[f.Sig()] = append(shapes[f.Sig()], fnShape{f.Since, f.Until, f.Outs})
 			}
 		}
 	}
@@ -326,7 +410,9 @@ func Merge(ledgers ...*Ledger) *Ledger {
 		for i := range l.Funcs {
 			f := l.Funcs[i]
 			if len(f.Outs) == 0 && (f.OutModes || f.Ret == "record") {
-				f.Outs = best[f.Sig()]
+				if o, ok := shapeFor(shapes[f.Sig()], presence(l, f.Since, f.Until)); ok {
+					f.Outs = o
+				}
 			}
 			k := f.mergeKey()
 			add(fnP, k, presence(l, f.Since, f.Until))

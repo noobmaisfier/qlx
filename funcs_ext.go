@@ -67,7 +67,7 @@ func (n opNode) render(b *builder) {
 	}
 	b.write("(")
 	if n.l != nil {
-		n.l.render(b)
+		wrapIfCompound(b, n.l)
 		b.write(" ")
 	}
 	b.write("OPERATOR(")
@@ -77,7 +77,7 @@ func (n opNode) render(b *builder) {
 	}
 	b.write(n.sym + ")")
 	b.write(" ")
-	n.r.render(b)
+	wrapIfCompound(b, n.r)
 	b.write(")")
 }
 

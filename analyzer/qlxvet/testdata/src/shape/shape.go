@@ -69,7 +69,7 @@ func conflicts() {
 // ---- MERGE ----
 
 func merges() {
-	use(q.Merge(Users).On(Users.ID.EqX(Orders.UserID)).WhenMatched().ThenDelete())                                                     // want `V012 MERGE needs Using`
+	use(q.Merge(Users).On(Users.ID.EqX(Orders.UserID)).WhenMatched().ThenDelete())                                                     // want `V012 MERGE needs Using` `V006 column Orders.UserID`
 	use(q.Merge(Users).Using(Orders).WhenMatched().ThenDelete())                                                                       // want `V012 MERGE needs On`
 	use(q.Merge(Users).Using(Orders).On(Users.ID.EqX(Orders.UserID)))                                                                  // want `V012 MERGE needs at least one When clause`
 	use(q.Merge(Users).Using(Orders).On(Users.ID.EqX(Orders.UserID)).WhenMatched().ThenUpdate())                                       // want `V012 ThenUpdate needs at least one assignment`

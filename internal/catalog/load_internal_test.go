@@ -119,8 +119,8 @@ func TestParseLockLegacyVersionZeroStillVerifies(t *testing.T) {
 	if sealed.FingerprintVersion != FingerprintVersionCurrent {
 		t.Errorf("sealed live schema version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
 	}
-	if !strings.Contains(string(lock2), `"fingerprint_version": 3`) {
-		t.Errorf("live lock must carry fingerprint_version 3:\n%s", lock2)
+	if !strings.Contains(string(lock2), `"fingerprint_version": 4`) {
+		t.Errorf("live lock must carry fingerprint_version 4:\n%s", lock2)
 	}
 	again, err := ParseLock(lock2)
 	if err != nil {
@@ -147,8 +147,8 @@ func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
 	if sealed.FingerprintVersion != FingerprintVersionCurrent {
 		t.Errorf("sealed version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
 	}
-	if !strings.Contains(string(lock), `"fingerprint_version": 3`) {
-		t.Errorf("sealed lock must carry fingerprint_version 3:\n%s", lock)
+	if !strings.Contains(string(lock), `"fingerprint_version": 4`) {
+		t.Errorf("sealed lock must carry fingerprint_version 4:\n%s", lock)
 	}
 	back, err := ParseLock(lock)
 	if err != nil {
@@ -161,8 +161,10 @@ func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
 
 // The fingerprint encoding is length-prefixed (octet_length(v) || ':' ||
 // v at every level), never chr(30)/chr(31)-separated, and it hashes the
-// ON UPDATE action, exclusion operators/opclasses, NULLS NOT DISTINCT and
-// (version 3) enum labels in enumsortorder.
+// ON UPDATE action, exclusion operators/opclasses, NULLS NOT DISTINCT, the
+// ON DELETE SET NULL column list, the PERIOD flag, column collations, the
+// view base-column facts and (version 4) enum labels in enumsortorder,
+// resolved through the whole type graph (base/element/range/composite).
 // It keeps exactly one $1::text[] parameter (Load substitutes the schema
 // array textually; pgxexec binds it) and the md5 32-hex output that
 // parseFingerprints depends on.
@@ -172,6 +174,8 @@ func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
 		"pg_catalog.md5",
 		"confupdtype",
 		"confdeltype",
+		"confdelsetcols",
+		"conperiod",
 		"conexclop::oid[]",
 		"pg_operator",
 		"indclass::oid[]",
@@ -182,6 +186,13 @@ func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
 		"pg_enum",
 		"enumlabel",
 		"enumsortorder",
+		"typeref",
+		"typtype",
+		"typnotnull",
+		"pg_range",
+		"attcollation",
+		"viewdeps",
+		"jsonb_object_agg",
 	} {
 		if !strings.Contains(FingerprintSQL, want) {
 			t.Errorf("FingerprintSQL missing %q", want)

@@ -13,8 +13,8 @@ import (
 func TestCheckConfigNamesRefusesAmbiguousDottedEntries(t *testing.T) {
 	s := &catalog.Schema{
 		Tables: []catalog.Table{
-			{Schema: "a.b", Name: "c", Columns: []catalog.Column{{Name: "x"}}},
-			{Schema: "a", Name: "b.c", Columns: []catalog.Column{{Name: "x"}}},
+			{Schema: "a.b", Name: "c", Columns: []catalog.Column{{Name: "x", TypeOID: 3802}}},
+			{Schema: "a", Name: "b.c", Columns: []catalog.Column{{Name: "x", TypeOID: 3802}}},
 		},
 		Types: []catalog.Type{
 			{OID: 1, Schema: "a.b", Name: "c"},
@@ -22,6 +22,7 @@ func TestCheckConfigNamesRefusesAmbiguousDottedEntries(t *testing.T) {
 			{OID: 3, Schema: "s1", Name: "dup"},
 			{OID: 4, Schema: "s2", Name: "dup"},
 			{OID: 5, Schema: "s1", Name: "solo"},
+			{OID: 3802, Schema: "pg_catalog", Name: "jsonb", Kind: "b"},
 		},
 	}
 	bad := map[string]Config{

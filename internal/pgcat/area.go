@@ -126,7 +126,8 @@ var facadeNames = []string{
 // facade writes package pg: the few hundred most-used built-ins re-exported
 // from the area packages under their short PostgreSQL names. Only wrappers
 // that are not generic can be re-exported as values; an overloaded name
-// resolves to the first overload in facadeOrder.
+// resolves to a form that still exists in the catalog, then to the first
+// overload in facadeOrder.
 func facade(infos []WrapperInfo, fns, ops []*wrapper) ([]byte, error) {
 	byName := map[string][]*wrapper{}
 	for _, w := range fns {
@@ -157,7 +158,25 @@ func facade(infos []WrapperInfo, fns, ops []*wrapper) ([]byte, error) {
 		if len(cands) == 0 {
 			continue
 		}
-		sort.SliceStable(cands, func(i, j int) bool { return rank(cands[i]) < rank(cands[j]) })
+		sort.SliceStable(cands, func(i, j int) bool {
+			a, b := cands[i], cands[j]
+			// A form still in the newest major beats one removed from it: the
+			// facade must not point at a wrapper documented "Removed in ...".
+			if (a.fn.Until == 0) != (b.fn.Until == 0) {
+				return a.fn.Until == 0
+			}
+			if ra, rb := rank(a), rank(b); ra != rb {
+				return ra < rb
+			}
+			// Same argument rank: prefer the form available on more versions.
+			if a.fn.Since != b.fn.Since {
+				return a.fn.Since < b.fn.Since
+			}
+			if a.fn.Until != b.fn.Until {
+				return a.fn.Until > b.fn.Until
+			}
+			return a.fn.Sig() < b.fn.Sig()
+		})
 		w := cands[0]
 		short := camel(n)
 		if seen[short] {

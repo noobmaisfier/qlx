@@ -145,7 +145,8 @@ func (q InsertQuery) Values(rows ...RowAssigner) InsertQuery {
 // DefaultValues renders INSERT ... DEFAULT VALUES.
 func (q InsertQuery) DefaultValues() InsertQuery { q.defaults = true; return q }
 
-// Columns names the target columns for InsertQuery.FromQuery.
+// Columns names the target columns for InsertQuery.FromQuery. It is refused
+// with Row, Values or DefaultValues, which name their columns themselves.
 func (q InsertQuery) Columns(cols ...ColumnRef) InsertQuery {
 	for _, c := range cols {
 		if isTypedNil(c) {
@@ -267,6 +268,10 @@ func (q InsertQuery) render(b *builder) {
 
 	if q.source != nil && isTypedNil(q.source) {
 		b.fail(fmt.Errorf("%w: INSERT ... SELECT has nil query", ErrShape))
+		return
+	}
+	if q.source == nil && len(q.cols) > 0 {
+		b.fail(fmt.Errorf("%w: Columns only applies to INSERT ... SELECT (FromQuery)", ErrShape))
 		return
 	}
 	switch {

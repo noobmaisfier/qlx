@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,9 +29,10 @@ func TestCheckFingerprintVersion(t *testing.T) {
 		v    int
 		want string
 	}{
-		{1, "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v3 (verify cannot compare across formats)"},
-		{2, "schema.lock uses fingerprint format v2; regenerate with `qlx gen` against your database or migrations to upgrade it to v3 (verify cannot compare across formats)"},
-		{4, "v4 is newer than this verify"},
+		{1, "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"},
+		{2, "schema.lock uses fingerprint format v2; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"},
+		{3, "schema.lock uses fingerprint format v3; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"},
+		{5, "v5 is newer than this verify"},
 		{-1, "v-1 is invalid"},
 	}
 	for _, tc := range cases {
@@ -71,9 +73,80 @@ func TestVerifyRefusesV1LockWithoutDB(t *testing.T) {
 	t.Setenv("DATABASE_URL", f.DatabaseURL)
 	var out bytes.Buffer
 	err = cmdVerify(f, dir, &out)
-	want := "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v3 (verify cannot compare across formats)"
+	want := "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("cmdVerify error = %v, want containing %q", err, want)
+	}
+}
+
+// ephemeralDSN builds a libpq URI for a throwaway server: PG* variables in the
+// server's Conn environment carry the socket directory (and user, as root).
+func ephemeralDSN(srv *pgtool.Server) string {
+	q := url.Values{}
+	db := srv.DBName
+	for _, kv := range srv.Conn().Env {
+		k, v, _ := strings.Cut(kv, "=")
+		switch k {
+		case "PGHOST":
+			q.Set("host", v)
+		case "PGUSER":
+			q.Set("user", v)
+		case "PGDATABASE":
+			db = v
+		}
+	}
+	return "postgresql:///" + db + "?" + q.Encode()
+}
+
+// cmdVerify compares in both directions: a table or enum that exists in the
+// database but not in schema.lock is drift too, and must be reported.
+func TestVerifyReportsDatabaseObjectsMissingFromLock(t *testing.T) {
+	srv, err := pgtool.StartEphemeral("")
+	if err != nil {
+		t.Skipf("no PostgreSQL server binaries: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	c := srv.Conn()
+	if err := c.Exec(`CREATE TABLE t1 (id int PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := catalog.Load(c, []string{"public"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, _, err := catalog.Seal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "schema.lock"), lock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_URL", ephemeralDSN(srv))
+	f := File{Lock: "schema.lock", Schemas: []string{"public"}}
+	var out bytes.Buffer
+	if err := cmdVerify(f, dir, &out); err != nil {
+		t.Fatalf("baseline verify: %v", err)
+	}
+
+	// An enum reachable only from a function signature moves no table
+	// fingerprint, but verify must still see it.
+	if err := c.Exec(`CREATE TYPE extra_mood AS ENUM ('a', 'b');
+CREATE FUNCTION extra_fn() RETURNS extra_mood LANGUAGE sql AS 'SELECT ''a''::extra_mood'`); err != nil {
+		t.Fatal(err)
+	}
+	err = cmdVerify(f, dir, &out)
+	if err == nil || !strings.Contains(err.Error(), "public.extra_mood: not in schema.lock") {
+		t.Errorf("verify error = %v, want a public.extra_mood not-in-schema.lock entry", err)
+	}
+
+	// A table created after the lock.
+	if err := c.Exec(`CREATE TABLE t2 (id int PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	err = cmdVerify(f, dir, &out)
+	if err == nil || !strings.Contains(err.Error(), "public.t2: not in schema.lock") {
+		t.Errorf("verify error = %v, want a public.t2 not-in-schema.lock entry", err)
 	}
 }
 

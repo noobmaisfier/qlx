@@ -888,8 +888,8 @@ func PgCurrentXactId() qlx.Expr[qt.Xid8] {
 }
 
 // PgCurrentXactIdIfAssigned calls pg_catalog.pg_current_xact_id_if_assigned().
-func PgCurrentXactIdIfAssigned() qlx.Expr[qt.Xid8] {
-	return qlx.FuncCall[qt.Xid8]("pg_catalog", "pg_current_xact_id_if_assigned")
+func PgCurrentXactIdIfAssigned() qlx.Expr[qt.Null[qt.Xid8]] {
+	return qlx.FuncCall[qt.Null[qt.Xid8]]("pg_catalog", "pg_current_xact_id_if_assigned")
 }
 
 // PgCursor calls pg_catalog.pg_cursor().
@@ -1375,8 +1375,8 @@ func PgGetFunctionResultN(a1 qlx.Operand[qt.Null[uint32]]) qlx.Expr[qt.Null[stri
 }
 
 // PgGetFunctionSqlbody calls pg_catalog.pg_get_function_sqlbody(oid).
-func PgGetFunctionSqlbody(a1 qlx.Operand[uint32]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "pg_get_function_sqlbody", qlx.ArgT(a1, pgOid))
+func PgGetFunctionSqlbody(a1 qlx.Operand[uint32]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "pg_get_function_sqlbody", qlx.ArgT(a1, pgOid))
 }
 
 // PgGetFunctionSqlbodyN calls pg_catalog.pg_get_function_sqlbody(oid). Arguments may be NULL; the result is NULL if any is.
@@ -1549,8 +1549,8 @@ func PgGetPartitionConstraintdefN(a1 qlx.Operand[qt.Null[uint32]]) qlx.Expr[qt.N
 }
 
 // PgGetPartkeydef calls pg_catalog.pg_get_partkeydef(oid).
-func PgGetPartkeydef(a1 qlx.Operand[uint32]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "pg_get_partkeydef", qlx.ArgT(a1, pgOid))
+func PgGetPartkeydef(a1 qlx.Operand[uint32]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "pg_get_partkeydef", qlx.ArgT(a1, pgOid))
 }
 
 // PgGetPartkeydefN calls pg_catalog.pg_get_partkeydef(oid). Arguments may be NULL; the result is NULL if any is.
@@ -1863,8 +1863,8 @@ var PgGetReplicationSlotsV18Cols = PgGetReplicationSlotsV18Columns{
 }
 
 // PgGetRuledefOid calls pg_catalog.pg_get_ruledef(oid).
-func PgGetRuledefOid(a1 qlx.Operand[uint32]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "pg_get_ruledef", qlx.ArgT(a1, pgOid))
+func PgGetRuledefOid(a1 qlx.Operand[uint32]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "pg_get_ruledef", qlx.ArgT(a1, pgOid))
 }
 
 // PgGetRuledefOidN calls pg_catalog.pg_get_ruledef(oid). Arguments may be NULL; the result is NULL if any is.
@@ -1873,8 +1873,8 @@ func PgGetRuledefOidN(a1 qlx.Operand[qt.Null[uint32]]) qlx.Expr[qt.Null[string]]
 }
 
 // PgGetRuledefOidBool calls pg_catalog.pg_get_ruledef(oid, bool).
-func PgGetRuledefOidBool(a1 qlx.Operand[uint32], a2 qlx.Operand[bool]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "pg_get_ruledef", qlx.ArgT(a1, pgOid), qlx.ArgT(a2, pgBool))
+func PgGetRuledefOidBool(a1 qlx.Operand[uint32], a2 qlx.Operand[bool]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "pg_get_ruledef", qlx.ArgT(a1, pgOid), qlx.ArgT(a2, pgBool))
 }
 
 // PgGetRuledefOidBoolN calls pg_catalog.pg_get_ruledef(oid, bool). Arguments may be NULL; the result is NULL if any is.
@@ -1989,8 +1989,8 @@ var PgGetShmemAllocationsNumaCols = PgGetShmemAllocationsNumaColumns{
 }
 
 // PgGetStatisticsobjdef calls pg_catalog.pg_get_statisticsobjdef(oid).
-func PgGetStatisticsobjdef(a1 qlx.Operand[uint32]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "pg_get_statisticsobjdef", qlx.ArgT(a1, pgOid))
+func PgGetStatisticsobjdef(a1 qlx.Operand[uint32]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "pg_get_statisticsobjdef", qlx.ArgT(a1, pgOid))
 }
 
 // PgGetStatisticsobjdefN calls pg_catalog.pg_get_statisticsobjdef(oid). Arguments may be NULL; the result is NULL if any is.
@@ -3305,8 +3305,8 @@ func PgReadFileTextN(a1 qlx.Operand[qt.Null[string]]) qlx.Expr[qt.Null[string]] 
 }
 
 // PgReadFileTextBool calls pg_catalog.pg_read_file(text, bool). VOLATILE.
-func PgReadFileTextBool(a1 qlx.Operand[string], a2 qlx.Operand[bool]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "pg_read_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgBool))
+func PgReadFileTextBool(a1 qlx.Operand[string], a2 qlx.Operand[bool]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "pg_read_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgBool))
 }
 
 // PgReadFileTextBoolN calls pg_catalog.pg_read_file(text, bool). VOLATILE. Arguments may be NULL; the result is NULL if any is.
@@ -3325,8 +3325,8 @@ func PgReadFileTextInt8Int8N(a1 qlx.Operand[qt.Null[string]], a2 qlx.Operand[qt.
 }
 
 // PgReadFileTextInt8Int8Bool calls pg_catalog.pg_read_file(text, int8, int8, bool). VOLATILE.
-func PgReadFileTextInt8Int8Bool(a1 qlx.Operand[string], a2 qlx.Operand[int64], a3 qlx.Operand[int64], a4 qlx.Operand[bool]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "pg_read_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgInt8), qlx.ArgT(a3, pgInt8), qlx.ArgT(a4, pgBool))
+func PgReadFileTextInt8Int8Bool(a1 qlx.Operand[string], a2 qlx.Operand[int64], a3 qlx.Operand[int64], a4 qlx.Operand[bool]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "pg_read_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgInt8), qlx.ArgT(a3, pgInt8), qlx.ArgT(a4, pgBool))
 }
 
 // PgReadFileTextInt8Int8BoolN calls pg_catalog.pg_read_file(text, int8, int8, bool). VOLATILE. Arguments may be NULL; the result is NULL if any is.
@@ -6408,8 +6408,8 @@ var PgWalfileNameOffsetCols = PgWalfileNameOffsetColumns{
 }
 
 // PgXactCommitTimestamp calls pg_catalog.pg_xact_commit_timestamp(xid). VOLATILE.
-func PgXactCommitTimestamp(a1 qlx.Operand[qt.Xid]) qlx.Expr[time.Time] {
-	return qlx.FuncCall[time.Time]("pg_catalog", "pg_xact_commit_timestamp", qlx.ArgT(a1, pgXid))
+func PgXactCommitTimestamp(a1 qlx.Operand[qt.Xid]) qlx.Expr[qt.Null[time.Time]] {
+	return qlx.FuncCall[qt.Null[time.Time]]("pg_catalog", "pg_xact_commit_timestamp", qlx.ArgT(a1, pgXid))
 }
 
 // PgXactCommitTimestampN calls pg_catalog.pg_xact_commit_timestamp(xid). VOLATILE. Arguments may be NULL; the result is NULL if any is.

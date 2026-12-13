@@ -193,6 +193,7 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 	if c.sc == nil {
 		c.sc = &scope{}
 	}
+	existsBody := c.exists
 	c.aliases, c.items = map[string]val{}, nil
 	q := c.o.Q
 
@@ -237,6 +238,14 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 			ons = append(ons, v.code)
 		}
 		if len(ons) == 0 {
+			// Inside EXISTS a literal select item is replaced by a column
+			// (the list is irrelevant to "are there rows"), but that only
+			// holds without DISTINCT: SELECT DISTINCT 1 yields one row
+			// while SELECT DISTINCT col yields one per value, and an
+			// OFFSET can then turn an empty result into a non-empty one.
+			if existsBody && f["limitOffset"] != nil {
+				return "", c.unsupported(f, "DISTINCT with OFFSET inside EXISTS", "the select list is not irrelevant there; write the EXISTS by hand")
+			}
 			calls = append(calls, "Distinct()")
 		} else {
 			calls = append(calls, "DistinctOn("+strings.Join(ons, ", ")+")")

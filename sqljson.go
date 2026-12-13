@@ -506,7 +506,16 @@ func sqlLiteral(v any) (string, error) {
 		return sqlLiteral(a.QLXArg())
 	}
 	if t, ok := v.(time.Time); ok {
-		return "'" + t.Format(time.RFC3339Nano) + "'", nil
+		// RFC3339Nano prints the offset as ±hh:mm and drops its seconds,
+		// which would move the instant for a zone with a sub-minute offset
+		// (an LMT zone, say) and shift the wall clock of a timestamp column.
+		// Spell the offset with seconds only when it has any, so ordinary
+		// zones keep their usual text.
+		layout := time.RFC3339Nano
+		if _, off := t.Zone(); off%60 != 0 {
+			layout = "2006-01-02T15:04:05.999999999Z07:00:00"
+		}
+		return "'" + t.Format(layout) + "'", nil
 	}
 	if r, ok := v.(json.RawMessage); ok {
 		return sqlStringLiteral(string(r))

@@ -807,7 +807,9 @@ func cmdCheck(f File, base string, out io.Writer) error {
 
 // checkFingerprintVersion refuses a lock whose fingerprints were not
 // computed with the current FingerprintSQL: any older format (v1
-// pre-versioning, v2 before enum labels), an invalid negative version, or a
+// pre-versioning, v2 before enum labels, v3 before the full type graph,
+// collations, view-inferred facts and the remaining constraint fields), an
+// invalid negative version, or a
 // version newer than this binary. Comparing such a lock against a live
 // current-version schema would report every table as changed, which is
 // noise, not drift — so verify fails fast, before any database work.
@@ -855,9 +857,11 @@ func cmdVerify(f File, base string, out io.Writer) error {
 	for _, t := range live.Tables {
 		have[fpkey.Key(t.Schema, t.Name)] = t.Fingerprint
 	}
+	locked := map[string]bool{}
 	var bad []string
 	for _, t := range s.Tables {
 		k := fpkey.Key(t.Schema, t.Name)
+		locked[k] = true
 		switch got, ok := have[k]; {
 		case !ok:
 			bad = append(bad, k+": missing from the database")
@@ -865,15 +869,45 @@ func cmdVerify(f File, base string, out io.Writer) error {
 			bad = append(bad, k+": changed")
 		}
 	}
+	// The comparison is symmetric: a relation or enum that exists in the
+	// database but not in the lock is drift too, not silently ignored.
+	for _, t := range live.Tables {
+		if k := fpkey.Key(t.Schema, t.Name); !locked[k] {
+			bad = append(bad, k+": not in schema.lock")
+		}
+	}
 	// Enums reachable only from function signatures move no table
 	// fingerprint; compare their labels directly.
 	bad = append(bad, catalog.EnumDrift(s, live)...)
+	lockEnums, liveEnums := enumNames(s), enumNames(live)
+	for name := range liveEnums {
+		if !lockEnums[name] {
+			bad = append(bad, name+": not in schema.lock")
+		}
+	}
 	sort.Strings(bad)
 	if len(bad) > 0 {
 		return fmt.Errorf("database differs from %s:\n  %s", f.Lock, strings.Join(bad, "\n  "))
 	}
 	fmt.Fprintf(out, "qlx: database matches %s (%d tables)\n", f.Lock, len(s.Tables))
 	return nil
+}
+
+// enumNames keys a schema's enums by their schema-qualified name (the same
+// fpkey encoding as tables). An enum whose OID is not in the types list has no
+// name to report and is skipped.
+func enumNames(s *catalog.Schema) map[string]bool {
+	names := make(map[uint32]string, len(s.Types))
+	for _, t := range s.Types {
+		names[t.OID] = fpkey.Key(t.Schema, t.Name)
+	}
+	out := make(map[string]bool, len(s.Enums))
+	for _, e := range s.Enums {
+		if n, ok := names[e.TypeOID]; ok {
+			out[n] = true
+		}
+	}
+	return out
 }
 
 func cmdDoctor(f File, base string, out io.Writer) error {

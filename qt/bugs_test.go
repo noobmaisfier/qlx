@@ -772,3 +772,75 @@ func TestDateInInfinite(t *testing.T) {
 		t.Fatalf("finite In = %v", got)
 	}
 }
+
+// 13. Date.In follows PostgreSQL for midnights that a DST transition skips or
+// repeats, exactly as TimeOfDay.On does: Go's time.Date returns the previous
+// day 23:00 for a skipped midnight and the first occurrence for an ambiguous
+// one, where PostgreSQL shifts forward past the gap and takes the second
+// (standard-time) occurrence.
+func TestDateInPGDSTSemantics(t *testing.T) {
+	cases := []struct {
+		locName string
+		day     Date
+		want    time.Time // the PostgreSQL result, as an instant
+		why     string
+	}{
+		// Havana springs forward at midnight on 2024-03-10 (00:00 -> 01:00):
+		// time.Date gives 2024-03-09 23:00 -05:00, PostgreSQL 01:00 -04:00.
+		{"America/Havana", DateOf(2024, time.March, 10), time.Date(2024, time.March, 10, 5, 0, 0, 0, time.UTC), "skipped midnight"},
+		// Havana falls back at 01:00 on 2024-11-03 (01:00 -> 00:00): midnight
+		// occurs twice, and PostgreSQL takes the second, -05:00 occurrence
+		// (time.Date gives the first, -04:00).
+		{"America/Havana", DateOf(2024, time.November, 3), time.Date(2024, time.November, 3, 5, 0, 0, 0, time.UTC), "ambiguous midnight"},
+		// Santiago springs forward at midnight on 2023-09-03: 01:00 -03:00.
+		{"America/Santiago", DateOf(2023, time.September, 3), time.Date(2023, time.September, 3, 4, 0, 0, 0, time.UTC), "skipped midnight"},
+		// Apia skipped 2011-12-30 entirely (-10:00 -> +14:00). PostgreSQL
+		// applies the pre-gap offset, so midnight of the skipped day is
+		// 2011-12-31 00:00 +14:00 (time.Date lands on 2011-12-29 00:00 -10).
+		// This is the documented limit of On's probing: a skipped whole day
+		// still resolves at midnight, but a midday time on it does not.
+		{"Pacific/Apia", DateOf(2011, time.December, 30), time.Date(2011, time.December, 30, 10, 0, 0, 0, time.UTC), "skipped day"},
+		// An ordinary midnight is unchanged.
+		{"America/New_York", DateOf(2024, time.March, 10), time.Date(2024, time.March, 10, 5, 0, 0, 0, time.UTC), "ordinary"},
+	}
+	for _, c := range cases {
+		loc, err := time.LoadLocation(c.locName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.day.In(loc)
+		if !got.Equal(c.want) {
+			t.Errorf("%s In(%v) [%s] = %v (%s), want instant %v (%s)", c.locName, c.day, c.why,
+				got, got.Format("2006-01-02 15:04:05 -0700 MST"), c.want, c.want.In(loc).Format("2006-01-02 15:04:05 -0700 MST"))
+		}
+		if got.Location() != loc {
+			t.Errorf("%s In(%v) location = %v, want %v", c.locName, c.day, got.Location(), loc)
+		}
+	}
+}
+
+// 14. AddMonths clamps the day to the target month's last day, as PostgreSQL
+// does, instead of letting time.AddDate normalise it into the next month.
+func TestDateAddMonthsClamps(t *testing.T) {
+	cases := []struct {
+		from Date
+		n    int
+		want Date
+	}{
+		{DateOf(2024, time.January, 31), 1, DateOf(2024, time.February, 29)},   // leap year
+		{DateOf(2023, time.January, 31), 1, DateOf(2023, time.February, 28)},   // common year
+		{DateOf(2005, time.June, 30), 8, DateOf(2006, time.February, 28)},      // the reported case
+		{DateOf(2024, time.March, 31), -1, DateOf(2024, time.February, 29)},    // backwards into a leap February
+		{DateOf(2024, time.February, 29), 12, DateOf(2025, time.February, 28)}, // leap day into a common year
+		{DateOf(2024, time.January, 30), 1, DateOf(2024, time.February, 29)},   // overflow by one day
+		{DateOf(2024, time.January, 15), 1, DateOf(2024, time.February, 15)},   // no clamp when the day exists
+		{DateOf(2024, time.March, 31), 2, DateOf(2024, time.May, 31)},          // no clamp when the target has the day
+		{DateOf(2024, time.December, 31), 2, DateOf(2025, time.February, 28)},  // across a year boundary
+		{DateOf(2024, time.January, 31), 0, DateOf(2024, time.January, 31)},    // zero shift
+	}
+	for _, c := range cases {
+		if got := c.from.AddMonths(c.n); got != c.want {
+			t.Errorf("%v.AddMonths(%d) = %v, want %v", c.from, c.n, got, c.want)
+		}
+	}
+}

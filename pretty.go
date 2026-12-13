@@ -3,9 +3,15 @@ package qlx
 import "strings"
 
 // Pretty returns the statement text laid out for humans: a line per clause,
-// subqueries indented. It only changes whitespace outside quoted names and
-// literals, so the result is the same statement and safe to log or to paste
-// into psql.
+// subqueries indented. It only changes whitespace outside quoted names,
+// literals and comments, so the result is the same statement and safe to log
+// or to paste into psql.
+//
+// A plain '...' string is scanned conservatively: a backslash is taken to
+// escape the next byte, which is the standard_conforming_strings=off reading.
+// With the setting on that can only stop formatting early inside what the
+// server reads as SQL; it never splits a literal, so the text is unchanged
+// under either setting.
 func (s Stmt) Pretty() string { return Pretty(s.SQL) }
 
 var clauseWords = []string{
@@ -39,13 +45,15 @@ func Pretty(sql string) string {
 			i = j + 1
 		case c == '\'' || ((c == 'E' || c == 'e') && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isWord(sql[i-1]))):
 			j := i
-			escMode := c == 'E' || c == 'e'
-			if escMode {
+			if c == 'E' || c == 'e' {
 				j++
 			}
 			j++ // opening quote
 			for j < n {
-				if sql[j] == '\\' && escMode {
+				if sql[j] == '\\' {
+					// Conservative: also under standard_conforming_strings=on,
+					// where the backslash is literal, this only keeps more
+					// text verbatim and never cuts a literal open.
 					j += 2
 					continue
 				}
@@ -60,12 +68,39 @@ func Pretty(sql string) string {
 			}
 			out.WriteString(sql[i:min(j+1, n)])
 			i = j + 1
+		case c == '-' && i+1 < n && sql[i+1] == '-':
+			// Line comment: verbatim up to the newline, so a clause keyword
+			// inside it neither breaks the line nor ends the comment.
+			j := i + 2
+			for j < n && sql[j] != '\n' {
+				j++
+			}
+			out.WriteString(sql[i:j])
+			i = j
+		case c == '/' && i+1 < n && sql[i+1] == '*':
+			// Block comment, copied verbatim; PostgreSQL nests them.
+			j, nest := i+2, 1
+			for j < n && nest > 0 {
+				switch {
+				case j+1 < n && sql[j] == '/' && sql[j+1] == '*':
+					nest++
+					j += 2
+				case j+1 < n && sql[j] == '*' && sql[j+1] == '/':
+					nest--
+					j += 2
+				default:
+					j++
+				}
+			}
+			out.WriteString(sql[i:j])
+			i = j
 		case c == '$':
 			// Dollar-quoted string: $tag$ ... $tag$ (the tag is empty or
-			// identifier-like and cannot start with a digit, so $1 stays a
+			// identifier-like, may not start with a digit, and follows
+			// PostgreSQL's dolq_start/dolq_cont byte sets, so $1 stays a
 			// parameter). Its content is copied verbatim.
 			j := i + 1
-			for j < n && isWord(sql[j]) {
+			for j < n && isDollarTagByte(sql[j]) {
 				j++
 			}
 			if j < n && sql[j] == '$' && (j == i+1 || !(sql[i+1] >= '0' && sql[i+1] <= '9')) {
@@ -107,6 +142,11 @@ func Pretty(sql string) string {
 func isWord(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
+
+// isDollarTagByte matches PostgreSQL's dolq_cont for a dollar-quote tag: an
+// ASCII word byte or any byte >= 0x80 (the server compares bytes, so a
+// non-ASCII tag such as $é$ is valid).
+func isDollarTagByte(b byte) bool { return isWord(b) || b >= 0x80 }
 
 func clauseAt(s string, i int) string {
 	for _, k := range clauseWords {

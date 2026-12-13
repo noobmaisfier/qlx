@@ -83,6 +83,34 @@ func TestRejectsWhatItDoesNotUnderstand(t *testing.T) {
 	}
 }
 
+func TestNestedBlockSequence(t *testing.T) {
+	// "- - a" is a sequence in a sequence, never the string "- a".
+	got, err := Parse([]byte("- - a\n- b\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []any{[]any{"a"}, "b"}) {
+		t.Fatalf("top-level: got %#v", got)
+	}
+	// Indented under a key, with a second nested item.
+	got, err = Parse([]byte("a:\n  - - 1\n    - 2\n  - 3\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"a": []any{[]any{int64(1), int64(2)}, int64(3)}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+	// A mapping under the nested dash still parses.
+	got, err = Parse([]byte("- - k: v\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []any{[]any{map[string]any{"k": "v"}}}) {
+		t.Fatalf("nested mapping: got %#v", got)
+	}
+}
+
 func TestNestedAndDeepInlineLists(t *testing.T) {
 	got, err := Parse([]byte("a: [[1, 2], [3, 4]]\n"))
 	if err != nil {

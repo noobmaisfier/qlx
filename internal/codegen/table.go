@@ -83,6 +83,10 @@ func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTy
 	g.tname = nm.take(g.sym+"T", "")
 	row := nm.localSingular(t.Schema, t.Name)
 	g.row = nm.take(row, "Row")
+	if g.row != row {
+		m.warn(fmt.Sprintf("table %s.%s's row type is called %s in Go, not %s: that name is taken by another object. "+
+			"The name changes again if the other object goes away: rename one of them to settle it", t.Schema, t.Name, g.row, row))
+	}
 	_ = prefix
 	for _, c := range t.Columns {
 		cg := colGen{col: c}

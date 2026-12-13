@@ -129,7 +129,7 @@ member AS (SELECT d.classid::regclass::text AS cls, d.objid FROM pg_depend d, ex
            WHERE d.refclassid = 'pg_extension'::regclass AND d.refobjid = ext.oid AND d.deptype = 'e'),
 t AS (SELECT oid, typname FROM pg_type),
 fns AS (
-  SELECT p.proname AS name, p.prokind::text AS kind, p.pronamespace::regnamespace::text AS schema,
+  SELECT p.proname AS name, p.prokind::text AS kind, ns.nspname AS schema,
          COALESCE((SELECT json_agg(t.typname ORDER BY k.ord)
                    FROM unnest(string_to_array(p.proargtypes::text, ' ')::oid[]) WITH ORDINALITY AS k(o, ord)
                    JOIN t ON t.oid = k.o), '[]'::json) AS args,
@@ -145,15 +145,17 @@ fns AS (
          (p.proallargtypes IS NOT NULL AND p.proargmodes IS NOT NULL
             AND EXISTS (SELECT 1 FROM unnest(p.proargmodes) m WHERE m <> 'i' AND m <> 'v')) AS out_modes
   FROM pg_proc p JOIN member m ON m.cls = 'pg_proc' AND m.objid = p.oid
+       JOIN pg_namespace ns ON ns.oid = p.pronamespace
   WHERE p.prokind IN ('f','a','w')
 ),
 ops AS (
-  SELECT o.oprname AS name, o.oprnamespace::regnamespace::text AS schema,
+  SELECT o.oprname AS name, ns.nspname AS schema,
          COALESCE((SELECT typname FROM t WHERE t.oid = o.oprleft), '') AS "left",
          (SELECT typname FROM t WHERE t.oid = o.oprright) AS "right",
          (SELECT typname FROM t WHERE t.oid = o.oprresult) AS ret,
          o.oprcode::text AS proc
-  FROM pg_operator o JOIN member m ON m.cls = 'pg_operator' AND m.objid = o.oid WHERE o.oprright <> 0
+  FROM pg_operator o JOIN member m ON m.cls = 'pg_operator' AND m.objid = o.oid
+       JOIN pg_namespace ns ON ns.oid = o.oprnamespace WHERE o.oprright <> 0
 ),
 casts AS (
   SELECT (SELECT typname FROM t WHERE t.oid = c.castsource) AS "from",
@@ -223,17 +225,31 @@ func ExtractExtension(c pgtool.Conn, extension string) (*Ledger, error) {
 // INOUT or TABLE columns from the ledger read off a live server into l.
 // Merged ledgers do not carry them unless they were extracted after this
 // field existed, so run it once on any server of a targeted major; columns
-// of a function the server does not have stay as they were.
+// of a function the server does not have stay as they were. An entry only
+// adopts the shape that exists on the fresh server's version: a ledger with
+// two forms of one signature must not give both the columns of one of them.
 func Enrich(l, fresh *Ledger) (n int) {
-	by := map[string][]Out{}
+	shapes := map[string][]fnShape{}
 	for _, f := range fresh.Funcs {
 		if len(f.Outs) > 0 {
-			by[f.Sig()] = f.Outs
+			shapes[f.Sig()] = append(shapes[f.Sig()], fnShape{f.Since, f.Until, f.Outs})
 		}
 	}
 	for i := range l.Funcs {
-		if o, ok := by[l.Funcs[i].Sig()]; ok && len(l.Funcs[i].Outs) == 0 {
-			l.Funcs[i].Outs = o
+		f := &l.Funcs[i]
+		if len(f.Outs) > 0 || !(f.OutModes || f.Ret == "record") {
+			continue
+		}
+		// Only the fresh versions the entry itself exists in: a form bounded
+		// away from the fresh server must not adopt its shape.
+		var vs []int
+		for _, v := range fresh.Versions {
+			if coversVersion(f.Since, f.Until, v) {
+				vs = append(vs, v)
+			}
+		}
+		if o, ok := shapeFor(shapes[f.Sig()], vs); ok {
+			f.Outs = o
 			n++
 		}
 	}

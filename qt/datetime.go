@@ -138,13 +138,16 @@ func (d Date) Time() time.Time {
 }
 
 // In is midnight on d in loc, the instant a person in loc means by "that day".
+// It goes through TimeOfDay.On, so a midnight that a DST transition skips or
+// repeats follows PostgreSQL like any other wall time: a nonexistent midnight
+// shifts forward past the gap (Havana 2024-03-10 is 01:00 -04:00, where
+// time.Date returns the previous day 23:00), an ambiguous one is the second,
+// standard-time occurrence (Havana 2024-11-03 is 00:00 -05:00, where time.Date
+// returns the first -04:00), and a skipped dateline day resolves like the
+// following midnight (Apia 2011-12-30 is 2011-12-31 00:00 +14:00).
 // Infinite dates have no such instant; the zero Time is returned, as Time does.
 func (d Date) In(loc *time.Location) time.Time {
-	if d.IsInfinite() {
-		return time.Time{}
-	}
-	t := d.Time()
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
+	return TimeOfDay(0).On(d, loc)
 }
 
 // Year, Month, Day and Weekday read the calendar fields.
@@ -167,7 +170,9 @@ func (d Date) AddDays(n int) Date {
 	return Date{d.days + int32(n)}
 }
 
-// AddMonths moves by n calendar months with time.AddDate's normalisation.
+// AddMonths moves by n calendar months with PostgreSQL's normalisation:
+// the day is clamped to the last day of the target month, so
+// 2024-01-31 + 1 month is 2024-02-29 (time.AddDate would give 2024-03-02).
 // A finite Date is within about ±70M months of the epoch, so a shift beyond
 // 200M months saturates in the direction of n for every finite Date; checking
 // it here keeps extreme n (math.MaxInt) from overflowing inside AddDate.
@@ -181,7 +186,19 @@ func (d Date) AddMonths(n int) Date {
 	if n < -200_000_000 {
 		return DateNegInfinity
 	}
-	return DateFromTime(d.Time().AddDate(0, n, 0))
+	t := d.Time()
+	r := t.AddDate(0, n, 0)
+	if r.Day() != t.Day() {
+		// AddDate normalised an overflowing day into the next month. The
+		// target month is the one before r's: clamp to its last day.
+		last := time.Date(r.Year(), r.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+		day := t.Day()
+		if day > last.Day() {
+			day = last.Day()
+		}
+		r = time.Date(last.Year(), last.Month(), day, 0, 0, 0, 0, time.UTC)
+	}
+	return DateFromTime(r)
 }
 
 // Sub is the number of days from o to d.

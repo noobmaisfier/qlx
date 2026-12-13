@@ -31,6 +31,33 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+// The data of COPY ... FROM stdin is not SQL: psql feeds it to the server
+// verbatim up to a line holding only \., so semicolons in it must not split.
+func TestSplitCopyFromStdin(t *testing.T) {
+	ss := Split("f", "COPY users FROM stdin;\n1;2\n3\n\\.\nSELECT 1;\n")
+	if len(ss) != 2 {
+		for _, s := range ss {
+			t.Logf("%d: %q", s.Index, s.SQL)
+		}
+		t.Fatalf("got %d statements, want 2", len(ss))
+	}
+	if ss[0].SQL != "COPY users FROM stdin" || ss[1].SQL != "SELECT 1" {
+		t.Fatalf("statements: %q, %q", ss[0].SQL, ss[1].SQL)
+	}
+	if ss[1].Line != 5 {
+		t.Fatalf("SELECT line = %d, want 5", ss[1].Line)
+	}
+	// A \. inside a longer data line is data, not the terminator.
+	ss = Split("f", "COPY users FROM stdin;\na\\.b; c\n\\.\nSELECT 2;\n")
+	if len(ss) != 2 || ss[1].SQL != "SELECT 2" {
+		t.Fatalf("embedded \\. : got %d statements %v", len(ss), ss)
+	}
+	// COPY ... TO stdout has no inline data block.
+	if ss := Split("f", "COPY users TO stdout;\nSELECT 3;\n"); len(ss) != 2 {
+		t.Fatalf("COPY TO: got %d statements", len(ss))
+	}
+}
+
 // In an E'...' string a backslash escapes the quote and the semicolon
 // inside stays inside; in a plain string a backslash is ordinary.
 func TestSplitEscapeStrings(t *testing.T) {

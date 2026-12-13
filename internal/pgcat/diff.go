@@ -2,6 +2,7 @@ package pgcat
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -36,8 +37,10 @@ func Diff(old, cur *Ledger) string {
 		switch {
 		case !ok:
 			added = append(added, f.Sig()+" → "+f.Ret+shapeNote(f))
-		case o.Ret != f.Ret || o.Volatility != f.Volatility || o.Strict != f.Strict || o.RetSet != f.RetSet:
-			changed = append(changed, fmt.Sprintf("%s: %s/%s/strict=%v → %s/%s/strict=%v", f.Sig(), o.Ret, o.Volatility, o.Strict, f.Ret, f.Volatility, f.Strict))
+		default:
+			if d := fnDelta(o, f); d != "" {
+				changed = append(changed, f.Sig()+": "+d)
+			}
 		}
 	}
 	for s := range of {
@@ -98,6 +101,41 @@ func Diff(old, cur *Ledger) string {
 		return NoDifferences
 	}
 	return b.String()
+}
+
+// fnDelta lists the attributes that changed between two forms of one
+// function: everything Generate reads when it builds a wrapper. OUT columns
+// are part of shapeKey already; kind, schema and variadic are not.
+func fnDelta(o, f Fn) string {
+	var d []string
+	if o.Kind != f.Kind {
+		d = append(d, fmt.Sprintf("kind %s→%s", o.Kind, f.Kind))
+	}
+	if o.Ret != f.Ret {
+		d = append(d, fmt.Sprintf("result %s→%s", o.Ret, f.Ret))
+	}
+	if o.Volatility != f.Volatility {
+		d = append(d, fmt.Sprintf("volatility %s→%s", o.Volatility, f.Volatility))
+	}
+	if o.Strict != f.Strict {
+		d = append(d, fmt.Sprintf("strict %v→%v", o.Strict, f.Strict))
+	}
+	if o.RetSet != f.RetSet {
+		d = append(d, fmt.Sprintf("set %v→%v", o.RetSet, f.RetSet))
+	}
+	if o.Schema != f.Schema {
+		d = append(d, fmt.Sprintf("schema %q→%q", o.Schema, f.Schema))
+	}
+	if o.Variadic != f.Variadic {
+		d = append(d, fmt.Sprintf("variadic %v→%v", o.Variadic, f.Variadic))
+	}
+	if o.OutModes != f.OutModes {
+		d = append(d, fmt.Sprintf("out modes %v→%v", o.OutModes, f.OutModes))
+	}
+	if !slices.Equal(o.ArgNames, f.ArgNames) {
+		d = append(d, fmt.Sprintf("argument names %v→%v", o.ArgNames, f.ArgNames))
+	}
+	return strings.Join(d, ", ")
 }
 
 // shapeNote adds the column count of a record result, so two shapes of one

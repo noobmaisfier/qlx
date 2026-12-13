@@ -282,6 +282,22 @@ func structFields(t reflect.Type) []fieldInfo {
 			seenType[st] = true
 			for i := 0; i < st.NumField(); i++ {
 				f := st.Field(i)
+				if f.Anonymous {
+					ft := f.Type
+					if ft.Kind() == reflect.Pointer {
+						ft = ft.Elem()
+					}
+					if !f.IsExported() && ft.Kind() != reflect.Struct {
+						// encoding/json ignores embedded fields of
+						// unexported non-struct types...
+						continue
+					}
+					// ...but keeps embedded fields of unexported struct
+					// types: their exported fields may be promoted, and a
+					// json tag turns the field itself into a named one.
+				} else if !f.IsExported() {
+					continue
+				}
 				tag := f.Tag.Get("json")
 				if tag == "-" {
 					continue
@@ -289,19 +305,13 @@ func structFields(t reflect.Type) []fieldInfo {
 				name, _, _ := strings.Cut(tag, ",")
 				if f.Anonymous && name == "" {
 					ft := f.Type
-					isPtr := ft.Kind() == reflect.Pointer
-					if isPtr {
+					if ft.Kind() == reflect.Pointer {
 						ft = ft.Elem()
 					}
 					if ft.Kind() == reflect.Struct && !opaque(ft) && !isWrapper(ft) {
-						if f.IsExported() || !isPtr {
-							next = append(next, ft)
-						}
+						next = append(next, ft)
 						continue
 					}
-				}
-				if !f.IsExported() {
-					continue
 				}
 				tagged := name != ""
 				if !tagged {

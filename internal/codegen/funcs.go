@@ -84,7 +84,12 @@ func emitFuncs(f *file, m *mapper, nm *namer, s *catalog.Schema, res *Result) {
 				suffix += camel(tt.Name)
 			}
 		}
-		goName := nm.take(nm.local(fn.Schema, fn.Name), suffix)
+		base := nm.local(fn.Schema, fn.Name)
+		goName := nm.take(base, suffix)
+		if goName != base {
+			m.warn(fmt.Sprintf("function %s is called %s in Go, not %s: that name is taken by another object. "+
+				"The name changes again if the other object goes away: rename one of them to settle it", qual, goName, base))
+		}
 
 		w := &fnWriter{f: f, m: m, s: s, fn: fn, qual: qual, ins: ins, variadic: variadic}
 		if len(cols) > 0 {

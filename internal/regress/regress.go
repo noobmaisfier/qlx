@@ -163,6 +163,15 @@ func Split(file, src string) []Stmt {
 		case c == ';':
 			emit()
 			i++
+			if len(out) > 0 && copyFromStdin(out[len(out)-1].SQL) {
+				// psql reads the data of COPY ... FROM stdin verbatim:
+				// semicolons in it do not end a statement, and the data
+				// runs to a line holding only \. (the terminator psql
+				// itself sends is not part of any statement).
+				start := i
+				i = skipCopyData(src, i)
+				line += strings.Count(src[start:i], "\n")
+			}
 		default:
 			cur.WriteByte(c)
 			i++
@@ -170,6 +179,38 @@ func Split(file, src string) []Stmt {
 	}
 	emit()
 	return out
+}
+
+// copyFromStdin reports whether sql is a COPY ... FROM stdin statement, whose
+// data psql feeds on the following lines instead of parsing them as SQL.
+func copyFromStdin(sql string) bool {
+	u := strings.ToUpper(strings.Join(strings.Fields(sql), " "))
+	return strings.HasPrefix(u, "COPY ") && strings.Contains(u, " FROM STDIN")
+}
+
+// skipCopyData returns the index of the newline that ends the \. line closing
+// a COPY ... FROM stdin data block (or len(src)): it starts at i, just past
+// the COPY statement's semicolon, drops the rest of that line, then every
+// data line up to a line holding only \. (a line with \. inside other text is
+// data, as in psql).
+func skipCopyData(src string, i int) int {
+	for i < len(src) && src[i] != '\n' {
+		i++
+	}
+	if i < len(src) {
+		i++ // the newline ending the COPY statement's own line
+	}
+	for i < len(src) {
+		j := i
+		for j < len(src) && src[j] != '\n' {
+			j++
+		}
+		if strings.TrimRight(src[i:j], " \t\r") == `\.` {
+			return j
+		}
+		i = j + 1
+	}
+	return len(src)
 }
 
 // Kind is the coarse class of a statement.

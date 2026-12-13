@@ -106,6 +106,8 @@ var strictButNullable = map[string]bool{
 	"jsonb_path_query_first": true, "jsonb_path_query_first_tz": true,
 	"pg_get_serial_sequence": true, "pg_get_expr": true, "pg_get_constraintdef": true, "pg_get_functiondef": true,
 	"pg_get_indexdef": true, "pg_get_triggerdef": true, "pg_get_viewdef": true,
+	"pg_get_partkeydef": true, "pg_get_ruledef": true, "pg_get_function_sqlbody": true, "pg_get_statisticsobjdef": true,
+	"pg_xact_commit_timestamp": true, "pg_current_xact_id_if_assigned": true,
 	"pg_tablespace_location": true, "pg_relation_filepath": true,
 	"regexp_match": true, "regexp_substr": true, // no match
 	"fetchval": true, // hstore -> key
@@ -116,6 +118,18 @@ var strictButNullable = map[string]bool{
 // nothing, pg_last_* outside recovery.
 var strictButNullablePrefix = []string{"pg_stat_get_", "to_reg", "pg_last_"}
 
+// strictButNullableSig lists single overloads of a name whose other forms do
+// not share the behaviour: current_setting(text) raises on an unknown setting
+// while current_setting(text, missing_ok) returns NULL, and pg_read_file /
+// pg_read_binary_file return NULL only in the forms that take missing_ok.
+var strictButNullableSig = map[string]bool{
+	"current_setting(text,bool)":               true,
+	"pg_read_file(text,bool)":                  true,
+	"pg_read_file(text,int8,int8,bool)":        true,
+	"pg_read_binary_file(text,bool)":           true,
+	"pg_read_binary_file(text,int8,int8,bool)": true,
+}
+
 func mayReturnNull(f *Fn) bool {
 	name := f.Name
 	switch name {
@@ -124,7 +138,7 @@ func mayReturnNull(f *Fn) bool {
 	case "substring": // only the regular-expression forms can fail to match
 		return len(f.Args) >= 2 && f.Args[1] == "text"
 	}
-	if strictButNullable[name] {
+	if strictButNullable[name] || strictButNullableSig[f.Sig()] {
 		return true
 	}
 	for _, p := range strictButNullablePrefix {

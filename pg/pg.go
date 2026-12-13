@@ -137,8 +137,8 @@ var (
 	JsonbPathExistsN       = jsonb.JsonbPathExistsN
 	JsonbPathQueryFirst    = jsonb.JsonbPathQueryFirst
 	JsonbPathQueryFirstN   = jsonb.JsonbPathQueryFirstN
-	JsonbStripNulls        = jsonb.JsonbStripNullsJsonb
-	JsonbStripNullsN       = jsonb.JsonbStripNullsJsonbN
+	JsonbStripNulls        = jsonb.JsonbStripNullsJsonbBool
+	JsonbStripNullsN       = jsonb.JsonbStripNullsJsonbBoolN
 	JsonbPretty            = jsonb.JsonbPretty
 	JsonbPrettyN           = jsonb.JsonbPrettyN
 	JsonTypeof             = jsonb.JsonTypeof

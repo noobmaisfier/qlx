@@ -791,7 +791,7 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 	}
 	qc := c.resolveQueryChain(call)
 	switch qc.kind {
-	case "Select", "SelectExists", "Update", "DeleteFrom":
+	case "Select", "SelectExists", "Update", "DeleteFrom", "Merge":
 		if qc.root != nil {
 			c.scopeCheck(qc.root, qc.links, qc.kind, outer)
 		} else {
@@ -803,6 +803,16 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 	case "InsertInto":
 		if qc.root != nil {
 			c.requiredCheck(qc.root, qc.links)
+			// Every INSERT clause is in the target table's scope except
+			// FromQuery: its SELECT has a scope of its own, checked by the
+			// descent below (the INSERT target is not one of its tables).
+			var scoped []link
+			for _, l := range qc.links {
+				if l.name != "FromQuery" {
+					scoped = append(scoped, l)
+				}
+			}
+			c.scopeCheck(qc.root, scoped, qc.kind, outer)
 			c.nested(qc.root, qc.links, outer)
 		} else {
 			c.nestedLinks(qc.links, outer)
@@ -1242,7 +1252,7 @@ func (c *checker) isKnownTable(o types.Object) bool {
 
 // V008: INSERT rows must set every column the schema says is required.
 func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
-	if hasLink(links, "DefaultValues", "FromQuery", "Values", "Columns") || len(root.Args) == 0 {
+	if hasLink(links, "DefaultValues", "FromQuery", "Columns") || len(root.Args) == 0 {
 		return
 	}
 	tv, ok := c.pass.TypesInfo.Types[root.Args[0]]
@@ -1258,10 +1268,19 @@ func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
 		return
 	}
 	for _, l := range links {
-		if l.name != "Row" {
-			continue
+		switch l.name {
+		case "Row":
+			c.checkRowRequired(l.call, tf)
+		case "Values":
+			// The rows are assignments for this INSERT's target table, known
+			// here: check RowValues rows against it rather than letting the
+			// standalone RowValues pass guess a table from the columns.
+			for _, a := range l.call.Args {
+				if ac, ok := ast.Unparen(a).(*ast.CallExpr); ok && isFunc(c.callee(ac), "RowValues") {
+					c.checkRowRequired(ac, tf)
+				}
+			}
 		}
-		c.checkRowRequired(l.call, tf)
 	}
 }
 
@@ -1274,7 +1293,11 @@ func (c *checker) rowValuesRequiredCheck(call *ast.CallExpr, stack []ast.Node) {
 	}
 	if len(stack) >= 2 {
 		if parent, ok := stack[len(stack)-2].(*ast.CallExpr); ok {
-			if pfn := c.callee(parent); pfn != nil && pfn.Name() == "SetPatch" {
+			if pfn := c.callee(parent); pfn != nil && (pfn.Name() == "SetPatch" || pfn.Name() == "Values") {
+				// SetPatch: partial updates are expected. Values: the rows are
+				// assignments for the InsertInto target, checked by V026 (and
+				// the target's required columns by requiredCheck), not by
+				// guessing a table from the columns the row happens to name.
 				return
 			}
 		}

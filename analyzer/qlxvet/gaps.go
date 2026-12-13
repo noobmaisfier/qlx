@@ -221,7 +221,8 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 
 var noWindowMethods = map[string]bool{
 	"Where": true, "Having": true, "On": true, "GroupBy": true,
-	"Returning": true, "Set": true, "Row": true, "Values": true,
+	"DistinctOn": true,
+	"Returning":  true, "Set": true, "Row": true, "Values": true,
 	"DoUpdate": true, "DoUpdateWhere": true, "Filter": true,
 	"WhenMatched": true, "WhenNotMatched": true, "WhenNotMatchedBySource": true,
 	"ThenUpdate": true, "ThenInsert": true,
@@ -621,6 +622,16 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 		switch l.name {
 		case "Set", "Row", "DoUpdate", "ThenUpdate", "ThenInsert":
 			assigns(l.name, l.call.Args)
+		case "Values":
+			// Values takes RowAssigners; RowValues(...) carries the column
+			// assignments, a generated insert type is opaque here.
+			for _, a := range l.call.Args {
+				if ac, ok := ast.Unparen(a).(*ast.CallExpr); ok && isFunc(c.callee(ac), "RowValues") {
+					assigns(l.name, ac.Args)
+					continue
+				}
+				assigns(l.name, []ast.Expr{a})
+			}
 		case "DoUpdateWhere":
 			if len(l.call.Args) > 1 {
 				assigns(l.name, l.call.Args[1:])

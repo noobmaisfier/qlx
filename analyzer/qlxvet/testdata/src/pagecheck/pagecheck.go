@@ -23,6 +23,12 @@ var ok = qpage.Sorts[Row](
 
 var noTiebreak = qpage.Sorts[Row](qpage.Sort("created", qpage.Desc(Users.CreatedAt))) // want `V033 qpage.Sorts without a Tiebreak`
 
+// An empty Tiebreak() adds no key: it does not make the order total.
+var emptyTiebreak = qpage.Sorts[Row](qpage.Sort("created", qpage.Desc(Users.CreatedAt)), qpage.Tiebreak()) // want `V033 qpage.Sorts without a Tiebreak`
+
+// A later Tiebreak with a key is enough; the empty one before it is harmless.
+var emptyThenReal = qpage.Sorts[Row](qpage.Sort("created", qpage.Desc(Users.CreatedAt)), qpage.Tiebreak(), qpage.Tiebreak(qpage.Desc(Users.ID)))
+
 //qlx:ignore the only sort ends with the primary key
 var ignored = qpage.Sorts[Row](qpage.Sort("id", qpage.Asc(Users.ID)))
 

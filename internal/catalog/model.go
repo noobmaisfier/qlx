@@ -74,6 +74,10 @@ func (t Table) CanUpdate() bool {
 func (t Table) ReadOnly() bool { return !t.CanInsert() && !t.CanUpdate() }
 
 // Type is a pg_type row reachable from the included tables and functions.
+// OIDs are the server's internal identity for joins within one database; the
+// fingerprint never hashes them, it hashes the resolved schema-qualified
+// names (and each type's kind/state) instead, so a lock verifies against a
+// database where the same objects have different OIDs.
 type Type struct {
 	OID          uint32 `json:"oid"`
 	Schema       string `json:"schema"`
@@ -148,9 +152,10 @@ func (s *Schema) TypeByOID(oid uint32) (Type, bool) {
 
 // EnumDrift lists the enums whose labels differ between a lock schema and
 // a live schema, keyed by schema-qualified enum name. Table fingerprints
-// cover the labels of enums used by columns (directly, via a domain, or as
-// an array element), but an enum reachable only from a function signature
-// moves no fingerprint, so verify compares the label lists themselves.
+// cover the labels of enums used by columns through their whole type graph
+// (domain base, array element, range/multirange subtype, composite field),
+// but an enum reachable only from a function signature moves no
+// fingerprint, so verify compares the label lists themselves.
 // Only enums present in the lock are reported (mirroring the table check);
 // labels compare in recorded (enumsortorder) sequence.
 func EnumDrift(lock, live *Schema) []string {

@@ -2,6 +2,7 @@ package pgxexec
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,46 @@ type textOnlyCodec struct{ pgtype.TextCodec }
 
 func (textOnlyCodec) FormatSupported(format int16) bool { return format == pgtype.TextFormatCode }
 func (textOnlyCodec) PreferredFormat() int16            { return pgtype.TextFormatCode }
+
+// The embedded TextCodec treats text and binary alike ("for text the two are
+// the same"), which is false here: a value of a text-only type written in the
+// binary format is text bytes the server reads as a binary representation
+// (money '$1234.56' became $26,079,208,547,243,922.46 through COPY), and
+// binary input read as text is garbage. Every format-aware method therefore
+// refuses anything but text. pgx asks for the preferred format on normal
+// queries, so only a caller that forces binary (pgx.CopyFrom) is stopped.
+
+func binaryRefused(oid uint32) error {
+	return fmt.Errorf("pgxexec: type OID %d only has a text codec: the binary format is not supported (COPY always uses binary; use a column type pgx has a binary codec for, or copy through text)", oid)
+}
+
+func (c textOnlyCodec) PlanEncode(m *pgtype.Map, oid uint32, format int16, value any) pgtype.EncodePlan {
+	if format != pgtype.TextFormatCode {
+		return nil
+	}
+	return c.TextCodec.PlanEncode(m, oid, format, value)
+}
+
+func (c textOnlyCodec) PlanScan(m *pgtype.Map, oid uint32, format int16, target any) pgtype.ScanPlan {
+	if format != pgtype.TextFormatCode {
+		return nil
+	}
+	return c.TextCodec.PlanScan(m, oid, format, target)
+}
+
+func (c textOnlyCodec) DecodeDatabaseSQLValue(m *pgtype.Map, oid uint32, format int16, src []byte) (driver.Value, error) {
+	if format != pgtype.TextFormatCode {
+		return nil, binaryRefused(oid)
+	}
+	return c.TextCodec.DecodeDatabaseSQLValue(m, oid, format, src)
+}
+
+func (c textOnlyCodec) DecodeValue(m *pgtype.Map, oid uint32, format int16, src []byte) (any, error) {
+	if format != pgtype.TextFormatCode {
+		return nil, binaryRefused(oid)
+	}
+	return c.TextCodec.DecodeValue(m, oid, format, src)
+}
 
 type textType struct {
 	name       string

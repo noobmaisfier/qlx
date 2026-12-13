@@ -345,6 +345,7 @@ func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error
 	}
 	for s := sc; s != nil; s = s.parent {
 		var found []val
+		var foundB []binding
 		for _, b := range s.b {
 			if qual == "" && b.excluded {
 				continue // an unqualified name is the target row, never EXCLUDED
@@ -357,9 +358,25 @@ func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error
 			}
 			if cc, ok := b.tbl.Column(col); ok {
 				found = append(found, colVal(b, cc))
+				foundB = append(foundB, b)
 			}
 		}
 		if len(found) == 1 {
+			if s != sc {
+				// The column resolved to an outer scope. The emitted Go
+				// value names it through the symbol, but the SQL text only
+				// carries its alias or table name (T.ID renders t.id): a
+				// binding of the same name in a more inner scope would
+				// capture that name, so the rendered query would read the
+				// inner table instead of the outer one.
+				for in := sc; in != s; in = in.parent {
+					for _, ib := range in.b {
+						if ib.qual == foundB[0].qual {
+							return val{}, c.unsupported(n, "column "+strings.Join(fields, ".")+" resolved in an outer scope, shadowed by "+ib.qual+" in an inner one", "alias the inner table differently")
+						}
+					}
+				}
+			}
 			return found[0], nil
 		}
 		if len(found) > 1 {
@@ -512,7 +529,7 @@ var builtinTypes = map[string]bool{
 // instead of guessing an import that will not resolve.
 var qualImports = map[string]string{
 	"time":  "time",
-	"uuid":  "github.com/google/uuid",
+	"uuid":  "uuid", // the standard library's uuid (Go 1.27), as codegen emits
 	"netip": "net/netip",
 	"json":  "encoding/json",
 	"qt":    "github.com/noobmaisfier/qlx/qt",

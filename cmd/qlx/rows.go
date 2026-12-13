@@ -53,6 +53,7 @@ func runRows(args []string, out, errw io.Writer) error {
 	if !recursive {
 		return runRowsDir(base, out)
 	}
+	base = filepath.Clean(base)
 
 	var dirs []string
 	err := filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
@@ -63,7 +64,9 @@ func runRows(args []string, out, errw io.Writer) error {
 			return nil
 		}
 		name := d.Name()
-		if name != "." && (strings.HasPrefix(name, ".") || name == "vendor" || name == "testdata") {
+		// The root is what the user asked for, even when it is named
+		// testdata, vendor or .something: only subdirectories are skipped.
+		if path != base && (strings.HasPrefix(name, ".") || name == "vendor" || name == "testdata") {
 			return filepath.SkipDir
 		}
 		hasGo := false

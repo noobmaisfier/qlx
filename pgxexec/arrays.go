@@ -3,6 +3,7 @@ package pgxexec
 import (
 	"database/sql"
 	"database/sql/driver"
+	"encoding"
 	"fmt"
 	"reflect"
 	"strings"
@@ -23,9 +24,11 @@ import (
 // generator cannot see it; the executor can, on the value. This wrapper
 // refuses such a value with an error that says what to use instead.
 //
-// It only applies to *[]T targets that pgx would otherwise hand to its own
-// slice wrapper. A pgtype.Array / pgtype.FlatArray target, or a [][]T for a
-// multi-dimensional column, is not touched.
+// It applies to *[]T targets that pgx would otherwise hand to its own slice
+// wrapper, including named slice types and byte slices (bytea is claimed by
+// its codec first). A [][]T target for a multi-dimensional column keeps its
+// shape, but its lower bounds are checked too. A pgtype.Array /
+// pgtype.FlatArray target, or a type with its own scan path, is not touched.
 
 type sliceArrayGuard struct{ rv reflect.Value } // rv is the slice, addressable
 
@@ -62,7 +65,56 @@ func (p *arrayGuardPlan) Scan(src []byte, target any) error {
 	return p.next.Scan(src, sliceArrayGuard{reflect.ValueOf(target).Elem()})
 }
 
-var byteSliceType = reflect.TypeOf([]byte(nil))
+// multiDimArrayGuard wraps pgx's multi-dimensional slice setter and refuses
+// any dimension whose lower bound is not 1: the setter rebuilds the shape
+// from Length alone, so [0:1][0:1] would silently become a 1-based 2x2 slice.
+type multiDimArrayGuard struct {
+	next pgtype.ArraySetter
+	typ  reflect.Type
+}
+
+func (g multiDimArrayGuard) SetDimensions(dims []pgtype.ArrayDimension) error {
+	for i, d := range dims {
+		if d.LowerBound != 1 {
+			return fmt.Errorf("pgxexec: array dimension %d has lower bound %d, not 1, and cannot be read into %s (the bound would be lost): scan into pgtype.Array[T]", i+1, d.LowerBound, g.typ)
+		}
+	}
+	return g.next.SetDimensions(dims)
+}
+func (g multiDimArrayGuard) ScanIndex(i int) any { return g.next.ScanIndex(i) }
+func (g multiDimArrayGuard) ScanIndexType() any  { return g.next.ScanIndexType() }
+
+// multiDimGuardPlan is the [][]T counterpart of arrayGuardPlan: it keeps the
+// multi-dimensional shape pgx builds but checks the bounds first.
+type multiDimGuardPlan struct{ next pgtype.ScanPlan }
+
+func (p *multiDimGuardPlan) SetNext(n pgtype.ScanPlan) { p.next = n }
+func (p *multiDimGuardPlan) nextPlan() pgtype.ScanPlan { return p.next }
+func (p *multiDimGuardPlan) Scan(src []byte, target any) error {
+	_, nextValue, ok := pgtype.TryWrapPtrMultiDimSliceScanPlan(target)
+	if !ok {
+		return fmt.Errorf("pgxexec: cannot scan a multidimensional array into %T", target)
+	}
+	return p.next.Scan(src, multiDimArrayGuard{next: nextValue.(pgtype.ArraySetter), typ: reflect.TypeOf(target).Elem()})
+}
+
+var (
+	sqlScannerType      = reflect.TypeFor[sql.Scanner]()
+	driverValuerType    = reflect.TypeFor[driver.Valuer]()
+	textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
+)
+
+// sliceElemIsScalar reports whether an element type that is itself a slice
+// is one array element, not one dimension of a nested slice: a byte slice is
+// a byte-ish value (bytea, net.IP, json.RawMessage), and a type with its own
+// scan/value/text story (qt.Multirange, qt.Vector) is scanned as one element.
+func sliceElemIsScalar(et reflect.Type) bool {
+	if et.Elem().Kind() == reflect.Uint8 {
+		return true
+	}
+	pt := reflect.PointerTo(et)
+	return pt.Implements(sqlScannerType) || pt.Implements(driverValuerType) || pt.Implements(textUnmarshalerType)
+}
 
 func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool) {
 	rv := reflect.ValueOf(target)
@@ -70,19 +122,7 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 		return nil, nil, false
 	}
 	st := rv.Type().Elem()
-	// Skip non-slices and bytea ([]byte and named byte slices alike): a
-	// named slice type is guarded like []T unless it has a scanning story
-	// of its own (below), so a 2-D column or a lower bound other than 1
-	// read into a named []T is refused instead of being silently flattened
-	// by pgx, exactly as for an unnamed slice.
-	if st.Kind() != reflect.Slice || st == byteSliceType {
-		return nil, nil, false
-	}
-	if st.Elem().Kind() == reflect.Uint8 {
-		return nil, nil, false // []byte forms (bytea), named or not
-	}
-	// A slice of slices (not bytea) is pgx's multi-dimensional form: leave it.
-	if el := st.Elem(); el.Kind() == reflect.Slice && el != byteSliceType {
+	if st.Kind() != reflect.Slice {
 		return nil, nil, false
 	}
 	// Types with their own scan handling: pgx's ArraySetter (pgtype.Array,
@@ -97,6 +137,20 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 	}
 	if _, ok := target.(qt.MultirangeWriter); ok {
 		return nil, nil, false
+	}
+	// A slice of slices is pgx's multi-dimensional form, unless the element
+	// is really one value ([]byte is bytea, qt.Multirange and qt.Vector are
+	// named slices with their own scan path, net.IP is a byte slice with a
+	// text form): those are a one-dimensional array of composite elements
+	// and must not be interpreted as nested dimensions.
+	if el := st.Elem(); el.Kind() == reflect.Slice && !sliceElemIsScalar(el) {
+		// pgx's multi-dim setter silently rewrites the lower bounds and
+		// flattens unusual shapes; keep its shape building, check bounds.
+		_, setter, ok := pgtype.TryWrapPtrMultiDimSliceScanPlan(target)
+		if !ok {
+			return nil, nil, false
+		}
+		return &multiDimGuardPlan{}, multiDimArrayGuard{next: setter.(pgtype.ArraySetter), typ: st}, true
 	}
 	return &arrayGuardPlan{}, sliceArrayGuard{rv.Elem()}, true
 }
@@ -155,10 +209,22 @@ func tryWrapArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bo
 	return &arrayLiteralPlan{}, arrayLiteral{rv}, true
 }
 
+// newProbePgMap builds the Map elementHasRegisteredPgType queries. The
+// first TypeForValue call makes pgtype build its reflect-to-type index with
+// plain map writes, which is not safe against concurrent callers; doing that
+// call here, inside the OnceValue that publishes the Map, means every later
+// TypeForValue only reads. Without it, concurrent array planning races on
+// that index (go test -race).
+func newProbePgMap() *pgtype.Map {
+	m := pgtype.NewMap()
+	m.TypeForValue(nil) // builds the index; nil matches no type
+	return m
+}
+
 // probePgMap is the shared fresh Map elementHasRegisteredPgType queries:
-// TypeForValue only reads the default registrations, so one Map serves
-// every element type instead of building a new Map per call.
-var probePgMap = sync.OnceValue(pgtype.NewMap)
+// it is fully built before publication, so one Map serves every element
+// type without a lock.
+var probePgMap = sync.OnceValue(newProbePgMap)
 
 // elementHasRegisteredPgType reports whether pgtype has the element type
 // registered as a Go type of its own — int32, string, time.Time, the pgtype

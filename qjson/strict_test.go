@@ -301,3 +301,38 @@ func TestStrictPointerReceiverWrapper(t *testing.T) {
 		t.Errorf("decoded wrongly: %+v %v %+v", v.W, v.P, v.K)
 	}
 }
+
+// A json tag turns an anonymous field into a named one even when its struct
+// type is unexported: encoding/json decodes it, so the strict walker must know
+// the name (it used to skip every unexported field, tagged or not, and report
+// the key as unknown_field).
+func TestStrictAnonymousUnexportedWithTag(t *testing.T) {
+	type inner struct {
+		A int                `json:"a"`
+		S qt.JSONB[settings] `json:"s"`
+	}
+	type DTO struct {
+		inner `json:"e"`
+		B     int `json:"b"`
+	}
+	v, err := qjson.Decode[DTO](strings.NewReader(`{"e":{"a":1,"s":{"theme":"x"}},"b":2}`))
+	if err != nil {
+		t.Fatalf("encoding/json treats a tagged anonymous unexported field as named: %v", err)
+	}
+	if v.A != 1 || v.S.V.Theme != "x" || v.B != 2 {
+		t.Errorf("decoded wrongly: %+v", v)
+	}
+	// The walk reaches inside the tagged field too.
+	_, err = qjson.Decode[DTO](strings.NewReader(`{"e":{"s":{"typo":1}}}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "e.s.typo" {
+		t.Fatalf("want unknown_field at e.s.typo, got %v", err)
+	}
+	// Without a tag the same embedded struct is flattened, as before.
+	type flat struct {
+		inner
+	}
+	if _, err := qjson.Decode[flat](strings.NewReader(`{"s":{"theme":"y"}}`)); err != nil {
+		t.Fatalf("untagged embedded unexported struct is flattened: %v", err)
+	}
+}

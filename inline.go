@@ -107,6 +107,11 @@ func inlineLiteral(v any) (string, error) {
 		return "'" + h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:] + "'::uuid", nil
 	}
 	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+		if rv.IsNil() {
+			// A nil []byte is NULL, as it is when bound as a parameter;
+			// only a non-nil empty slice is the empty bytea.
+			return "NULL", nil
+		}
 		// decode(..., 'hex') has no backslash, which a string with
 		// standard_conforming_strings off would read as an escape
 		return "decode('" + hex.EncodeToString(rv.Bytes()) + "', 'hex')", nil

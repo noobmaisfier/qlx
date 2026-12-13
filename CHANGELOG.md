@@ -24,14 +24,20 @@ code that compiled, or produced a value, before behave differently.
   `schema.table`, so `"a.b"."c"` and `"a"."b.c"` no longer share one
   space (and one table's id text was accepted as the other's). Ordinary
   names are unchanged; re-issue ids/links of such tables.
-- **Schema fingerprints now cover enum labels (`schema.lock` fingerprint
-  format v3)**: a column's enum labels (direct, domain base or array
-  element) are part of its fingerprint, so `ALTER TYPE ... ADD VALUE`
-  no longer passes `qlx verify` silently; verify also compares the
-  labels of enums reachable only from function signatures. Check
-  constraints contribute their name, columns and validated state
-  (their expressions stay unhashed: deparsed text is
-  search_path-sensitive). Locks in the v1/v2 formats are refused by
+- **Schema fingerprints now cover the whole type graph (`schema.lock`
+  fingerprint format v4)**: a column's fingerprint follows its type
+  through domains, arrays, ranges/multiranges and composite fields, and
+  hashes every reachable type's schema-qualified name, kind, enum labels
+  (in enumsortorder) and a domain's NOT NULL and CHECK state, so
+  `ALTER TYPE ... ADD VALUE`, a domain recreated over another base type
+  or a domain gaining NOT NULL no longer pass `qlx verify` silently;
+  verify also compares the labels of enums reachable only from function
+  signatures and reports tables/enums present only in the database.
+  Column collations, the base-column facts a view's type is inferred
+  from, `ON DELETE SET NULL (col)` column lists and PERIOD constraints
+  are hashed too. Check constraints contribute their name, columns and
+  validated state (their expressions stay unhashed: deparsed text is
+  search_path-sensitive). Locks in the v1/v2/v3 formats are refused by
   `gen`/`check`/`verify`/`doctor` with the regeneration message;
   regenerate once. A generated field for a column named `only` is now
   `OnlyCol` (it previously shadowed `TableRef.Only()`).

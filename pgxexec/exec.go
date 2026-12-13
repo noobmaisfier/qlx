@@ -317,9 +317,11 @@ func BatchOneScan[T any, PT Scannable[T]](res pgx.BatchResults) (T, error) {
 	})
 }
 
-// BatchAll reads the next result of a batch as a list of R, matching struct
-// fields to columns by name (pgx.RowToStructByName). For tuples and other
-// positional projections use BatchAllScan.
+// BatchAll reads the next result of a batch as a list of R, through the same
+// scan plan as All: struct fields match columns by name, and an ambiguous
+// field (two embedded fields for one column) or a column with no field is an
+// error instead of a silently chosen value. For tuples and other positional
+// projections use BatchAllScan.
 func BatchAll[R any](res pgx.BatchResults) ([]R, error) {
 	rows, err := res.Query()
 	if err != nil {
@@ -328,11 +330,25 @@ func BatchAll[R any](res pgx.BatchResults) ([]R, error) {
 		}
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByName[R])
+	defer rows.Close()
+	sc, err := newRowScanner[R](rows)
+	if err != nil {
+		return nil, realErr(rows, err)
+	}
+	var out []R
+	for rows.Next() {
+		var r R
+		if err := sc.scan(rows, &r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
-// BatchOne reads the next result of a batch as exactly one R, by column name.
-// For tuples and other positional projections use BatchOneScan.
+// BatchOne reads the next result of a batch as exactly one R, through the
+// same scan plan as One (see BatchAll). For tuples and other positional
+// projections use BatchOneScan.
 func BatchOne[R any](res pgx.BatchResults) (R, error) {
 	var zero R
 	rows, err := res.Query()
@@ -342,7 +358,32 @@ func BatchOne[R any](res pgx.BatchResults) (R, error) {
 		}
 		return zero, err
 	}
-	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[R])
+	defer rows.Close()
+	sc, err := newRowScanner[R](rows)
+	if err != nil {
+		return zero, realErr(rows, err)
+	}
+	var r R
+	n := 0
+	for n < 2 && rows.Next() {
+		if n == 0 {
+			if err := sc.scan(rows, &r); err != nil {
+				return zero, err
+			}
+		}
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		return zero, err
+	}
+	switch n {
+	case 0:
+		return zero, pgx.ErrNoRows
+	case 1:
+		return r, nil
+	default:
+		return zero, pgx.ErrTooManyRows
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +399,11 @@ type CopyFromer interface {
 // binary COPY, the fastest bulk path. Options in the statement (format,
 // header, ...) do not apply: the binary protocol has its own framing. rows
 // yields one []any per row in the order of the statement's columns.
+//
+// Every column needs a codec with a binary format. A column of a type that
+// only has a text codec (money, timetz, an extension type registered by
+// LoadTypes, ...) makes the copy fail with an error: binary COPY cannot carry
+// its text form, and writing text bytes as binary would store a wrong value.
 func CopyIn(ctx context.Context, db CopyFromer, st qlx.CopyFromStdin, rows pgx.CopyFromSource) (int64, error) {
 	schema, table, cols, err := st.Target()
 	if err != nil {

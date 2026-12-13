@@ -104,8 +104,8 @@ func CurrentSettingTextN(a1 qlx.Operand[qt.Null[string]]) qlx.Expr[qt.Null[strin
 }
 
 // CurrentSettingTextBool calls pg_catalog.current_setting(text, bool).
-func CurrentSettingTextBool(a1 qlx.Operand[string], a2 qlx.Operand[bool]) qlx.Expr[string] {
-	return qlx.FuncCall[string]("pg_catalog", "current_setting", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgBool))
+func CurrentSettingTextBool(a1 qlx.Operand[string], a2 qlx.Operand[bool]) qlx.Expr[qt.Null[string]] {
+	return qlx.FuncCall[qt.Null[string]]("pg_catalog", "current_setting", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgBool))
 }
 
 // CurrentSettingTextBoolN calls pg_catalog.current_setting(text, bool). Arguments may be NULL; the result is NULL if any is.

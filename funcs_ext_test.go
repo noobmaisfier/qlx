@@ -2,6 +2,7 @@ package qlx_test
 
 import (
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -251,5 +252,69 @@ func TestValNamedSliceTypes(t *testing.T) {
 	}
 	if !strings.Contains(sqlArr, "$1::float4[]") {
 		t.Fatalf("plain []float32 should keep ::float4[] cast: %s", sqlArr)
+	}
+}
+
+// A custom operator must not let an operand bind tighter than it: OPERATOR()
+// keeps the precedence of the named operator, so a compound operand has to be
+// parenthesised by the renderer.
+func TestOperatorOperandsAreParenthesized(t *testing.T) {
+	d := q.Dialect{Version: q.PG19}
+	cases := []struct {
+		name string
+		e    q.Expr[string]
+		want string
+	}{
+		{
+			"compound right operand",
+			q.BinaryOp[string]("pg_catalog", "||", q.Arg(Users.Email), Users.Email.Concat("x")),
+			`("users"."email" OPERATOR("pg_catalog".||) ("users"."email" || $1))`,
+		},
+		{
+			"compound left operand",
+			q.BinaryOp[string]("pg_catalog", "||", Users.Email.Concat("x"), q.Arg(Users.Email)),
+			`(("users"."email" || $1) OPERATOR("pg_catalog".||) "users"."email")`,
+		},
+		{
+			"prefix operand",
+			q.PrefixOp[string]("pg_catalog", "!!", Users.Email.Concat("x")),
+			`(OPERATOR("pg_catalog".!!) ("users"."email" || $1))`,
+		},
+	}
+	for _, c := range cases {
+		sql, _, err := q.SQL(d, q.Select(c.e).From(Users))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !strings.Contains(sql, c.want) {
+			t.Errorf("%s:\n got %s\nwant …%s…", c.name, sql, c.want)
+		}
+	}
+}
+
+// The parentheses are semantic, not cosmetic: PostgreSQL groups
+// $1 - $2 - $3 on the left, so 5 - (10 - 1) is only -4 when the operand is
+// wrapped.
+func TestOperatorOperandsGroupOnServer(t *testing.T) {
+	env, _ := pgEnv(t)
+	right := q.NumExpr[int32]{Expr: q.Val(int32(10))}.Sub(1)
+	e := q.BinaryOp[int32]("pg_catalog", "-", q.Val(int32(5)), right)
+	sql, _, err := q.SQL(q.Dialect{Version: q.PG19}, q.Select(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sql, `OPERATOR("pg_catalog".-) ($2::int4 - $3)`) {
+		t.Fatalf("operand not parenthesised: %s", sql)
+	}
+	cmd := exec.Command("psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
+		"-c", "PREPARE s AS "+sql, "-c", "EXECUTE s(5, 10, 1)")
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, sql, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "-4" {
+		t.Fatalf("5 - (10 - 1) = %s, want -4 (left grouping gives -6); %s", got, sql)
 	}
 }

@@ -15,20 +15,24 @@ import (
 // FingerprintVersionCurrent is the fingerprint algorithm version written by
 // Load into every freshly read schema. A lock written with an older version
 // — before versioning existed (no field in the file, marked 1 by ParseLock),
-// or version 2, whose fingerprints did not cover enum labels — holds
-// fingerprints from an old algorithm: codegen and verify refuse it outright
-// (forcing a clean live regeneration to the current version) rather than
-// emitting or comparing a Spec whose embedded SQL could never reproduce
-// those fingerprints. A version newer than this is likewise refused.
-const FingerprintVersionCurrent = 3
+// version 2, whose fingerprints did not cover enum labels, or version 3,
+// whose fingerprints did not cover the full type graph, collations,
+// view-inferred facts or every constraint field — holds fingerprints from an
+// old algorithm: codegen and verify refuse it outright (forcing a clean live
+// regeneration to the current version) rather than emitting or comparing a
+// Spec whose embedded SQL could never reproduce those fingerprints. A version
+// newer than this is likewise refused.
+const FingerprintVersionCurrent = 4
 
 // FingerprintSQL returns one row (table, hash) per relation in the schemas
-// passed as $1::text[]. The hash covers every column's name, type,
-// nullability, default, identity, generation and (for views) updatability,
-// plus the relation kind, the view's updatability and every primary-key,
-// unique, foreign-key and exclusion constraint (name, validated/deferrable
-// state, ON DELETE / ON UPDATE / ON MATCH actions
-// (confdeltype/confupdtype/confmatchtype), columns, exclusion operators
+// passed as $1::text[]. The hash covers every column's name, type (the whole
+// reachable type graph, see below), collation, nullability, default, identity,
+// generation and (for views) updatability, the base-column facts a view's
+// query depends on, plus the relation kind, the view's updatability and every
+// primary-key, unique, foreign-key and exclusion constraint (name,
+// validated/deferrable state, ON DELETE / ON UPDATE / ON MATCH actions
+// (confdeltype/confupdtype/confmatchtype), the ON DELETE SET NULL column list
+// (confdelsetcols), the PERIOD flag (conperiod), columns, exclusion operators
 // and opclasses, NULLS NOT DISTINCT, and, for foreign keys, the referenced
 // schema, table and columns), so any change that could break a generated
 // query changes it. The same text is embedded in generated code, which is
@@ -36,11 +40,26 @@ const FingerprintVersionCurrent = 3
 // be bound as a text[] parameter. The (tbl, fp) two-column shape is the
 // contract pgxexec.VerifySchema scans, so it is kept unchanged.
 //
-// Version 3 adds, per column, the labels of its enum type (the column type
-// itself, a domain's base, or an array's element type, resolved one step),
-// length-prefixed and ordered by enumsortorder, so ALTER TYPE ... ADD VALUE
-// (or a rename/reorder) moves the fingerprint of every table using the enum
-// instead of verifying clean against a lock that predates the change.
+// Version 4 hashes, per column, the full type graph reachable from its type
+// (following domain base, array element, range/multirange and composite field
+// links): each reachable type's schema-qualified name, typtype, domain NOT
+// NULL state, enum labels (enumsortorder) and domain CHECK constraint
+// names/validated state. So ALTER TYPE ... ADD VALUE, a domain recreated over
+// another base type, a domain gaining NOT NULL or a CHECK all move the
+// fingerprint of every table using the type, however deeply nested. It also
+// hashes each column's collation (schema and name), the facts of the base
+// columns a view's query depends on (NOT NULL, default, identity, generated;
+// followed through views, so what applyViewNullability copies into a view
+// cannot change unnoticed), and each constraint's ON DELETE SET NULL column
+// list (confdelsetcols) and PERIOD flag (conperiod). Version 3 (unpublished)
+// was the enum-labels first step.
+//
+// The view facts are every base column the query depends on, a superset of
+// what applyViewNullability reads (which keeps the hash sound but can flag a
+// view whose inferred type did not change). The remaining limit is a change
+// to the view expression itself that alters inference without changing the
+// output column types or the referenced columns (count(x) to max(x)): the
+// stored tree carries OIDs, so it is not hashed.
 //
 // Version 2 length-prefixes the hash input: every leaf field v appears as
 // pg_catalog.octet_length(v)::text || ':' || v, every record (column,
@@ -77,23 +96,125 @@ const FingerprintVersionCurrent = 3
 // public qlx.FingerprintKey is the same function).
 func FingerprintKey(schema, table string) string { return fpkey.Key(schema, table) }
 
-const FingerprintSQL = `SELECT q.tbl, pg_catalog.md5(q.hash_input) AS fp
+const FingerprintSQL = `WITH RECURSIVE
+rels AS (
+    SELECT c.oid, c.relname, c.relkind, n.nspname
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname = ANY($1::text[]) AND NOT c.relispartition
+),
+usedtypes(oid) AS (
+    SELECT a.atttypid
+    FROM pg_attribute a JOIN rels ON rels.oid = a.attrelid
+    WHERE a.attnum > 0 AND NOT a.attisdropped
+),
+edges AS MATERIALIZED (
+    SELECT t.oid AS src, v.oid AS dst
+    FROM pg_type t
+    LEFT JOIN pg_range r ON r.rngtypid = t.oid OR r.rngmultitypid = t.oid
+    CROSS JOIN LATERAL (VALUES (t.typelem), (t.typbasetype), (r.rngsubtype), (r.rngtypid)) v(oid)
+    WHERE v.oid IS NOT NULL AND v.oid <> 0
+    UNION ALL
+    SELECT t.oid, a2.atttypid
+    FROM pg_type t
+    JOIN pg_attribute a2 ON a2.attrelid = t.typrelid AND a2.attnum > 0 AND NOT a2.attisdropped
+    WHERE t.typtype = 'c'
+),
+typeref(root, oid) AS (
+    SELECT DISTINCT oid, oid FROM usedtypes
+    UNION
+    SELECT tr.root, e.dst
+    FROM typeref tr
+    JOIN edges e ON e.src = tr.oid
+),
+typefacts AS MATERIALIZED (
+    SELECT t2.oid,
+           COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(e.enumlabel::text)::text || ':' || e.enumlabel::text, '' ORDER BY e.enumsortorder)
+                     FROM pg_enum e WHERE e.enumtypid = t2.oid), '') AS labels,
+           COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(co2.conname::text)::text || ':' || co2.conname::text ||
+                                                pg_catalog.octet_length(co2.convalidated::text)::text || ':' || co2.convalidated::text, '' ORDER BY co2.conname, co2.oid)
+                     FROM pg_constraint co2 WHERE co2.contypid = t2.oid AND co2.contype = 'c'), '') AS checks
+    FROM pg_type t2
+),
+typerefs(root, facts) AS MATERIALIZED (
+    SELECT tr.root,
+           pg_catalog.jsonb_object_agg(pg_catalog.octet_length(tr.ns::text)::text || ':' || tr.ns::text ||
+                                          pg_catalog.octet_length(tr.name::text)::text || ':' || tr.name::text, tr.rec)::text
+    FROM (
+        SELECT tr.root, tn2.nspname AS ns, t2.typname AS name,
+               pg_catalog.octet_length(tn2.nspname::text)::text || ':' || tn2.nspname::text ||
+               pg_catalog.octet_length(t2.typname::text)::text || ':' || t2.typname::text ||
+               pg_catalog.octet_length(t2.typtype::text)::text || ':' || t2.typtype::text ||
+               pg_catalog.octet_length(t2.typnotnull::text)::text || ':' || t2.typnotnull::text ||
+               pg_catalog.octet_length(tf.labels)::text || ':' || tf.labels ||
+               pg_catalog.octet_length(tf.checks)::text || ':' || tf.checks AS rec
+        FROM typeref tr
+        JOIN pg_type t2 ON t2.oid = tr.oid
+        JOIN pg_namespace tn2 ON tn2.oid = t2.typnamespace
+        JOIN typefacts tf ON tf.oid = t2.oid
+    ) tr
+    GROUP BY tr.root
+),
+viewdeps(viewoid, relid, attnum) AS (
+    SELECT rw.ev_class, d.refobjid, d.refobjsubid
+    FROM pg_rewrite rw
+    JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = rw.oid
+    WHERE rw.rulename = '_RETURN'
+      AND d.refclassid = 'pg_class'::regclass AND d.refobjsubid > 0
+      AND rw.ev_class IN (SELECT oid FROM rels)
+    UNION
+    SELECT vd.viewoid, d.refobjid, d.refobjsubid
+    FROM viewdeps vd
+    JOIN pg_class vc ON vc.oid = vd.relid AND vc.relkind IN ('v', 'm')
+    JOIN pg_rewrite rw ON rw.ev_class = vd.relid AND rw.rulename = '_RETURN'
+    JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = rw.oid
+    WHERE d.refclassid = 'pg_class'::regclass AND d.refobjsubid > 0
+)
+SELECT q.tbl, pg_catalog.md5(q.hash_input) AS fp
 FROM (
     SELECT raw.tbl,
            pg_catalog.octet_length(raw.relkind)::text || ':' || raw.relkind ||
            pg_catalog.octet_length(raw.updatable)::text || ':' || raw.updatable ||
+           pg_catalog.octet_length(raw.viewseg)::text || ':' || raw.viewseg ||
            pg_catalog.octet_length(raw.colseg)::text || ':' || raw.colseg ||
            pg_catalog.octet_length(raw.conseg)::text || ':' || raw.conseg AS hash_input
     FROM (
-        SELECT (CASE WHEN pg_catalog.strpos(n.nspname, '.') > 0 OR pg_catalog.strpos(c.relname, '.') > 0
-                     THEN pg_catalog.octet_length(n.nspname)::text || ':' || n.nspname || '.' || pg_catalog.octet_length(c.relname)::text || ':' || c.relname
-                     ELSE n.nspname || '.' || c.relname END) AS tbl,
+        SELECT (CASE WHEN pg_catalog.strpos(c.nspname, '.') > 0 OR pg_catalog.strpos(c.relname, '.') > 0
+                     THEN pg_catalog.octet_length(c.nspname)::text || ':' || c.nspname || '.' || pg_catalog.octet_length(c.relname)::text || ':' || c.relname
+                     ELSE c.nspname || '.' || c.relname END) AS tbl,
                c.relkind::text AS relkind,
                (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_relation_is_updatable(c.oid, true)::text ELSE '0' END) AS updatable,
+               viewseg.seg AS viewseg,
                colseg.seg AS colseg,
                conseg.seg AS conseg
-        FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
+        FROM rels c
+        CROSS JOIN LATERAL (
+            SELECT COALESCE((
+                SELECT pg_catalog.string_agg(pg_catalog.octet_length(vd.rec)::text || ':' || vd.rec, '' ORDER BY vd.ns, vd.tbl, vd.attnum)
+                FROM (
+                    SELECT n3.nspname AS ns, c3.relname AS tbl, a3.attnum,
+                           pg_catalog.octet_length(n3.nspname::text)::text || ':' || n3.nspname::text ||
+                           pg_catalog.octet_length(c3.relname::text)::text || ':' || c3.relname::text ||
+                           pg_catalog.octet_length(a3.attnum::text)::text || ':' || a3.attnum::text ||
+                           pg_catalog.octet_length(a3.attname::text)::text || ':' || a3.attname::text ||
+                           pg_catalog.octet_length((a3.attnotnull AND COALESCE(nn3.convalidated, true))::text)::text || ':' || (a3.attnotnull AND COALESCE(nn3.convalidated, true))::text ||
+                           pg_catalog.octet_length(a3.atthasdef::text)::text || ':' || a3.atthasdef::text ||
+                           pg_catalog.octet_length(a3.attidentity::text)::text || ':' || a3.attidentity::text ||
+                           pg_catalog.octet_length(a3.attgenerated::text)::text || ':' || a3.attgenerated::text AS rec
+                    FROM viewdeps vd
+                    JOIN pg_class c3 ON c3.oid = vd.relid
+                    JOIN pg_namespace n3 ON n3.oid = c3.relnamespace
+                    JOIN pg_attribute a3 ON a3.attrelid = vd.relid AND a3.attnum = vd.attnum
+                    LEFT JOIN LATERAL (
+                        SELECT cnn.convalidated
+                        FROM pg_constraint cnn
+                        WHERE cnn.conrelid = a3.attrelid AND cnn.contype = 'n' AND cnn.conkey = ARRAY[a3.attnum]
+                        ORDER BY cnn.oid LIMIT 1
+                    ) nn3 ON true
+                    WHERE vd.viewoid = c.oid
+                ) vd
+            ), '') AS seg
+        ) viewseg
         CROSS JOIN LATERAL (
             SELECT COALESCE((
                 SELECT pg_catalog.string_agg(pg_catalog.octet_length(cr.rec)::text || ':' || cr.rec, '' ORDER BY cr.attnum)
@@ -103,37 +224,32 @@ FROM (
                            pg_catalog.octet_length(rawc.typns)::text || ':' || rawc.typns ||
                            pg_catalog.octet_length(rawc.typname)::text || ':' || rawc.typname ||
                            pg_catalog.octet_length(rawc.typmod)::text || ':' || rawc.typmod ||
+                           pg_catalog.octet_length(rawc.typerefs)::text || ':' || rawc.typerefs ||
+                           pg_catalog.octet_length(rawc.collns)::text || ':' || rawc.collns ||
+                           pg_catalog.octet_length(rawc.collname)::text || ':' || rawc.collname ||
                            pg_catalog.octet_length(rawc.notnull)::text || ':' || rawc.notnull ||
                            pg_catalog.octet_length(rawc.hasdef)::text || ':' || rawc.hasdef ||
                            pg_catalog.octet_length(rawc.identity)::text || ':' || rawc.identity ||
                            pg_catalog.octet_length(rawc.generated)::text || ':' || rawc.generated ||
-                           pg_catalog.octet_length(rawc.updatable)::text || ':' || rawc.updatable ||
-                           pg_catalog.octet_length(rawc.enumlabels)::text || ':' || rawc.enumlabels AS rec
+                           pg_catalog.octet_length(rawc.updatable)::text || ':' || rawc.updatable AS rec
                     FROM (
                         SELECT a.attnum, a.attname::text AS attname,
                                COALESCE(tn.nspname::text, '') AS typns,
                                COALESCE(t.typname::text, '') AS typname,
                                COALESCE(a.atttypmod::text, '') AS typmod,
+                               COALESCE((SELECT facts FROM typerefs WHERE root = a.atttypid), '') AS typerefs,
+                               COALESCE(cn.nspname::text, '') AS collns,
+                               COALESCE(coll.collname::text, '') AS collname,
                                (a.attnotnull AND COALESCE(nn.convalidated, true))::text AS notnull,
                                a.atthasdef::text AS hasdef,
                                a.attidentity::text AS identity,
                                a.attgenerated::text AS generated,
-                               (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, true) ELSE false END)::text AS updatable,
-                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(e.enumlabel::text)::text || ':' || e.enumlabel::text, '' ORDER BY e.enumsortorder)
-                                         FROM pg_enum e
-                                         WHERE e.enumtypid = (CASE WHEN t.typtype = 'e' THEN t.oid
-                                                                 WHEN bt.typtype = 'e' THEN bt.oid
-                                                                 WHEN bet.typtype = 'e' THEN bet.oid
-                                                                 WHEN et.typtype = 'e' THEN et.oid
-                                                                 WHEN ebt.typtype = 'e' THEN ebt.oid
-                                                                 ELSE 0 END)), '') AS enumlabels
+                               (CASE WHEN c.relkind = 'v' THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, true) ELSE false END)::text AS updatable
                         FROM pg_attribute a
                         LEFT JOIN pg_type t ON t.oid = a.atttypid
-                        LEFT JOIN pg_type bt ON bt.oid = t.typbasetype
-                        LEFT JOIN pg_type bet ON bet.oid = bt.typelem
-                        LEFT JOIN pg_type et ON et.oid = t.typelem
-                        LEFT JOIN pg_type ebt ON ebt.oid = et.typbasetype
                         LEFT JOIN pg_namespace tn ON tn.oid = t.typnamespace
+                        LEFT JOIN pg_collation coll ON coll.oid = a.attcollation
+                        LEFT JOIN pg_namespace cn ON cn.oid = coll.collnamespace
                         LEFT JOIN LATERAL (
                             SELECT cnn.convalidated
                             FROM pg_constraint cnn
@@ -158,6 +274,8 @@ FROM (
                            pg_catalog.octet_length(rawk.confdeltype)::text || ':' || rawk.confdeltype ||
                            pg_catalog.octet_length(rawk.confupdtype)::text || ':' || rawk.confupdtype ||
                            pg_catalog.octet_length(rawk.confmatchtype)::text || ':' || rawk.confmatchtype ||
+                           pg_catalog.octet_length(rawk.confdelsetcols)::text || ':' || rawk.confdelsetcols ||
+                           pg_catalog.octet_length(rawk.conperiod)::text || ':' || rawk.conperiod ||
                            pg_catalog.octet_length(rawk.cols)::text || ':' || rawk.cols ||
                            pg_catalog.octet_length(rawk.ref)::text || ':' || rawk.ref ||
                            pg_catalog.octet_length(rawk.refcols)::text || ':' || rawk.refcols ||
@@ -173,6 +291,10 @@ FROM (
                                co.confdeltype::text AS confdeltype,
                                co.confupdtype::text AS confupdtype,
                                co.confmatchtype::text AS confmatchtype,
+                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(a4.attname::text)::text || ':' || a4.attname::text, '' ORDER BY u3.ord)
+                                         FROM pg_catalog.unnest(ARRAY(SELECT (pg_catalog.jsonb_array_elements_text(NULLIF(pg_catalog.to_jsonb(co) -> 'confdelsetcols', 'null'::jsonb)))::int2)) WITH ORDINALITY u3(attnum, ord)
+                                         JOIN pg_attribute a4 ON a4.attrelid = co.conrelid AND a4.attnum = u3.attnum), '') AS confdelsetcols,
+                               COALESCE(pg_catalog.to_jsonb(co) ->> 'conperiod', '') AS conperiod,
                                COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(a2.attname::text)::text || ':' || a2.attname::text, '' ORDER BY u.ord)
                                          FROM pg_catalog.unnest(co.conkey) WITH ORDINALITY u(attnum, ord)
                                          JOIN pg_attribute a2 ON a2.attrelid = co.conrelid AND a2.attnum = u.attnum), '') AS cols,
@@ -207,7 +329,6 @@ FROM (
                 ) cr
             ), '') AS seg
         ) conseg
-        WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname = ANY($1::text[]) AND NOT c.relispartition
     ) raw
 ) q
 ORDER BY 1`
@@ -291,7 +412,7 @@ SELECT json_build_object(
         FROM pg_index i
         CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY k(attnum, ord)
         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-        WHERE i.indrelid = rel.oid AND i.indisprimary), '[]'::json),
+        WHERE i.indrelid = rel.oid AND i.indisprimary AND k.ord <= i.indnkeyatts), '[]'::json),
      'constraints', COALESCE((SELECT json_agg(json_build_object(
           'name', co.conname, 'type', co.contype::text,
           'columns', COALESCE((SELECT json_agg(a.attname ORDER BY u.ord)
@@ -412,10 +533,50 @@ func PublicFirst(schemas []string) []string {
 	return out
 }
 
+// checkSchemas fails when one of the requested schemas does not exist.
+// loadSQL joins on pg_namespace, so an unknown name would otherwise yield a
+// silently empty model (and an empty fingerprint set) instead of telling the
+// user about the typo. Names are compared exactly; the output is hex-encoded
+// so a name containing a newline or spaces is not mangled.
+func checkSchemas(c pgtool.Conn, arr string, vars map[string]string, schemas []string) error {
+	if len(schemas) == 0 {
+		return nil
+	}
+	out, err := c.QueryVars("SELECT encode(convert_to(n.nspname, 'UTF8'), 'hex') FROM pg_namespace n WHERE n.nspname = ANY("+arr+")", vars)
+	if err != nil {
+		return fmt.Errorf("checking schemas: %w", err)
+	}
+	have := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		raw, err := hex.DecodeString(line)
+		if err != nil {
+			return fmt.Errorf("checking schemas: undecodable schema name %q", line)
+		}
+		have[string(raw)] = true
+	}
+	var missing []string
+	for _, s := range schemas {
+		if !have[s] {
+			missing = append(missing, s)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("schema(s) not found in the database: %q", missing)
+	}
+	return nil
+}
+
 // Load reads the model for the given schemas from a live server.
 func Load(c pgtool.Conn, schemas []string) (*Schema, error) {
 	arr, vars, err := textArray(schemas)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkSchemas(c, arr, vars, schemas); err != nil {
 		return nil, err
 	}
 	out, err := c.QueryVars(fmt.Sprintf(loadSQL, arr), vars)

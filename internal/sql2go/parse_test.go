@@ -3,6 +3,7 @@
 package sql2go
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -116,6 +117,29 @@ func TestRealParserOnlyAndSubscript(t *testing.T) {
 	// A CAST with a type modifier is not convertible (its length is meaning).
 	if _, err := conv(`SELECT CAST(email AS varchar(10)) FROM users`); err == nil {
 		t.Error("a typmod cast was converted")
+	}
+}
+
+// A schema-qualified column resolving in an outer scope is refused when an
+// inner table of the same name would capture the rendered t.id.
+func TestRealParserSchemaQualifiedShadowed(t *testing.T) {
+	names := []codegen.TableName{
+		{Schema: "public", SQL: "t", Symbol: "T", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+		{Schema: "other", SQL: "t", Symbol: "OtherT", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+	}
+	_, err := FromSQL(`SELECT id FROM public.t WHERE EXISTS (SELECT 1 FROM other.t WHERE public.t.id = 1)`, names, Options{})
+	var u *Unsupported
+	if !errors.As(err, &u) {
+		t.Fatalf("shadowed reference: got %v, want an Unsupported", err)
+	}
+	r, err := FromSQL(`SELECT id FROM public.t WHERE EXISTS (SELECT 1 FROM other.t y WHERE public.t.id = 1)`, names, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Code, "T.ID.Eq(1)") {
+		t.Fatalf("aliased inner table:\n%s", r.Code)
 	}
 }
 

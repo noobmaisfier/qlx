@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"net"
 	"reflect"
 	"strings"
 	"testing"
@@ -209,6 +210,8 @@ func TestNullRangeMultirangeMapScan(t *testing.T) {
 type namedInts []int32
 type namedGrid [][]int32
 type namedBytes []byte
+type namedCode uint8
+type namedCodes []namedCode
 
 // The slice guard applies to named slice types too (unless they scan
 // themselves), so a named []int32 refuses a 2-D column or a lower bound
@@ -243,16 +246,32 @@ func TestNamedSliceArrayGuard(t *testing.T) {
 		t.Error("Null[Multirange] must be exempt")
 	}
 	var bs []byte
-	if claimed(&bs) {
-		t.Error("[]byte must be exempt")
+	if !claimed(&bs) {
+		t.Error("[]byte must be guarded (bytea is claimed by its codec first)")
 	}
 	var nb namedBytes
-	if claimed(&nb) {
-		t.Error("named []byte must be exempt")
+	if !claimed(&nb) {
+		t.Error("named []byte must be guarded")
+	}
+	var nc namedCodes
+	if !claimed(&nc) {
+		t.Error("named []uint8 must be guarded")
 	}
 	var grid namedGrid
-	if claimed(&grid) {
-		t.Error("a slice of slices is pgx's multi-dimensional form, left alone")
+	if !claimed(&grid) {
+		t.Error("a slice of slices keeps its multi-dimensional shape, with a bounds guard")
+	}
+	var mrs []qt.Multirange[int32]
+	if !claimed(&mrs) {
+		t.Error("[]Multirange is 1-D: the multirange is one element, not a dimension")
+	}
+	var ips []net.IP
+	if !claimed(&ips) {
+		t.Error("[]net.IP is 1-D: net.IP is one element, not a dimension")
+	}
+	var vecs []qt.Vector
+	if !claimed(&vecs) {
+		t.Error("[]Vector is 1-D: Vector is one element, not a dimension")
 	}
 
 	// Behaviour on the named type: refuse 2-D and non-1 lower bounds.
@@ -283,6 +302,33 @@ func TestNamedSliceArrayGuard(t *testing.T) {
 	var ni3 namedInts
 	if err := m.Scan(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, b, &ni3); err != nil || !reflect.DeepEqual([]int32(ni3), []int32{7, 8}) {
 		t.Errorf("1-D into namedInts = %v %v", ni3, err)
+	}
+
+	// The multi-dimensional form keeps its shape for bounds 1..n ...
+	encoded := func(dims []pgtype.ArrayDimension, elems ...int32) []byte {
+		t.Helper()
+		b, err := m.Encode(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, pgtype.Array[int32]{Elements: elems, Dims: dims, Valid: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	b = encoded([]pgtype.ArrayDimension{{Length: 2, LowerBound: 1}, {Length: 2, LowerBound: 1}}, 1, 2, 3, 4)
+	var grid2 [][]int32
+	if err := m.Scan(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, b, &grid2); err != nil || !reflect.DeepEqual(grid2, [][]int32{{1, 2}, {3, 4}}) {
+		t.Errorf("2-D bounds 1..n into [][]int32 = %v %v", grid2, err)
+	}
+	// ... and refuses a lower bound other than 1 instead of resetting it.
+	b = encoded([]pgtype.ArrayDimension{{Length: 2, LowerBound: 0}, {Length: 2, LowerBound: 0}}, 1, 2, 3, 4)
+	grid2 = nil
+	if err := m.Scan(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, b, &grid2); err == nil || !strings.Contains(err.Error(), "lower bound 0") {
+		t.Errorf("2-D bounds [0:1][0:1] into [][]int32: err = %v, grid = %v", err, grid2)
+	}
+	// A 1-D array with a lower bound other than 1 is refused too.
+	b = encoded([]pgtype.ArrayDimension{{Length: 2, LowerBound: 0}}, 5, 6)
+	grid2 = nil
+	if err := m.Scan(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, b, &grid2); err == nil || !strings.Contains(err.Error(), "lower bound 0") {
+		t.Errorf("1-D bounds [0:1] into [][]int32: err = %v, grid = %v", err, grid2)
 	}
 }
 

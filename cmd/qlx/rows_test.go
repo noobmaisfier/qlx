@@ -91,6 +91,57 @@ func TestRowsRemovesStaleFile(t *testing.T) {
 	}
 }
 
+func TestRowsRecursiveRootIsNotSkipped(t *testing.T) {
+	// The root the user named explicitly is walked even when it is called
+	// testdata, vendor or starts with a dot; only subdirectories are skipped.
+	for _, name := range []string{"testdata", "vendor", ".hidden"} {
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package p\n\n//qlx:row\ntype Summary struct{ ID int64 }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := cmdRows([]string{"-dir", dir + "/..."}, &out); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "qlx_rows.go"))
+		if err != nil || !strings.Contains(string(got), "&r.ID") {
+			t.Errorf("%s: unexpected qlx_rows.go (%v):\n%s", name, err, got)
+		}
+	}
+}
+
+func TestRowsRecursiveSkipsSubdirectories(t *testing.T) {
+	root := t.TempDir()
+	writePkg := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package p\n\n//qlx:row\ntype Summary struct{ ID int64 }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePkg(root)
+	for _, name := range []string{"vendor", "testdata", ".hidden"} {
+		writePkg(filepath.Join(root, name))
+	}
+	var out bytes.Buffer
+	if err := cmdRows([]string{"-dir", root + "/..."}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "qlx_rows.go")); err != nil {
+		t.Errorf("root package not generated: %v", err)
+	}
+	for _, name := range []string{"vendor", "testdata", ".hidden"} {
+		if _, err := os.Stat(filepath.Join(root, name, "qlx_rows.go")); err == nil {
+			t.Errorf("%s subdirectory was walked", name)
+		}
+	}
+}
+
 func TestRowsSkipsBuildIgnoreFiles(t *testing.T) {
 	dir := writeSrc(t, "package p\n\n//qlx:row\ntype Summary struct {\n\tID int64\n}\n")
 	if err := os.WriteFile(filepath.Join(dir, "script.go"), []byte("//go:build ignore\n\npackage ignore\n\nfunc main() {}\n"), 0o644); err != nil {

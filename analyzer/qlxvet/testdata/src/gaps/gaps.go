@@ -102,15 +102,17 @@ func windows() {
 	use(q.DeleteFrom(Users).Where(Users.ID.Eq(1)).Returning(q.RowNumber().Over(w.Spec())))                                                      // want `V019 window function in RETURNING`
 	use(q.Select(q.CountAll().Filter(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc())).Eq(1))).From(Users))                                // want `V019 window function in FILTER`
 	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.ToX(q.RowNumber().Over(w.Spec())))) // want `V019 window function in THENUPDATE`
+	use(q.Select(Users.ID).From(Users).DistinctOn(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))))                                      // want `V019 window function in DISTINCTON`
+	use(q.Select(Users.ID).From(Users).DistinctOn(Users.ID))                                                                                    // fine
 }
 
 // ---- foreign targets ----
 
 func targets() {
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Orders.ID).DoNothing())                    // want `V026 conflict column Orders.ID belongs to Orders`
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoUpdate(Orders.Total.To(1))) // want `V026 DoUpdate assigns Orders.Total`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Orders.ID).DoNothing())                    // want `V026 conflict column Orders.ID belongs to Orders` `V006 column Orders.ID`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoUpdate(Orders.Total.To(1))) // want `V026 DoUpdate assigns Orders.Total` `V006 column Orders.Total`
 	use(q.Update(Users).Set(Orders.Total.To(1)).Where(Users.ID.Eq(1)))                                     // want `V026 Set assigns Orders.Total` `V006`
-	use(q.InsertInto(Users).Row(Orders.Status.To("x")))                                                    // want `V026 Row assigns Orders.Status`
+	use(q.InsertInto(Users).Row(Orders.Status.To("x")))                                                    // want `V026 Row assigns Orders.Status` `V006 column Orders.Status`
 	u := Users.As("u")
 	use(q.Update(u).Set(u.Email.To("x")).Where(u.ID.Eq(1)))                     // fine: the alias is the target
 	use(q.Update(Users.As("u")).Set(u.Email.To("x")).Where(u.ID.Eq(1)))         // fine: the same alias spelled inline
@@ -118,6 +120,21 @@ func targets() {
 	use(q.Update(Users.As("v")).Set(Users.Email.To("x")).Where(Users.ID.Eq(1))) // want `V026 Set assigns Users.Email` `V006 column Users.Email` `V006 column Users.ID`
 	use(q.Update(u).Set(Orders.Total.To(1)).Where(u.ID.Eq(1)))                  // want `V026 Set assigns Orders.Total` `V006 column Orders.Total`
 	use(q.Update(Users).Set(Users.Balance.To(1)).Where(Users.ID.Eq(1)))         // fine
+	// Values rows are assignments for the INSERT target: a RowValues naming
+	// another table's column is a foreign target (V026), not an INSERT into
+	// that other table (the old V008 message named orders).
+	use(q.InsertInto(Users).Values(q.RowValues(Orders.Total.To(1))))  // want `V026 Values assigns Orders.Total` `V006 column Orders.Total`
+	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a")))) // fine
+}
+
+// The scope of INSERT and MERGE clauses: the target table (and MERGE's USING
+// source), not whatever table a clause happens to name.
+func scopes() {
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).Returning(Users.ID))                                              // fine
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).Returning(Orders.ID))                                             // want `V006 column Orders.ID`
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.To(1)))    // fine
+	use(q.Merge(Users).Using(Orders).On(Accounts.ID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.To(1)))      // want `V006 column Accounts.ID`
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Accounts.Balance.To(1))) // want `V006 column Accounts.Balance` `V026 ThenUpdate assigns Accounts.Balance`
 }
 
 // A table passed in as a parameter, or copied into a local, may be the

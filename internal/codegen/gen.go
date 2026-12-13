@@ -254,11 +254,27 @@ func checkFingerprintVersion(s *catalog.Schema) error {
 	return nil
 }
 
+// uniqueSchemas removes duplicate schema names. ["public", "public"] must
+// generate exactly like ["public"]: a duplicate is not a second schema, so it
+// must not switch naming to the multi-schema layout or repeat in Spec.
+func uniqueSchemas(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // Generate produces the Go package for a schema.
 func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 	if cfg.Package == "" {
 		return nil, fmt.Errorf("config: package is required")
 	}
+	cfg.Schemas = uniqueSchemas(cfg.Schemas)
 	if err := checkFingerprintVersion(s); err != nil {
 		return nil, err
 	}

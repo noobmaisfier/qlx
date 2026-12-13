@@ -153,6 +153,17 @@ func (p *parser) list(indent int) (any, error) {
 			} else {
 				out = append(out, nil)
 			}
+		case isListItem(rest):
+			// "- - a" is a sequence inside a sequence: the nested item
+			// starts two columns in, like the mapping below. Checked
+			// before isKeyValue: "- k: v" is a nested sequence of a
+			// mapping, never the key "- k".
+			p.lines[p.pos] = line{l.no, indent + 2, rest}
+			v, err := p.list(indent + 2)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, v)
 		case isKeyValue(rest):
 			// "- key: value" opens a mapping whose keys sit two columns in.
 			p.lines[p.pos] = line{l.no, indent + 2, rest}

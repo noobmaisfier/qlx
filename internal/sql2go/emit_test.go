@@ -315,6 +315,75 @@ func TestExistsWithLiteralSelectList(t *testing.T) {
 	}
 }
 
+// A schema-qualified column that resolves in an outer scope is only emittable
+// when no inner binding carries the same name: the Go value points at the
+// outer table, but the SQL text (t.id) would resolve to the inner one.
+func TestSchemaQualifiedColumnShadowedInSubquery(t *testing.T) {
+	sch := []codegen.TableName{
+		{Schema: "public", SQL: "t", Symbol: "T", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+		{Schema: "other", SQL: "t", Symbol: "OtherT", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"}}},
+	}
+	stmt := func(innerAlias string) m {
+		return m{"SelectStmt": m{
+			"targetList": []any{target(col("id"), "")},
+			"fromClause": []any{rvS("public", "t", "")},
+			"whereClause": m{"SubLink": m{"subLinkType": "EXISTS_SUBLINK", "subselect": m{"SelectStmt": m{
+				"targetList":  []any{target(ival(1), "")},
+				"fromClause":  []any{rvS("other", "t", innerAlias)},
+				"whereClause": op("=", col("public", "t", "id"), ival(1)),
+			}}}},
+		}}
+	}
+	_, err := Convert(tree(stmt("")), sch, Options{})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "outer scope") {
+		t.Fatalf("shadowed schema-qualified column: got %v, want an Unsupported", err)
+	}
+	// An alias on the inner table removes the shadow: the outer table is
+	// then the only binding named t, so the emitted T.ID is unambiguous.
+	r, err := Convert(tree(stmt("y")), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(norm(r.Code), "T.ID.Eq(1)") {
+		t.Fatalf("aliased inner table:\n%s\nlacks T.ID.Eq(1)", r.Code)
+	}
+}
+
+// Under EXISTS a literal select item is replaced by a column, but the list is
+// not irrelevant under DISTINCT: SELECT DISTINCT 1 yields one row while
+// SELECT DISTINCT col yields one per value, and OFFSET can then flip EXISTS.
+func TestExistsDistinctOffsetRefused(t *testing.T) {
+	sub := func(extra m) m {
+		f := m{"targetList": []any{target(ival(1), "")}, "fromClause": []any{rv("orders", "")}}
+		for k, v := range extra {
+			f[k] = v
+		}
+		return m{"SelectStmt": f}
+	}
+	exists := func(s m) m {
+		return m{"SelectStmt": m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{rv("users", "")},
+			"whereClause": m{"SubLink": m{"subLinkType": "EXISTS_SUBLINK", "subselect": s}}}}
+	}
+	distinct := []any{m{}}
+	_, err := conv1(t, exists(sub(m{"distinctClause": distinct, "limitCount": ival(1), "limitOffset": ival(1)})))
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "DISTINCT with OFFSET") {
+		t.Fatalf("EXISTS DISTINCT OFFSET: got %v, want an Unsupported", err)
+	}
+	// Each alone still leaves the select list irrelevant.
+	for name, s := range map[string]m{
+		"distinct without offset": sub(m{"distinctClause": distinct}),
+		"offset without distinct": sub(m{"limitOffset": ival(1)}),
+	} {
+		if _, err := conv1(t, exists(s)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // pg_query gives -1 as the location of nodes it invents, and offsets past the
 // end for nodes it rewrites. Neither may panic: the regression-suite ledger
 // hit this on real input.
@@ -1091,8 +1160,11 @@ func TestEmittedTypeQualificationAndImports(t *testing.T) {
 	if w := "Users.ExternalID.To(qt.None[uuid.UUID]())"; !strings.Contains(norm(r.Code), w) {
 		t.Errorf("uuid None:\n%s\nlacks %s", r.Code, w)
 	}
-	if !slices.Contains(r.Imports, "github.com/google/uuid") {
-		t.Errorf("uuid None imports = %v, want github.com/google/uuid present", r.Imports)
+	if !slices.Contains(r.Imports, "uuid") {
+		t.Errorf("uuid None imports = %v, want uuid present", r.Imports)
+	}
+	if slices.Contains(r.Imports, "github.com/google/uuid") {
+		t.Errorf("uuid None imports = %v, must not name the module's old uuid dependency", r.Imports)
 	}
 }
 
