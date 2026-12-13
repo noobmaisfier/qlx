@@ -12,9 +12,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"unsafe"
 
 	q "github.com/noobmaisfier/qlx"
+	"github.com/noobmaisfier/qlx/internal/embedalloc"
 	"github.com/noobmaisfier/qlx/qt"
 )
 
@@ -543,22 +543,23 @@ func keyRoundTripsSeen(t reflect.Type, seen map[roundTripSeen]bool, allocOK bool
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)
 			if f.Anonymous {
-				if f.Tag.Get("json") == "-" {
+				tag := f.Tag.Get("json")
+				if tag == "-" {
 					// encoding/json discards the field (and, for an
 					// embed, everything it would have promoted).
 					return false
 				}
+				tagName, _, _ := strings.Cut(tag, ",")
 				if !f.IsExported() {
 					// An anonymous field of an unexported struct type
-					// is flattened by encoding/json: its exported
-					// fields carry. Judge the exported subtree
-					// (deref a *inner embed) instead of refusing
-					// the embed itself; an unexported non-struct
-					// embed carries nothing and is lost. A *inner
-					// embed is only settable when this context is
-					// reachable by the cursor's pre-allocation walk.
+					// is flattened by encoding/json unless a JSON tag
+					// names it, in which case encoding/json treats it
+					// as a named field and cannot set a *inner field.
 					ft := f.Type
-					for ft.Kind() == reflect.Pointer {
+					if ft.Kind() == reflect.Pointer {
+						if tagName != "" {
+							return false
+						}
 						ft = ft.Elem()
 					}
 					if ft.Kind() != reflect.Struct || (f.Type.Kind() == reflect.Pointer && !allocOK) || !keyRoundTripsSeen(ft, seen, allocOK) {
@@ -596,78 +597,9 @@ func keyRoundTripsSeen(t reflect.Type, seen map[roundTripSeen]bool, allocOK bool
 // does not allocate forever. Same unsafe-alias allocation as
 // qjson.queryFieldValue for DecodeQuery.
 func allocateEmbeddedPointers(v reflect.Value) {
-	allocateEmbeddedPointersSeen(v, map[reflect.Type]bool{})
-}
-
-func allocateEmbeddedPointersSeen(v reflect.Value, seen map[reflect.Type]bool) {
-	for v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			return
-		}
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct || !v.CanAddr() {
-		return
-	}
-	t := v.Type()
-	if hasMarshaler(t, reflect.PointerTo(t)) {
-		return // a custom Marshal/Unmarshal pair owns this value's form
-	}
-	if seen[t] {
-		return
-	}
-	seen[t] = true
-	defer delete(seen, t)
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if f.Tag.Get("json") == "-" {
-			continue
-		}
-		fv := v.Field(i)
-		if f.Anonymous {
-			ft := f.Type
-			if fv.Kind() == reflect.Pointer {
-				et := ft
-				for et.Kind() == reflect.Pointer {
-					et = et.Elem()
-				}
-				if et.Kind() != reflect.Struct {
-					continue
-				}
-				if fv.IsNil() {
-					if f.IsExported() {
-						continue // the decoder allocates exported embeds itself
-					}
-					nv := reflect.New(et)
-					switch {
-					case fv.CanSet():
-						fv.Set(nv)
-					case fv.CanAddr():
-						reflect.NewAt(ft, unsafe.Pointer(fv.UnsafeAddr())).Elem().Set(nv)
-					default:
-						continue
-					}
-				}
-				allocateEmbeddedPointersSeen(fv, seen)
-				continue
-			}
-			if ft.Kind() == reflect.Struct {
-				allocateEmbeddedPointersSeen(fv, seen)
-			}
-			continue
-		}
-		if !f.IsExported() {
-			continue
-		}
-		switch f.Type.Kind() {
-		case reflect.Struct:
-			allocateEmbeddedPointersSeen(fv, seen)
-		case reflect.Pointer:
-			if f.Type.Elem().Kind() == reflect.Struct && !fv.IsNil() {
-				allocateEmbeddedPointersSeen(fv, seen)
-			}
-		}
-	}
+	embedalloc.UnexportedEmbedPointers(v, func(t reflect.Type) bool {
+		return hasMarshaler(t, reflect.PointerTo(t))
+	})
 }
 
 // rowFields maps a lower-cased column name to the index path of its field, the

@@ -93,6 +93,9 @@ func Names(s *catalog.Schema, cfg Config) ([]TableName, error) {
 	if err := checkConfigNames(s, cfg); err != nil {
 		return nil, err
 	}
+	if err := checkNotNull(s, cfg.NotNull, cfg.Exclude); err != nil {
+		return nil, err
+	}
 	m := newMapper(s, cfg, func(string) {})
 	nm := newNamer(cfg)
 	exclude := m.exclude

@@ -354,3 +354,19 @@ func colsAndSelectExists() {
 	pgxexec.One[bool](nil, nil, q.SelectExists(Users, Users.ID.Eq(1)))          // fine
 	pgxexec.One[int64](nil, nil, q.SelectExists(Users, Users.ID.Eq(1)))         // want `V018 column exists: bool column`
 }
+
+type userIDAlias = qt.ID[userID]
+type orderIDAlias = qt.ID[orderID]
+
+func reviewAliasAndBranch(cond bool) {
+	pgxexec.One[userIDAlias](nil, nil, q.Select(uid).From(Users))  // fine
+	pgxexec.One[orderIDAlias](nil, nil, q.Select(uid).From(Users)) // want `V018`
+
+	sel := q.Select(Users.ID, Users.Email).From(Users)
+	if cond {
+		sel = sel.Limit(1)
+	} else {
+		sel = sel.FetchFirst(1)
+	}
+	pgxexec.One[UserRow](nil, nil, sel) // fine: exclusive branches do not collide in V013 and sel stays mapped
+}

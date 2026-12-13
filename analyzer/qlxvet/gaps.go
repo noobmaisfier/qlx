@@ -159,7 +159,7 @@ func (c *checker) singleInit(obj types.Object) ast.Expr {
 // ---------------------------------------------------------------------------
 
 func (c *checker) gapLit(lit *ast.CompositeLit) {
-	n, ok := c.pass.TypesInfo.TypeOf(lit).(*types.Named)
+	n, ok := types.Unalias(c.pass.TypesInfo.TypeOf(lit)).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != qlxPath {
 		return
 	}
@@ -458,7 +458,7 @@ func (c *checker) jsonPassing(fn *types.Func, root *ast.CallExpr, links []link, 
 }
 
 func isNamed(t types.Type, name string) bool {
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == qlxPath && n.Obj().Name() == name
 }
 
@@ -598,28 +598,9 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 	if tbl == nil {
 		return // alias or subquery: not resolvable
 	}
-	// colBase is the column under subscript builder calls:
-	// Users.Tags.At(1) is Users.Tags.
-	colBase := func(col ast.Expr) ast.Expr {
-		for {
-			call, ok := ast.Unparen(col).(*ast.CallExpr)
-			if !ok {
-				return ast.Unparen(col)
-			}
-			sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-			if !ok {
-				return ast.Unparen(col)
-			}
-			switch sel.Sel.Name {
-			case "At", "Slice":
-				col = sel.X
-			default:
-				return ast.Unparen(col)
-			}
-		}
-	}
 	colTable := func(col ast.Expr) types.Object {
-		if s, ok := colBase(col).(*ast.SelectorExpr); ok {
+		base, _ := unwrapSubscript(col)
+		if s, ok := base.(*ast.SelectorExpr); ok {
 			return c.tableVar(s.X)
 		}
 		return nil

@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unsafe"
+
+	"github.com/noobmaisfier/qlx/internal/embedalloc"
 )
 
 // Strict decoding of values wrapped by a type with its own UnmarshalJSON.
@@ -163,81 +164,7 @@ func allocateUnexportedEmbedPointers(dst any) {
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return
 	}
-	if opaque(rv.Type().Elem()) {
-		return // a custom UnmarshalJSON owns the destination's fields
-	}
-	allocateEmbedPointersSeen(rv.Elem(), map[reflect.Type]bool{})
-}
-
-func allocateEmbedPointersSeen(v reflect.Value, seen map[reflect.Type]bool) {
-	for v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			return
-		}
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct || !v.CanAddr() {
-		return
-	}
-	t := v.Type()
-	if seen[t] {
-		return
-	}
-	seen[t] = true
-	defer delete(seen, t)
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if f.Tag.Get("json") == "-" {
-			continue
-		}
-		fv := v.Field(i)
-		if f.Anonymous {
-			et := f.Type
-			for et.Kind() == reflect.Pointer {
-				et = et.Elem()
-			}
-			if et.Kind() != reflect.Struct {
-				continue
-			}
-			if f.Type.Kind() == reflect.Pointer {
-				if fv.IsNil() {
-					if f.IsExported() {
-						continue
-					}
-					nv := reflect.New(et)
-					switch {
-					case fv.CanSet():
-						fv.Set(nv)
-					case fv.CanAddr():
-						reflect.NewAt(f.Type, unsafe.Pointer(fv.UnsafeAddr())).Elem().Set(nv)
-					default:
-						continue
-					}
-				}
-				if !opaque(et) {
-					allocateEmbedPointersSeen(fv, seen)
-				}
-				continue
-			}
-			if !opaque(et) {
-				allocateEmbedPointersSeen(fv, seen)
-			}
-			continue
-		}
-		if !f.IsExported() {
-			continue
-		}
-		switch f.Type.Kind() {
-		case reflect.Struct:
-			if !opaque(f.Type) {
-				allocateEmbedPointersSeen(fv, seen)
-			}
-		case reflect.Pointer:
-			if f.Type.Elem().Kind() == reflect.Struct && !fv.IsNil() && !opaque(f.Type.Elem()) {
-				allocateEmbedPointersSeen(fv, seen)
-			}
-		}
-	}
+	embedalloc.UnexportedEmbedPointers(rv.Elem(), opaque)
 }
 
 // walk returns the path of the first unknown key under raw, if any.

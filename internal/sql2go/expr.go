@@ -287,10 +287,8 @@ func (c *conv) aExpr(f map[string]any) (val, error) {
 			// AggExpr has no In method (and is not an Operand).
 			return val{}, c.unsupported(f, "IN on an aggregate or predicate", "")
 		}
-		if l.col == nil && !l.bare {
-			// A bare Expr[T] (a subscript read, COALESCE/CAST/CASE
-			// result, EXCLUDED) has In: it is defined on Expr[T].
-			return val{}, c.unsupported(f, "IN on a computed expression", "")
+		if l.lit != nil || l.goT == "" {
+			return val{}, c.unsupported(f, "IN on a literal or untyped expression", "")
 		}
 		var vs []string
 		for _, it := range items(f["rexpr"]) {
@@ -555,12 +553,11 @@ func (c *conv) coalesce(f map[string]any) (val, error) {
 		return val{}, err
 	}
 	in, nullable := inner(a.goT)
-	if !nullable || a.aggOrPred() || (a.col == nil && !a.bare) {
-		// A bare nullable Expr[qt.Null[T]] (a subscript read such as
-		// tags[1], a CAST/CASE result, an EXCLUDED column) is an
-		// Operand[qt.Null[T]] like a nullable column is, so Coalesce
-		// compiles on it; an aggregate is not an Operand at all.
-		return val{}, c.unsupported(f, "COALESCE of a non-nullable or computed value", "")
+	if !nullable || a.aggOrPred() || a.lit != nil {
+		// Any nullable Operand[qt.Null[T]] (column, bare Expr[qt.Null[T]],
+		// or computed family expression such as Lower/Length) works with
+		// Coalesce; aggregates, predicates, and literals are not Operands.
+		return val{}, c.unsupported(f, "COALESCE of a non-nullable or non-operand value", "")
 	}
 	q := c.o.Q
 	// Every Coalesce form returns a bare Expr[T]: Eq/Ne/... compile on
@@ -831,7 +828,7 @@ func (c *conv) caseExpr(f map[string]any) (val, error) {
 				// wraps it as Expr[qt.Null[T]], which is.
 				return fmt.Sprintf("%s.Val(qt.None[%s]())", q, et), false, nil
 			}
-			code, err := c.litCode(rv.lit, resultT, at)
+			code, err := c.litCodeFam(rv.lit, resultT, fam, at)
 			return code, true, err
 		}
 		return rv.code, false, nil

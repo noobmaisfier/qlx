@@ -1755,3 +1755,88 @@ func TestElemFamExtended(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewFixesEmission(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "birthday", Field: "Birthday", Family: "date", GoType: "CustomDate"},
+		codegen.ColumnName{SQL: "nullable_tags", Field: "NullableTags", Family: "array", GoType: "[]qt.Null[string]"},
+	)
+	cw, cs, _ := caseHelpers()
+
+	// 1. CASE branch with a string literal checks the column family via litCodeFam:
+	// even with a named Go type sql2go cannot classify by name, fam="date" refuses it.
+	cond := op("=", col("tier"), sval("pro"))
+	caseStmt := m{"SelectStmt": m{
+		"targetList": []any{target(cs([]any{cw(cond, sval("2025-01-01"))}, col("birthday")), "b")},
+		"fromClause": []any{rv("users", "")},
+	}}
+	if _, err := Convert(tree(caseStmt), sch, Options{}); err == nil || !strings.Contains(err.Error(), "CustomDate") {
+		t.Errorf("CASE custom date-family literal = %v, want Unsupported mentioning CustomDate", err)
+	}
+
+	// 2. Schema-qualified excluded (e.g. public.excluded.tier) is not resolved as EXCLUDED.
+	ins := m{"InsertStmt": m{
+		"relation": flat(rv("users", "")),
+		"cols":     []any{m{"ResTarget": m{"name": "email"}}},
+		"selectStmt": m{"SelectStmt": m{
+			"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}},
+		}},
+		"onConflictClause": m{
+			"action": "ONCONFLICT_UPDATE",
+			"infer":  m{"indexElems": []any{m{"IndexElem": m{"name": "email"}}}},
+			"targetList": []any{m{"ResTarget": m{
+				"name": "tier",
+				"val":  col("public", "excluded", "tier"),
+			}}},
+		},
+	}}
+	if _, err := Convert(tree(ins), sch, Options{}); err == nil {
+		t.Error("public.excluded.tier resolved as EXCLUDED; expected unsupported error")
+	}
+
+	// 3. []qt.Null[string] subscript produces qt.Null[qt.Null[string]] literals wrapped twice.
+	elem := m{"A_Indirection": m{
+		"arg":         col("nullable_tags"),
+		"indirection": []any{m{"A_Indices": m{"uidx": ival(1)}}},
+	}}
+	inNullArr := m{"SelectStmt": m{
+		"targetList": []any{target(col("id"), "")},
+		"fromClause": []any{rv("users", "")},
+		"whereClause": m{"A_Expr": m{
+			"kind":  "AEXPR_IN",
+			"name":  []any{s("=")},
+			"lexpr": elem,
+			"rexpr": m{"List": m{"items": []any{sval("x")}}},
+		}},
+	}}
+	r, err := Convert(tree(inNullArr), sch, Options{})
+	if err != nil {
+		t.Fatalf("[]qt.Null[string] subscript IN: %v", err)
+	}
+	if w := `Users.NullableTags.At(1).Expr().In(qt.Some[qt.Null[string]](qt.Some[string]("x")))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("[]qt.Null[string] subscript IN:\n%s\nlacks %s", r.Code, w)
+	}
+
+	// 4. Computed family expression (Lower) works in IN and COALESCE.
+	lowerNick := fn("lower", col("nickname"))
+	computed := m{"SelectStmt": m{
+		"targetList": []any{target(coalesce2(lowerNick, sval("fallback")), "e")},
+		"fromClause": []any{rv("users", "")},
+		"whereClause": m{"A_Expr": m{
+			"kind":  "AEXPR_IN",
+			"name":  []any{s("=")},
+			"lexpr": lowerNick,
+			"rexpr": m{"List": m{"items": []any{sval("a"), sval("b")}}},
+		}},
+	}}
+	r, err = Convert(tree(computed), sch, Options{})
+	if err != nil {
+		t.Fatalf("computed IN / COALESCE: %v", err)
+	}
+	for _, w := range []string{`q.Coalesce(Users.Nickname.Lower(), "fallback")`, `Users.Nickname.Lower().In(qt.Some[string]("a"), qt.Some[string]("b"))`} {
+		if !strings.Contains(norm(r.Code), w) {
+			t.Errorf("computed IN / COALESCE:\n%s\nlacks %s", r.Code, w)
+		}
+	}
+}

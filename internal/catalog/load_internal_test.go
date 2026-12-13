@@ -341,6 +341,54 @@ func TestFuncDrift(t *testing.T) {
 	if drift := FuncDrift(base(), resig); len(drift) != 2 {
 		t.Errorf("resignatured function drift = %v, want missing+added entries", drift)
 	}
+
+	// Coexisting g(int4, OUT text) and g(int4, text) have the same AllArgTypes
+	// but distinct PostgreSQL overload identities (ArgTypes): neither may
+	// overwrite the other, and changing OUT parameter types still reports drift.
+	overloads := func() *Schema {
+		return &Schema{
+			Types: []Type{
+				{OID: 20, Schema: "pg_catalog", Name: "int4"},
+				{OID: 25, Schema: "pg_catalog", Name: "text"},
+			},
+			Funcs: []Func{
+				{
+					Schema: "app", Name: "g", Kind: "f",
+					ArgTypes: []uint32{20}, AllArgTypes: []uint32{20, 25}, ArgModes: []string{"i", "o"},
+					ReturnType: 25, Volatility: "i",
+				},
+				{
+					Schema: "app", Name: "g", Kind: "f",
+					ArgTypes: []uint32{20, 25}, AllArgTypes: []uint32{20, 25}, ArgModes: []string{"i", "i"},
+					ReturnType: 25, Volatility: "i",
+				},
+			},
+		}
+	}
+	if drift := FuncDrift(overloads(), overloads()); len(drift) != 0 {
+		t.Errorf("coexisting IN vs OUT overloads drift = %v, want none", drift)
+	}
+	outChanged := overloads()
+	outChanged.Funcs[0].AllArgTypes = []uint32{20, 20}
+	if drift := FuncDrift(overloads(), outChanged); len(drift) != 1 || !strings.Contains(drift[0], "app.g") {
+		t.Errorf("OUT parameter change drift = %v, want one app.g entry", drift)
+	}
+
+	// Schema.Normalize orders functions with FingerprintKey rather than raw "schema.name".
+	dotted := &Schema{
+		Funcs: []Func{
+			{Schema: "a.b", Name: "c"},
+			{Schema: "a", Name: "b.c"},
+		},
+	}
+	altOrder := &Schema{
+		Funcs: []Func{dotted.Funcs[1], dotted.Funcs[0]},
+	}
+	dotted.Normalize()
+	altOrder.Normalize()
+	if dotted.Funcs[0].Schema != altOrder.Funcs[0].Schema || dotted.Funcs[0].Name != altOrder.Funcs[0].Name {
+		t.Errorf("Normalize order unstable across permutations: %+v vs %+v", dotted.Funcs, altOrder.Funcs)
+	}
 }
 
 // parseEnumNames reads the hex-encoded (schema, typname) rows of

@@ -54,13 +54,14 @@ func Diff(old, cur *Ledger) string {
 
 	oo := map[string]Op{}
 	for _, o := range old.Ops {
-		oo[o.Sig()] = o
+		oo[o.shapeKey()] = o
 	}
 	co := map[string]bool{}
 	var oadd, orem, ochanged []string
 	for _, o := range cur.Ops {
-		co[o.Sig()] = true
-		oldOp, ok := oo[o.Sig()]
+		k := o.shapeKey()
+		co[k] = true
+		oldOp, ok := oo[k]
 		switch {
 		case !ok:
 			oadd = append(oadd, strings.TrimSpace(o.Sig())+" → "+o.Ret)
@@ -70,8 +71,8 @@ func Diff(old, cur *Ledger) string {
 			}
 		}
 	}
-	for _, o := range old.Ops {
-		if !co[o.Sig()] {
+	for k, o := range oo {
+		if !co[k] {
 			orem = append(orem, strings.TrimSpace(o.Sig()))
 		}
 	}
@@ -79,25 +80,26 @@ func Diff(old, cur *Ledger) string {
 	section("Operators removed", orem)
 	section("Operators changed", ochanged)
 
-	oc := map[string]string{}
+	oc := map[string]Cast{}
 	for _, c := range old.Casts {
-		oc[c.Sig()] = c.Context
+		oc[c.shapeKey()] = c
 	}
 	cc := map[string]bool{}
 	var cadd, crem, cctx []string
 	for _, c := range cur.Casts {
-		cc[c.Sig()] = true
-		ctx, ok := oc[c.Sig()]
+		k := c.shapeKey()
+		cc[k] = true
+		oldCast, ok := oc[k]
 		switch {
 		case !ok:
 			cadd = append(cadd, c.Sig()+" ("+c.Context+")")
-		case ctx != c.Context:
-			cctx = append(cctx, fmt.Sprintf("%s: %s → %s", c.Sig(), ctx, c.Context))
+		case oldCast.Context != c.Context:
+			cctx = append(cctx, fmt.Sprintf("%s: %s → %s", c.Sig(), oldCast.Context, c.Context))
 		}
 	}
-	for s := range oc {
-		if !cc[s] {
-			crem = append(crem, s)
+	for k, c := range oc {
+		if !cc[k] {
+			crem = append(crem, c.Sig())
 		}
 	}
 	section("Casts added", cadd)

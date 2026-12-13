@@ -253,10 +253,6 @@ func FuncDrift(lock, live *Schema) []string {
 			fmt.Fprintf(b, "%d:%s;", len(v), v)
 		}
 		for _, f := range s.Funcs {
-			argOIDs := f.AllArgTypes
-			if len(argOIDs) == 0 {
-				argOIDs = f.ArgTypes
-			}
 			typeName := func(oid uint32) string {
 				if oid == 0 {
 					return ""
@@ -266,10 +262,21 @@ func FuncDrift(lock, live *Schema) []string {
 				}
 				return fmt.Sprintf("#%d", oid)
 			}
+			// PostgreSQL identifies overloads by (schema, name, proargtypes),
+			// i.e. IN/INOUT/VARIADIC arguments (ArgTypes), never AllArgTypes
+			// (which includes OUT/TABLE parameters). Two overloads such as
+			// g(int, OUT text) and g(int, text) coexist and must not
+			// collide on id; AllArgTypes and ArgModes stay in body so any
+			// change to OUT/TABLE parameters is still reported as changed.
 			var id, body strings.Builder
 			lp(&id, FingerprintKey(f.Schema, f.Name))
-			for _, oid := range argOIDs {
+			lp(&id, fmt.Sprintf("%d", len(f.ArgTypes)))
+			for _, oid := range f.ArgTypes {
 				lp(&id, typeName(oid))
+			}
+			argOIDs := f.AllArgTypes
+			if len(argOIDs) == 0 {
+				argOIDs = f.ArgTypes
 			}
 			lp(&body, f.Kind)
 			lp(&body, typeName(f.ReturnType))
@@ -342,8 +349,8 @@ func (s *Schema) Normalize() {
 	sort.Slice(s.Enums, func(i, j int) bool { return s.Enums[i].TypeOID < s.Enums[j].TypeOID })
 	sort.Slice(s.Funcs, func(i, j int) bool {
 		a, b := s.Funcs[i], s.Funcs[j]
-		ka := fmt.Sprintf("%s.%s.%v", a.Schema, a.Name, a.ArgTypes)
-		kb := fmt.Sprintf("%s.%s.%v", b.Schema, b.Name, b.ArgTypes)
+		ka := fmt.Sprintf("%s.%v", FingerprintKey(a.Schema, a.Name), a.ArgTypes)
+		kb := fmt.Sprintf("%s.%v", FingerprintKey(b.Schema, b.Name), b.ArgTypes)
 		return ka < kb
 	})
 }

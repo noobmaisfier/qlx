@@ -266,6 +266,9 @@ func TestKeyRoundTrips(t *testing.T) {
 		{"JSON pair", reflect.TypeFor[jsonPair](), true},
 		{"text pair", reflect.TypeFor[textPair](), true},
 		{"value UnmarshalJSON pair", reflect.TypeFor[jsonValueUnmarshalPair](), false},
+		{"tagged unexported pointer embed", reflect.TypeFor[struct {
+			*hiddenEmbed `json:"sub"`
+		}](), false},
 	}
 	for _, c := range cases {
 		if got := keyRoundTrips(c.typ); got != c.want {

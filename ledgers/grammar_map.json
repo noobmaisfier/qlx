@@ -710,7 +710,7 @@
     },
     "c_expr: columnref": {
       "status": "supported",
-      "symbol": "table column symbols; parenthesisation is automatic"
+      "symbol": "table column symbols; parenthesisation is automatic; an array subscript reads via ArrayCol.At(i).Expr() / Slice(from, to).Expr()"
     },
     "c_expr: explicit_row": {
       "status": "supported",

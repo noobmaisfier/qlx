@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 // A text-only type must refuse the binary format everywhere: pgx.CopyFrom
@@ -28,6 +30,10 @@ func TestTextOnlyCodecRefusesBinary(t *testing.T) {
 	// NULL has no format: the refusal keeps writing it as NULL.
 	if b, err := p.Encode(pgtype.Text{}, nil); err != nil || b != nil {
 		t.Errorf("PlanEncode binary NULL = %v, %v, want nil, nil", b, err)
+	}
+	// Typed nil pointers must also encode as NULL without dereferencing/panicking.
+	if b, err := p.Encode((*qt.Null[string])(nil), nil); err != nil || b != nil {
+		t.Errorf("PlanEncode typed nil pointer = %v, %v, want nil, nil", b, err)
 	}
 	sp := c.PlanScan(m, moneyOID, pgtype.BinaryFormatCode, new(string))
 	if sp == nil {

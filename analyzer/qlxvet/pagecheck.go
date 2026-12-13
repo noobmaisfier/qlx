@@ -225,24 +225,7 @@ func (c *checker) pageBase(arg ast.Expr, entry string) {
 
 // anyCallee is callee without the restriction to package qlx.
 func (c *checker) anyCallee(call *ast.CallExpr) *types.Func {
-	var id *ast.Ident
-	switch f := ast.Unparen(call.Fun).(type) {
-	case *ast.SelectorExpr:
-		id = f.Sel
-	case *ast.Ident:
-		id = f
-	case *ast.IndexExpr:
-		switch x := f.X.(type) {
-		case *ast.SelectorExpr:
-			id = x.Sel
-		case *ast.Ident:
-			id = x
-		}
-	case *ast.IndexListExpr:
-		if s, ok := f.X.(*ast.SelectorExpr); ok {
-			id = s.Sel
-		}
-	}
+	id := callIdent(call)
 	if id == nil {
 		return nil
 	}

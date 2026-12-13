@@ -196,6 +196,18 @@ type assignTarget struct {
 	cond bool // conditional ToIf: presence at run time is not certain
 }
 
+// parentCall returns the enclosing CallExpr in stack, skipping ParenExprs.
+func parentCall(stack []ast.Node) (*ast.CallExpr, bool) {
+	for i := len(stack) - 2; i >= 0; i-- {
+		if _, ok := stack[i].(*ast.ParenExpr); ok {
+			continue
+		}
+		c, ok := stack[i].(*ast.CallExpr)
+		return c, ok
+	}
+	return nil, false
+}
+
 // isQtOfCall reports whether e is a qt.Of(...) call: the option it builds
 // is certainly set, so a ToIf over it is an unconditional assignment.
 // (callee() only resolves the qlx package, so resolve qt directly.)
@@ -204,23 +216,7 @@ func (c *checker) isQtOfCall(e ast.Expr) bool {
 	if !ok || len(call.Args) != 1 {
 		return false
 	}
-	var id *ast.Ident
-	switch f := ast.Unparen(call.Fun).(type) {
-	case *ast.SelectorExpr:
-		id = f.Sel
-	case *ast.Ident:
-		id = f
-	case *ast.IndexExpr:
-		if s, ok := ast.Unparen(f.X).(*ast.SelectorExpr); ok {
-			id = s.Sel
-		} else if id2, ok := ast.Unparen(f.X).(*ast.Ident); ok {
-			id = id2
-		}
-	case *ast.IndexListExpr:
-		if s, ok := ast.Unparen(f.X).(*ast.SelectorExpr); ok {
-			id = s.Sel
-		}
-	}
+	id := callIdent(call)
 	if id == nil || id.Name != "Of" {
 		return false
 	}
@@ -257,21 +253,30 @@ func (c *checker) assignTargets(args []ast.Expr) (ts []assignTarget, all bool) {
 	return ts, all
 }
 
+// unwrapSubscript unwraps At/Slice subscript calls from a column expression.
+func unwrapSubscript(e ast.Expr) (ast.Expr, bool) {
+	sub := false
+	cur := ast.Unparen(e)
+	for {
+		call, ok := cur.(*ast.CallExpr)
+		if !ok {
+			return cur, sub
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok || (sel.Sel.Name != "At" && sel.Sel.Name != "Slice") {
+			return cur, sub
+		}
+		sub = true
+		cur = ast.Unparen(sel.X)
+	}
+}
+
 // assignCol reduces an assignment target to its column expression: the base
 // column of a subscript chain (Users.Tags.At(1), Users.Tags.Slice(1, 2)), and
 // whether it is subscripted.
 func assignCol(e ast.Expr) (string, bool) {
-	e = ast.Unparen(e)
-	if call, ok := e.(*ast.CallExpr); ok {
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			switch sel.Sel.Name {
-			case "At", "Slice":
-				col, _ := assignCol(sel.X)
-				return col, true
-			}
-		}
-	}
-	return types.ExprString(e), false
+	base, sub := unwrapSubscript(e)
+	return types.ExprString(base), sub
 }
 
 // firstAssignConflict is PostgreSQL's "multiple assignments to same column":
@@ -359,6 +364,26 @@ func sameSet(a, b []string) bool {
 // outWidth is the number of columns a query expression produces, when it is
 // written as Select(a, b, ...) or a set operation over such selects.
 func (c *checker) outWidth(e ast.Expr) (int, bool) {
+	return c.outWidthDepth(e, 0)
+}
+
+func (c *checker) outWidthDepth(e ast.Expr, depth int) (int, bool) {
+	if depth > 4 || e == nil {
+		return 0, false
+	}
+	qc := c.resolveQueryExpr(e, 0)
+	if qc.kind == "SelectExists" {
+		return 1, true
+	}
+	if qc.kind == "Select" && qc.root != nil {
+		if spread(qc.root) {
+			if args, ok := c.resolveColsSelect(qc.root); ok {
+				return len(args), true
+			}
+			return 0, false
+		}
+		return len(qc.root.Args), true
+	}
 	call, ok := ast.Unparen(e).(*ast.CallExpr)
 	if !ok {
 		return 0, false
@@ -366,19 +391,9 @@ func (c *checker) outWidth(e ast.Expr) (int, bool) {
 	root, _ := chain(call)
 	fn := c.callee(root)
 	switch {
-	case isFunc(fn, "Select"):
-		if spread(root) {
-			if args, ok := c.resolveColsSelect(root); ok {
-				return len(args), true
-			}
-			return 0, false
-		}
-		return len(root.Args), true
-	case isFunc(fn, "SelectExists"):
-		return 1, true
 	case isFunc(fn, "Union"), isFunc(fn, "Intersect"), isFunc(fn, "Except"):
 		if len(root.Args) == 2 && !spread(root) {
-			return c.outWidth(root.Args[0])
+			return c.outWidthDepth(root.Args[0], depth+1)
 		}
 	}
 	return 0, false
@@ -413,8 +428,15 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 	if qc.root == nil {
 		// The head of the chain is not visible: only contradictions among
 		// the visible links can be judged, never a missing part.
-		if qc.kind == "Select" {
+		switch qc.kind {
+		case "Select":
 			c.shapeSelectLinksOnly(qc.links)
+		case "Update":
+			c.shapeUpdate(nil, qc.links, false)
+		case "InsertInto":
+			c.shapeInsertLinksOnly(qc.links, false)
+		case "Merge":
+			c.shapeMerge(nil, qc.links, false)
 		}
 		return
 	}
@@ -621,12 +643,14 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 		// expressions position by position, not as a set:
 		// DISTINCT ON (a, b) ORDER BY b, a is rejected by the server.
 		var want []key
-		for _, a := range on[0].call.Args {
-			t, n, ok := c.plainColumn(a)
-			if !ok {
-				return
+		for _, l := range on {
+			for _, a := range l.call.Args {
+				t, n, ok := c.plainColumn(a)
+				if !ok {
+					return
+				}
+				want = append(want, key{t, n})
 			}
-			want = append(want, key{t, n})
 		}
 		if len(order) < len(want) {
 			c.report(on[0].call, "V029", "DISTINCT ON expressions must match the leading ORDER BY expressions, but the ORDER BY list is shorter than the DISTINCT ON list")
@@ -713,7 +737,7 @@ func (c *checker) groupCoverage(root *ast.CallExpr, links []link) {
 // Render only rejects the ungrouped column when it has one, and an unknown
 // table (no fact) is never reported.
 func (c *checker) hasPK(v types.Object) bool {
-	n, ok := v.Type().(*types.Named)
+	n, ok := types.Unalias(v.Type()).(*types.Named)
 	if !ok {
 		return false
 	}
@@ -736,11 +760,17 @@ func (c *checker) shapeUpdate(root *ast.CallExpr, links []link, complete bool) {
 			keys = append(keys, k...)
 		}
 	}
-	if complete && !has {
+	if complete && root != nil && !has {
 		c.report(root, "V012", "UPDATE has no assignment: call Set or SetPatch with at least one field")
 	}
 	if d := firstAssignConflict(keys); d != "" {
-		c.report(root, "V013", "column "+d+" is assigned twice in this UPDATE")
+		at := ast.Node(root)
+		if at == nil && len(links) > 0 {
+			at = links[0].call
+		}
+		if at != nil {
+			c.report(at, "V013", "column "+d+" is assigned twice in this UPDATE")
+		}
 	}
 }
 
@@ -799,16 +829,16 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 				rows = true
 			}
 			k, all := c.assignTargets(l.call.Args)
-			if d := firstAssignConflict(k); d != "" {
-				c.report(l.call, "V013", "column "+d+" is assigned twice in this row")
-			}
-			if d := firstSubscript(k); d != "" {
-				c.report(l.call, "V013", "column "+d+" is assigned by subscript in an INSERT row: assign the whole column")
-			}
 			if !all || spread(l.call) {
 				rowKeysKnown = false
 			}
-			rowKeys = append(rowKeys, targetCols(k))
+			var ucols []string
+			for _, t := range k {
+				if !t.cond {
+					ucols = append(ucols, t.col)
+				}
+			}
+			rowKeys = append(rowKeys, ucols)
 		case "Values":
 			if !noArgs(l.call) {
 				rows = true
@@ -833,7 +863,13 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 					valsKnown = false
 					break
 				}
-				valsKeys = append(valsKeys, targetCols(k))
+				var ucols []string
+				for _, t := range k {
+					if !t.cond {
+						ucols = append(ucols, t.col)
+					}
+				}
+				valsKeys = append(valsKeys, ucols)
 			}
 			if valsKnown {
 				rowKeys = append(rowKeys, valsKeys...)
@@ -882,8 +918,20 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			}
 		}
 	}
+	c.shapeInsertLinksOnly(links, complete)
+}
+
+func (c *checker) shapeInsertLinksOnly(links []link, complete bool) {
 	for i, l := range links {
 		switch l.name {
+		case "Row":
+			k, _ := c.assignTargets(l.call.Args)
+			if d := firstAssignConflict(k); d != "" {
+				c.report(l.call, "V013", "column "+d+" is assigned twice in this row")
+			}
+			if d := firstSubscript(k); d != "" {
+				c.report(l.call, "V013", "column "+d+" is assigned by subscript in an INSERT row: assign the whole column")
+			}
 		case "OnConflict":
 			if noArgs(l.call) && i+1 < len(links) {
 				switch links[i+1].name {
@@ -1016,18 +1064,22 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 		if d := firstAssignConflict(k); d != "" {
 			c.report(call, "V013", "column "+d+" is assigned twice in this row")
 		}
-		if d := firstSubscript(k); d != "" {
-			c.report(call, "V013", "column "+d+" is assigned by subscript in RowValues: assign the whole column")
-		}
-		inSetPatch := false
-		if len(stack) >= 2 {
-			if parent, ok := stack[len(stack)-2].(*ast.CallExpr); ok {
+		u := c.rowUseOf(call)
+		inSetPatch := u.inSetPatch && u.insertMaxRows == 0 && !u.outside
+		if !inSetPatch {
+			if parent, ok := parentCall(stack); ok {
 				if pfn := c.callee(parent); pfn != nil && pfn.Name() == "SetPatch" {
 					inSetPatch = true
 				}
 			}
 		}
-		if !inSetPatch && c.hasAssign(call.Args, "ToIf") {
+		if !inSetPatch {
+			if d := firstSubscript(k); d != "" {
+				c.report(call, "V013", "column "+d+" is assigned by subscript in RowValues: assign the whole column")
+			}
+		}
+		singleInsert := u.insertMaxRows == 1 && !u.inSetPatch && !u.outside
+		if !inSetPatch && !singleInsert && c.hasAssign(call.Args, "ToIf") {
 			c.report(call, "V013", "ToIf can leave a column out of one row and not of another, and rows of one INSERT must assign the same columns: use ToOrDefault")
 		}
 	case isFunc(fn, "Union"), isFunc(fn, "Intersect"), isFunc(fn, "Except"):

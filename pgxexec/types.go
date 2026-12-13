@@ -70,6 +70,11 @@ type refusedEncode struct{ oid uint32 }
 func (p refusedEncode) Encode(value any, buf []byte) ([]byte, error) {
 	// NULL has no format: keep what the driver.Valuer fallback did for a
 	// NULL wrapper (qt.Null, pgtype.Text, ...), so only actual values fail.
+	// Guard typed-nil pointers before calling Value() (e.g. (*qt.Null[T])(nil)
+	// has a value-receiver Value() that would dereference nil).
+	if value == nil || isTypedNilPointer(value) {
+		return nil, nil
+	}
 	if v, ok := value.(driver.Valuer); ok {
 		if dv, err := v.Value(); err == nil && dv == nil {
 			return nil, nil

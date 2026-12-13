@@ -112,6 +112,18 @@ func (f Fn) mergeKey() string {
 	return b.String()
 }
 
+// shapeKey is an operator's injective Diff identity: name and left/right
+// operand types encoded with lengths so distinct signatures never collide,
+// while leaving Schema out so opDelta still reports an operator's schema
+// change as changed rather than removed+added.
+func (o Op) shapeKey() string {
+	var b strings.Builder
+	for _, s := range []string{o.Name, o.Left, o.Right} {
+		fmt.Fprintf(&b, "%d:%s", len(s), s)
+	}
+	return b.String()
+}
+
 // mergeKey is an operator's Merge identity: its name, left and right types
 // encoded separately (not via the space-joined Sig(), whose parts could
 // shift into each other) plus the result type, implementing function and
@@ -120,6 +132,16 @@ func (f Fn) mergeKey() string {
 func (o Op) mergeKey() string {
 	var b strings.Builder
 	for _, s := range []string{o.Name, o.Left, o.Right, o.Ret, o.Proc, normSchema(o.Schema)} {
+		fmt.Fprintf(&b, "%d:%s", len(s), s)
+	}
+	return b.String()
+}
+
+// shapeKey is a cast's injective Diff identity (source and target types
+// encoded separately).
+func (c Cast) shapeKey() string {
+	var b strings.Builder
+	for _, s := range []string{c.From, c.To} {
 		fmt.Fprintf(&b, "%d:%s", len(s), s)
 	}
 	return b.String()

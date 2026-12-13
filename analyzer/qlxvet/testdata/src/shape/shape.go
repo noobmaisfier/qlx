@@ -306,3 +306,26 @@ func checkpointSpread(opts []q.CheckpointOption) {
 	use(q.Checkpoint(q.CheckpointFast)) // want `V009 Checkpoint options requires PostgreSQL 19`
 	use(q.Checkpoint())                 // fine
 }
+
+func reviewRegressionShapes(cond bool, cl *pgxexec.Client) {
+	var tierOpt qt.Opt[string]
+
+	// SetPatch consumes a RowValues variable cleanly (ToIf + subscript allowed; V008 skipped).
+	patch := q.RowValues(tags.At(1).To("a"), Users.Tier.ToIf(tierOpt))
+	use(q.Update(Users).SetPatch(patch).Where(Users.ID.Eq(1)))
+
+	// Single-row InsertInto.Values accepts ToIf without V013.
+	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a"), Users.Tier.ToIf(tierOpt))))
+
+	// Chunks validates each row against target scope (V026) and required columns (V008).
+	use(q.InsertInto(Users).Chunks([]q.RowAssigner{q.RowValues(Orders.Total.To(1))}, 10)) // want `V026`
+	use(q.InsertInto(Users).Chunks([]q.RowAssigner{q.RowValues(Users.Tier.To("pro"))}, 10)) // want `V008 INSERT INTO users does not set required column\(s\) email`
+	_ = cl
+
+	// Multiple DistinctOn calls all contribute to the ORDER BY prefix check.
+	use(q.Select(Users.ID, Users.Email).From(Users).DistinctOn(Users.ID).DistinctOn(Users.Email).OrderBy(Users.ID.Asc())) // want `V029`
+
+	// Column-width mismatch follows a Select held in a variable.
+	oneCol := q.Select(Users.ID).From(Users)
+	use(q.InsertInto(Users).Columns(Users.Email, Users.Tier).FromQuery(oneCol)) // want `V013 INSERT names 2 columns but the query produces 1`
+}

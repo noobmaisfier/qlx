@@ -96,8 +96,14 @@ type checker struct {
 	selBad     map[types.Object]bool     // variables reassigned to something else, or whose address is taken
 	reassigned map[types.Object]bool
 	aliases    map[aliasKey]types.Object // one object per (table variable, alias literal)
-	funcDecls  map[types.Object]*ast.FuncDecl
-	valuesRows map[*ast.CallExpr]bool // RowValues calls used in an INSERT Values(...)
+	funcDecls   map[types.Object]*ast.FuncDecl
+	rowUses     map[*ast.CallExpr]rowUse // RowValues call-site classification
+}
+
+type rowUse struct {
+	insertMaxRows int  // max row count of any INSERT Values/Chunks using this RowValues
+	inSetPatch    bool // used in UpdateQuery.SetPatch(...)
+	outside       bool // used outside Values/Chunks/SetPatch
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -220,10 +226,13 @@ func isFunc(fn *types.Func, name string) bool {
 }
 
 func isQLXValue(t types.Type) bool {
-	if p, ok := t.(*types.Pointer); ok {
+	if t == nil {
+		return false
+	}
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = p.Elem()
 	}
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil {
 		return false
 	}
@@ -292,11 +301,19 @@ func (c *checker) file(f *ast.File) {
 }
 
 // outermost reports whether call is the last call of its method chain.
+// Parentheses wrapping call are transparent so `(q.Select(...)).LeftJoin(...)`
+// does not analyze the inner Select without its outer chain links.
 func outermost(call *ast.CallExpr, stack []ast.Node) bool {
-	if len(stack) >= 2 {
-		if sel, ok := stack[len(stack)-2].(*ast.SelectorExpr); ok && sel.X == ast.Expr(call) {
+	var cur ast.Expr = call
+	for i := len(stack) - 2; i >= 0; i-- {
+		if p, ok := stack[i].(*ast.ParenExpr); ok {
+			cur = p
+			continue
+		}
+		if sel, ok := stack[i].(*ast.SelectorExpr); ok && sel.X == cur {
 			return false
 		}
+		break
 	}
 	return true
 }
@@ -681,12 +698,14 @@ func (c *checker) tableVarDepth(e ast.Expr, depth int) types.Object {
 		// Users.Only() is Users with ONLY: the same table for scope checks.
 		// Users.TableSample(m) (and .Repeatable(seed) on it) samples the same
 		// table: follow those calls to their receiver too.
-		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && len(x.Args) <= 1 {
-			if sel.Sel.Name == "Only" && len(x.Args) == 0 {
-				return c.tableVarDepth(sel.X, depth+1)
-			}
-			if sel.Sel.Name == "TableSample" || sel.Sel.Name == "Repeatable" {
-				return c.tableVarDepth(sel.X, depth+1)
+		if fn := c.callee(x); fn != nil {
+			r := recvName(fn)
+			if (fn.Name() == "Only" && r == "TableRef" && len(x.Args) == 0) ||
+				(fn.Name() == "TableSample" && r != "" && len(x.Args) == 1) ||
+				(fn.Name() == "Repeatable" && r == "SampledTable" && len(x.Args) == 1) {
+				if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+					return c.tableVarDepth(sel.X, depth+1)
+				}
 			}
 		}
 		return nil
@@ -996,6 +1015,15 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, oute
 			if l.name == "Values" {
 				args = nil
 				for _, a := range l.call.Args {
+					if rv, ok := c.rowValuesCall(a, 0); ok {
+						args = append(args, rv.Args...)
+					} else {
+						args = append(args, a)
+					}
+				}
+			} else if l.name == "Chunks" && len(l.call.Args) > 0 {
+				args = nil
+				for _, a := range chunkElems(l.call.Args[0]) {
 					if rv, ok := c.rowValuesCall(a, 0); ok {
 						args = append(args, rv.Args...)
 					} else {
@@ -1463,8 +1491,11 @@ func (c *checker) isKnownTable(o types.Object) bool {
 	// table (var myUsers = fx.Users, var u = Users.Only()) is that table,
 	// not a symbol of its own: tableVarDepth resolves it, and should the
 	// object itself still surface, it is not identity-known.
+	if c.selReassigned(o) {
+		return false // a reassigned package variable has no single known identity
+	}
 	init := c.singleInit(o)
-	if init == nil && !c.selReassigned(o) {
+	if init == nil {
 		init = c.pkgVarInit(o)
 	}
 	if init != nil {
@@ -1484,7 +1515,7 @@ func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
 	if !ok {
 		return
 	}
-	named, ok := tv.Type.(*types.Named)
+	named, ok := types.Unalias(tv.Type).(*types.Named)
 	if !ok {
 		return
 	}
@@ -1505,60 +1536,120 @@ func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
 					c.checkRowRequired(rv, tf)
 				}
 			}
+		case "Chunks":
+			if len(l.call.Args) > 0 {
+				for _, a := range chunkElems(l.call.Args[0]) {
+					if rv, ok := c.rowValuesCall(a, 0); ok {
+						c.checkRowRequired(rv, tf)
+					}
+				}
+			}
 		}
 	}
 }
 
-// inValuesRows indexes the RowValues calls handed to an INSERT Values(...),
-// following variables assigned exactly once. Such a row is checked against
-// the INSERT target by requiredCheck and foreignTargets, so it must never
-// also be guessed standalone from the columns it names.
-func (c *checker) inValuesRows() map[*ast.CallExpr]bool {
-	if c.valuesRows != nil {
-		return c.valuesRows
-	}
-	c.valuesRows = map[*ast.CallExpr]bool{}
-	for _, f := range c.pass.Files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
+// rowUseOf classifies every RowValues call by how it is consumed across the
+// package (INSERT Values/Chunks, UpdateQuery.SetPatch, or standalone/other),
+// following variables assigned once.
+func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
+	if c.rowUses == nil {
+		c.rowUses = map[*ast.CallExpr]rowUse{}
+		handled := map[*ast.CallExpr]bool{}
+		markInsert := func(rv *ast.CallExpr, n int) {
+			u := c.rowUses[rv]
+			if n > u.insertMaxRows {
+				u.insertMaxRows = n
 			}
-			fn := c.callee(call)
-			if fn == nil || fn.Name() != "Values" || recvName(fn) != "InsertQuery" {
-				return true
+			c.rowUses[rv] = u
+		}
+		markDirect := func(e ast.Expr) {
+			if rv, ok := ast.Unparen(e).(*ast.CallExpr); ok && isFunc(c.callee(rv), "RowValues") {
+				handled[rv] = true
 			}
-			for _, a := range call.Args {
-				if rv, ok := c.rowValuesCall(a, 0); ok {
-					c.valuesRows[rv] = true
+		}
+		for _, f := range c.pass.Files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				cl, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
 				}
-			}
-			return true
-		})
+				fn := c.callee(cl)
+				if fn == nil {
+					return true
+				}
+				switch {
+				case fn.Name() == "Values" && recvName(fn) == "InsertQuery":
+					nrows := len(cl.Args)
+					if spread(cl) || nrows == 0 {
+						nrows = 2 // unknown/spread: treat conservatively as multi-row
+					}
+					for _, a := range cl.Args {
+						markDirect(a)
+						if rv, ok := c.rowValuesCall(a, 0); ok {
+							markInsert(rv, nrows)
+						}
+					}
+				case fn.Name() == "Chunks" && recvName(fn) == "InsertQuery" && len(cl.Args) > 0:
+					elems := chunkElems(cl.Args[0])
+					nrows := len(elems)
+					if _, isLit := ast.Unparen(cl.Args[0]).(*ast.CompositeLit); !isLit || nrows == 0 {
+						nrows = 2
+					}
+					for _, a := range elems {
+						markDirect(a)
+						if rv, ok := c.rowValuesCall(a, 0); ok {
+							markInsert(rv, nrows)
+						}
+					}
+				case fn.Name() == "SetPatch" && recvName(fn) == "UpdateQuery" && len(cl.Args) == 1:
+					markDirect(cl.Args[0])
+					if rv, ok := c.rowValuesCall(cl.Args[0], 0); ok {
+						u := c.rowUses[rv]
+						u.inSetPatch = true
+						c.rowUses[rv] = u
+					}
+				}
+				return true
+			})
+		}
+		for _, f := range c.pass.Files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				cl, ok := n.(*ast.CallExpr)
+				if !ok || !isFunc(c.callee(cl), "RowValues") || handled[cl] {
+					return true
+				}
+				// If cl is assigned to a single-init variable used only inside
+				// Values/Chunks/SetPatch, it is already recorded in c.rowUses and
+				// must not also be marked outside unless another use exists.
+				// Any direct call not handled above (e.g. passed to use() or a
+				// helper) marks outside.
+				u := c.rowUses[cl]
+				if u.insertMaxRows == 0 && !u.inSetPatch {
+					u.outside = true
+					c.rowUses[cl] = u
+				}
+				return true
+			})
+		}
 	}
-	return c.valuesRows
+	return c.rowUses[call]
 }
 
 // rowValuesRequiredCheck applies V008 to standalone qlx.RowValues(...) calls
 // when every assignment names a column of the same generated table (skipped
-// inside SetPatch, where partial updates are expected, and in INSERT
-// Values(...), where the target table is known).
+// for SetPatch, where partial updates are expected, and for INSERT
+// Values/Chunks, where the target table is known).
 func (c *checker) rowValuesRequiredCheck(call *ast.CallExpr, stack []ast.Node) {
 	if !isFunc(c.callee(call), "RowValues") || len(call.Args) == 0 || spread(call) {
 		return
 	}
-	if c.inValuesRows()[call] {
-		return // used in INSERT Values(...), possibly through a variable: the target is known there
+	u := c.rowUseOf(call)
+	if u.insertMaxRows > 0 || u.inSetPatch && !u.outside {
+		return
 	}
-	if len(stack) >= 2 {
-		if parent, ok := stack[len(stack)-2].(*ast.CallExpr); ok {
-			if pfn := c.callee(parent); pfn != nil && (pfn.Name() == "SetPatch" || pfn.Name() == "Values") {
-				// SetPatch: partial updates are expected. Values: the rows are
-				// assignments for the InsertInto target, checked by V026 (and
-				// the target's required columns by requiredCheck), not by
-				// guessing a table from the columns the row happens to name.
-				return
-			}
+	if parent, ok := parentCall(stack); ok {
+		if pfn := c.callee(parent); pfn != nil && (pfn.Name() == "SetPatch" || pfn.Name() == "Values") {
+			return
 		}
 	}
 	var tableType *types.Named
@@ -1579,7 +1670,7 @@ func (c *checker) rowValuesRequiredCheck(call *ast.CallExpr, stack []ast.Node) {
 		if !ok {
 			return
 		}
-		named, ok := tv.Type.(*types.Named)
+		named, ok := types.Unalias(tv.Type).(*types.Named)
 		if !ok {
 			return
 		}
@@ -1656,24 +1747,7 @@ func (c *checker) versionGate(call *ast.CallExpr) {
 	if len(c.targets) == 0 {
 		return
 	}
-	var id *ast.Ident
-	switch f := ast.Unparen(call.Fun).(type) {
-	case *ast.SelectorExpr:
-		id = f.Sel
-	case *ast.Ident:
-		id = f
-	case *ast.IndexExpr: // explicit instantiation: Uuidv7[uuid.UUID]()
-		switch x := f.X.(type) {
-		case *ast.SelectorExpr:
-			id = x.Sel
-		case *ast.Ident:
-			id = x
-		}
-	case *ast.IndexListExpr:
-		if s, ok := f.X.(*ast.SelectorExpr); ok {
-			id = s.Sel
-		}
-	}
+	id := callIdent(call)
 	if id == nil {
 		return
 	}

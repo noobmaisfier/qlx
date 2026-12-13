@@ -138,11 +138,26 @@ func checkConfigNames(s *catalog.Schema, cfg Config) error {
 	checkColumnEntry := func(what, e string) error {
 		qualified, bare := columnTargets(e)
 		targets := unionCols(qualified, bare)
-		// Refuse when a qualified reading exists and both readings
-		// together name more than one (relation, column) — including
-		// two columns of one relation. A bare-only match in several
-		// schemas is the documented bare meaning and passes.
-		if len(qualified) > 0 && len(targets) > 1 {
+		if len(targets) <= 1 {
+			return nil
+		}
+		// Refuse when a qualified reading exists (e.g. schema.table.col vs
+		// table.col with a dot in a name) OR when a bare entry matches
+		// different (table, column) pairs (e.g. public."a.b".c and
+		// public.a."b.c" in the same schema). A bare-only match of the
+		// exact same (table, column) across distinct schemas is the
+		// documented bare meaning and passes.
+		ambig := len(qualified) > 0
+		if !ambig {
+			first := targets[0]
+			for _, ct := range targets[1:] {
+				if ct.owner.table != first.owner.table || ct.column != first.column || ct.owner.schema == first.owner.schema {
+					ambig = true
+					break
+				}
+			}
+		}
+		if ambig {
 			hits := make([]string, 0, len(targets))
 			for _, ct := range targets {
 				hits = append(hits, ct.owner.String()+"."+ct.column)
@@ -293,8 +308,10 @@ func jsonColumnKind(s *catalog.Schema, oid uint32) (kind, typeName string) {
 	if !ok {
 		return "other", fmt.Sprintf("oid %d", oid)
 	}
+	seen := map[uint32]bool{}
 	// Follow domains to the type carrying the array/document shape.
-	for t.Kind == "d" && t.Base != 0 {
+	for t.Kind == "d" && t.Base != 0 && !seen[t.OID] {
+		seen[t.OID] = true
 		base, ok := s.TypeByOID(t.Base)
 		if !ok {
 			break
@@ -307,7 +324,9 @@ func jsonColumnKind(s *catalog.Schema, oid uint32) (kind, typeName string) {
 	}
 	if t.Category == "A" {
 		if e, ok := s.TypeByOID(t.Elem); ok {
-			for e.Kind == "d" && e.Base != 0 {
+			eseen := map[uint32]bool{}
+			for e.Kind == "d" && e.Base != 0 && !eseen[e.OID] {
+				eseen[e.OID] = true
 				b, ok := s.TypeByOID(e.Base)
 				if !ok {
 					break
@@ -348,12 +367,20 @@ func viewNotNull(s *catalog.Schema, entries []string) map[string]bool {
 	return out
 }
 
-// checkNotNull refuses a not_null entry that does not name a view column, so a
-// typo or a renamed column cannot leave a column nullable without notice.
-func checkNotNull(s *catalog.Schema, entries []string) error {
+// checkNotNull refuses a not_null entry that does not name a generated view
+// column, so a typo or a renamed column cannot leave a column nullable without
+// notice. Excluded views are skipped, matching json_types.
+func checkNotNull(s *catalog.Schema, entries, exclude []string) error {
+	excluded := map[string]bool{}
+	for _, e := range exclude {
+		excluded[e] = true
+	}
 	for _, e := range entries {
 		var viewCol, tableCol bool
 		for _, t := range s.Tables {
+			if excluded[t.Schema+"."+t.Name] || excluded[t.Name] {
+				continue
+			}
 			for _, c := range t.Columns {
 				if e != t.Schema+"."+t.Name+"."+c.Name && e != t.Name+"."+c.Name {
 					continue
@@ -552,9 +579,13 @@ func (m *mapper) idForPath(nm *namer, t catalog.Table, col string, depth int, pa
 		// The repeat may lie beyond the cap (a ring longer than
 		// maxIDDepth): look ahead for a cycle before refusing, so a
 		// long ring anchors on one space instead of splitting at the
-		// cap. An acyclic chain still gets the depth refusal.
-		if info, cyc := m.cycleAhead(nm, t, col, path); info != nil || cyc {
+		// cap. When a PK-less cycle lies ahead, fall back to this
+		// column's own PK if it owns one. An acyclic chain still gets
+		// the depth refusal.
+		if info, cyc := m.cycleAhead(nm, t, col, path); info != nil {
 			return info
+		} else if cyc {
+			return m.primaryID(nm, t, col)
 		}
 		if nm.err == nil {
 			nm.err = fmt.Errorf("id space: the foreign-key chain through %s.%s(%s) is deeper than %d relations; an ID space cannot be resolved past the limit", t.Schema, t.Name, col, maxIDDepth)

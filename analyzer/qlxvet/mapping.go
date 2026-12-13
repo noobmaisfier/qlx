@@ -56,8 +56,10 @@ func describe(t types.Type) *colDesc {
 	if t == nil {
 		return nil
 	}
+	t = types.Unalias(t)
 	short := func(p *types.Package) string { return p.Name() }
 	xc, null := isNullType(t)
+	xc = types.Unalias(xc)
 	return &colDesc{
 		Full: types.TypeString(t, nil), Inner: types.TypeString(xc, nil), InnerShort: types.TypeString(xc, short),
 		Class: classOf(xc), Null: null,
@@ -179,7 +181,7 @@ func identOf(e ast.Expr) *ast.Ident {
 }
 
 func hasTypeParam(t types.Type) bool {
-	switch x := t.(type) {
+	switch x := types.Unalias(t).(type) {
 	case *types.TypeParam:
 		return true
 	case *types.Pointer:
@@ -428,14 +430,53 @@ func (c *checker) indexSelectVars() {
 	c.selInit = map[types.Object]ast.Expr{}
 	c.selExt = map[types.Object][]link{}
 	c.selBad = map[types.Object]bool{}
+	type scopeDepth struct{ branch, fn int }
+	declDepth := map[types.Object]scopeDepth{}
 	for _, f := range c.pass.Files {
-		ast.Inspect(f, func(n ast.Node) bool {
+		var depth scopeDepth
+		var walk func(ast.Node)
+		walk = func(n ast.Node) {
+			if n == nil {
+				return
+			}
 			switch n := n.(type) {
+			case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.ForStmt, *ast.RangeStmt:
+				if rs, ok := n.(*ast.RangeStmt); ok {
+					for _, e := range []ast.Expr{rs.Key, rs.Value} {
+						if id, ok := e.(*ast.Ident); ok {
+							if o := c.pass.TypesInfo.Uses[id]; o != nil {
+								c.selBad[o] = true
+							}
+						}
+					}
+				}
+				depth.branch++
+				ast.Inspect(n, func(sub ast.Node) bool {
+					if sub == nil || sub == n {
+						return true
+					}
+					walk(sub)
+					return false
+				})
+				depth.branch--
+				return
+			case *ast.FuncLit:
+				depth.fn++
+				ast.Inspect(n, func(sub ast.Node) bool {
+					if sub == nil || sub == n {
+						return true
+					}
+					walk(sub)
+					return false
+				})
+				depth.fn--
+				return
 			case *ast.ValueSpec:
 				if len(n.Names) == len(n.Values) {
 					for i, id := range n.Names {
 						if o := c.pass.TypesInfo.Defs[id]; o != nil {
 							c.selInit[o] = n.Values[i]
+							declDepth[o] = depth
 						}
 					}
 				}
@@ -449,6 +490,7 @@ func (c *checker) indexSelectVars() {
 						if o := c.pass.TypesInfo.Defs[id]; o != nil {
 							if len(n.Lhs) == len(n.Rhs) {
 								c.selInit[o] = n.Rhs[i]
+								declDepth[o] = depth
 							}
 							continue
 						}
@@ -458,18 +500,12 @@ func (c *checker) indexSelectVars() {
 						continue
 					}
 					if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) && c.extendsSelf(n.Rhs[i], o) {
-						c.selExt[o] = append(c.selExt[o], c.selfChainLinks(n.Rhs[i], o)...)
+						if declDepth[o] == depth {
+							c.selExt[o] = append(c.selExt[o], c.selfChainLinks(n.Rhs[i], o)...)
+						}
 						continue
 					}
 					c.selBad[o] = true
-				}
-			case *ast.RangeStmt:
-				for _, e := range []ast.Expr{n.Key, n.Value} {
-					if id, ok := e.(*ast.Ident); ok {
-						if o := c.pass.TypesInfo.Uses[id]; o != nil {
-							c.selBad[o] = true
-						}
-					}
 				}
 			case *ast.UnaryExpr:
 				if n.Op == token.AND {
@@ -480,8 +516,15 @@ func (c *checker) indexSelectVars() {
 					}
 				}
 			}
-			return true
-		})
+			ast.Inspect(n, func(sub ast.Node) bool {
+				if sub == nil || sub == n {
+					return true
+				}
+				walk(sub)
+				return false
+			})
+		}
+		walk(f)
 	}
 }
 
@@ -885,15 +928,16 @@ func mismatch(it item, y types.Type) string {
 	if it.outer && !xNull {
 		xNull = true
 	}
+	y = types.Unalias(y)
 	if d.Full == types.TypeString(y, nil) && !it.outer {
 		return ""
 	}
 	yt, yNullable := y, false
 	if p, ok := yt.(*types.Pointer); ok {
-		yt, yNullable = p.Elem(), true
+		yt, yNullable = types.Unalias(p.Elem()), true
 	}
 	if yc, ok := isNullType(yt); ok {
-		yt, yNullable = yc, true
+		yt, yNullable = types.Unalias(yc), true
 	}
 	a, b := d.Class, classOf(yt)
 	if xNull && !yNullable {

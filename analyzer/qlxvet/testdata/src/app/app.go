@@ -59,3 +59,7 @@ var groupBadMinN = q.Select(Users.Nickname, q.MinN(Users.Nickname)).From(Users) 
 var groupOK = q.Select(Users.Tier, q.CountAll()).From(Users).GroupBy(Users.Tier)
 
 var insBad = q.InsertInto(Users).Row(Users.Balance.To(1)) // want `V008 INSERT INTO users does not set required column\(s\) email`
+
+// Parentheses around intermediate builder links still track the chain and GroupBy.
+var parenGroupOK = (q.Select(Users.Tier, q.CountAll())).From(Users).GroupBy(Users.Tier)
+var parenGroupBad = (q.Select(Users.Tier, q.CountAll())).From(Users) // want `V007`

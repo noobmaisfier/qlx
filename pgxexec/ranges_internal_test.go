@@ -398,3 +398,19 @@ func TestWrapRangeCodecCustomOID(t *testing.T) {
 		t.Errorf("NULL scan = %+v, want Valid=false", got)
 	}
 }
+
+func TestNullNonRangeReaderDoesNotMatchRangeHelpers(t *testing.T) {
+	var v qt.Null[string]
+	if _, ok := rangeReaderOf(v); ok {
+		t.Error("rangeReaderOf(qt.Null[string]) = true, want false")
+	}
+	if _, ok := rangeReaderOf(&v); ok {
+		t.Error("rangeReaderOf(*qt.Null[string]) = true, want false")
+	}
+	if _, ok := multirangeReaderOf(v); ok {
+		t.Error("multirangeReaderOf(qt.Null[string]) = true, want false")
+	}
+	if _, ok := multirangeReaderOf(&v); ok {
+		t.Error("multirangeReaderOf(*qt.Null[string]) = true, want false")
+	}
+}

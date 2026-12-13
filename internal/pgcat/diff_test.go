@@ -95,3 +95,29 @@ func TestLedgerAtFiltersCastsByVersion(t *testing.T) {
 		t.Fatalf("At(18) differs from single-server 18 ledger:\n%s", diff)
 	}
 }
+
+func TestDiffInjectiveOpAndCastKeys(t *testing.T) {
+	// Split boundaries ("a b"+"c" vs "a"+"b c") must not collide under shapeKey,
+	// and removing two distinct operators reports both without duplicates.
+	old := &pgcat.Ledger{
+		Ops: []pgcat.Op{
+			{Name: "+", Left: "a b", Right: "c", Ret: "int4", Proc: "p1"},
+			{Name: "+ b", Left: "a", Right: "c", Ret: "int4", Proc: "p2"},
+		},
+		Casts: []pgcat.Cast{
+			{From: "a b", To: "c", Context: "e"},
+			{From: "a", To: "b c", Context: "e"},
+		},
+	}
+	cur := &pgcat.Ledger{
+		Ops:   []pgcat.Op{{Name: "+", Left: "a b", Right: "c", Ret: "int4", Proc: "p1"}},
+		Casts: []pgcat.Cast{{From: "a b", To: "c", Context: "i"}},
+	}
+	got := pgcat.Diff(old, cur)
+	if !strings.Contains(got, "Operators removed (1)") || strings.Contains(got, "Operators removed (2)") {
+		t.Errorf("unexpected Operators removed section:\n%s", got)
+	}
+	if !strings.Contains(got, "Casts removed (1)") || !strings.Contains(got, "Cast context changed (1)") {
+		t.Errorf("unexpected Casts diff sections:\n%s", got)
+	}
+}

@@ -384,3 +384,20 @@ func TestStrictUnexportedPointerEmbed(t *testing.T) {
 		t.Fatalf("an unknown key in a plain nested struct must be unknown_field, got %v", err)
 	}
 }
+
+func TestStrictTaggedUnexportedEmbedNullStillReturnsInvalidJSON(t *testing.T) {
+	type sub struct {
+		Theme string `json:"theme"`
+	}
+	type body struct {
+		*sub `json:"sub"`
+	}
+	_, err := qjson.Decode[body](strings.NewReader(`{"sub":null}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) || e.Code != qjson.CodeInvalidJSON {
+		t.Fatalf(`{"sub":null}: want invalid_json, got %v`, err)
+	}
+	if _, err := qjson.Decode[body](strings.NewReader(`{"sub":{"theme":"ok"}}`)); err != nil {
+		t.Fatalf(`{"sub":{"theme":"ok"}}: unexpected error %v`, err)
+	}
+}

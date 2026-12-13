@@ -129,3 +129,89 @@ func TestCheckConfigNamesRefusesIntraRelationAmbiguity(t *testing.T) {
 		t.Errorf("qualified dotted column: unexpected error %v", err)
 	}
 }
+
+func TestCheckConfigNamesBareIntraSchemaDottedColumnAmbiguity(t *testing.T) {
+	s := &catalog.Schema{
+		Tables: []catalog.Table{
+			{Schema: "public", Name: "a.b", Columns: []catalog.Column{{Name: "c", TypeOID: 3802}}},
+			{Schema: "public", Name: "a", Columns: []catalog.Column{{Name: "b.c", TypeOID: 3802}}},
+		},
+		Types: []catalog.Type{
+			{OID: 3802, Schema: "pg_catalog", Name: "jsonb", Kind: "b"},
+		},
+	}
+	for what, cfg := range map[string]Config{
+		"json_types": {JSONTypes: map[string]string{"a.b.c": "example.com/x.T"}},
+		"not_null":   {NotNull: []string{"a.b.c"}},
+	} {
+		if err := checkConfigNames(s, cfg); err == nil || !strings.Contains(err.Error(), "quoted name contains a dot") {
+			t.Errorf("%s: got %v, want quoted dotted name ambiguity error", what, err)
+		}
+	}
+}
+
+func TestCheckNotNullSkipsExcludedAndNamesEnforces(t *testing.T) {
+	s := &catalog.Schema{
+		Tables: []catalog.Table{
+			{Schema: "public", Name: "v", Kind: "v", Columns: []catalog.Column{{Name: "x", TypeOID: 23}}},
+			{Schema: "public", Name: "t", Kind: "r", Columns: []catalog.Column{{Name: "x", TypeOID: 23}}},
+		},
+		Types: []catalog.Type{{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"}},
+	}
+	if err := checkNotNull(s, []string{"v.x"}, nil); err != nil {
+		t.Errorf("checkNotNull on included view = %v, want nil", err)
+	}
+	if err := checkNotNull(s, []string{"v.x"}, []string{"v"}); err == nil {
+		t.Error("checkNotNull on excluded view succeeded, want error")
+	}
+	if _, err := Names(s, Config{NotNull: []string{"t.x"}}); err == nil {
+		t.Error("Names with table not_null succeeded, want error")
+	}
+}
+
+func TestCycleAheadDepthFallbackWhenCycleIsPKLess(t *testing.T) {
+	const hopCount = maxIDDepth + 2
+	s := &catalog.Schema{
+		Version: 180000,
+		Types:   []catalog.Type{{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"}},
+	}
+	for i := 0; i < hopCount; i++ {
+		next := "ca"
+		if i+1 < hopCount {
+			next = "h" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+			if i+1 < hopCount {
+				next = "hop" + string([]byte{byte('0' + (i+1)/10), byte('0' + (i+1)%10)})
+			}
+		}
+		name := "hop" + string([]byte{byte('0' + i/10), byte('0' + i%10)})
+		s.Tables = append(s.Tables, catalog.Table{
+			Schema: "public", Name: name, Kind: "r",
+			Columns:     []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}},
+			PrimaryKey:  []string{"id"},
+			Constraints: []catalog.Constraint{{Name: "fk", Type: "f", Columns: []string{"id"}, RefSchema: "public", RefTable: next, RefColumns: []string{"id"}}},
+		})
+	}
+	// PK-less 2-node cycle beyond depth limit: cycleAhead returns found=true, info=nil.
+	s.Tables = append(s.Tables,
+		catalog.Table{
+			Schema: "public", Name: "ca", Kind: "r",
+			Columns:     []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}},
+			Constraints: []catalog.Constraint{{Name: "fk", Type: "f", Columns: []string{"id"}, RefSchema: "public", RefTable: "cb", RefColumns: []string{"id"}}},
+		},
+		catalog.Table{
+			Schema: "public", Name: "cb", Kind: "r",
+			Columns:     []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}},
+			Constraints: []catalog.Constraint{{Name: "fk", Type: "f", Columns: []string{"id"}, RefSchema: "public", RefTable: "ca", RefColumns: []string{"id"}}},
+		},
+	)
+	cfg := Config{Package: "db", Schemas: []string{"public"}, IDs: "string"}
+	m := newMapper(s, cfg, func(string) {})
+	nm := newNamer(cfg)
+	info := m.idFor(nm, s.Tables[0], "id", 0)
+	if nm.err != nil {
+		t.Fatalf("unexpected namer err: %v", nm.err)
+	}
+	if info == nil {
+		t.Fatal("expected primary ID fallback instead of nil for PK-less cycle beyond depth cap")
+	}
+}

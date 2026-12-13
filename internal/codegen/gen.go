@@ -283,7 +283,7 @@ func Generate(s *catalog.Schema, cfg Config) (*Result, error) {
 	if err := checkConfigNames(s, cfg); err != nil {
 		return nil, err
 	}
-	if err := checkNotNull(s, cfg.NotNull); err != nil {
+	if err := checkNotNull(s, cfg.NotNull, cfg.Exclude); err != nil {
 		return nil, err
 	}
 	res := &Result{Files: map[string][]byte{}}

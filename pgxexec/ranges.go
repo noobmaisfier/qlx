@@ -169,6 +169,8 @@ const qtPkgPath = "github.com/noobmaisfier/qlx/qt"
 var (
 	rangeWriterType      = reflect.TypeFor[qt.RangeWriter]()
 	multirangeWriterType = reflect.TypeFor[qt.MultirangeWriter]()
+	rangeReaderType      = reflect.TypeFor[qt.RangeReader]()
+	multirangeReaderType = reflect.TypeFor[qt.MultirangeReader]()
 )
 
 // rangeWriterTarget reports whether target is a scan target for a qt range:
@@ -553,17 +555,35 @@ func zeroElemOfTypedNil(value any) any {
 	return value
 }
 
+// isNullOfReader reports whether t (or *t) is a qt.Null[V] whose V
+// implements reader interface iface.
+func isNullOfReader(value any, iface reflect.Type) bool {
+	t := reflect.TypeOf(value)
+	if t == nil {
+		return false
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	v, ok := nullVType(t)
+	return ok && v.Implements(iface)
+}
+
 func rangeReaderOf(value any) (qt.RangeReader, bool) {
 	if isTypedNilPointer(value) {
 		if _, ok := value.(qt.RangeReader); ok {
 			return nullRangeReader{}, true
 		}
-		if _, isNull := nullVType(reflect.TypeOf(value).Elem()); isNull {
+		if isNullOfReader(value, rangeReaderType) {
 			return nullRangeReader{}, true
 		}
+		return nil, false
 	}
 	if r, ok := value.(qt.RangeReader); ok {
 		return r, true
+	}
+	if !isNullOfReader(value, rangeReaderType) {
+		return nil, false
 	}
 	inner, valid, isNull := unwrapNullEncode(value)
 	if !isNull {
@@ -650,12 +670,16 @@ func multirangeReaderOf(value any) (qt.MultirangeReader, bool) {
 		if _, ok := value.(qt.MultirangeReader); ok {
 			return nullMultirangeReader{}, true
 		}
-		if _, isNull := nullVType(reflect.TypeOf(value).Elem()); isNull {
+		if isNullOfReader(value, multirangeReaderType) {
 			return nullMultirangeReader{}, true
 		}
+		return nil, false
 	}
 	if m, ok := value.(qt.MultirangeReader); ok {
 		return m, true
+	}
+	if !isNullOfReader(value, multirangeReaderType) {
+		return nil, false
 	}
 	inner, valid, isNull := unwrapNullEncode(value)
 	if !isNull {

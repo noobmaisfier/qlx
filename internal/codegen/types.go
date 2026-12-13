@@ -139,6 +139,16 @@ var builtin = map[string]goType{
 // warning is recorded, so a schema never fails to generate; the user can add
 // an override.
 func (m *mapper) resolve(oid uint32) goType {
+	return m.resolveSeen(oid, map[uint32]bool{})
+}
+
+func (m *mapper) resolveSeen(oid uint32, seen map[uint32]bool) goType {
+	if seen[oid] {
+		m.warn(fmt.Sprintf("cyclic type oid %d; using string", oid))
+		return goType{expr: "string", fam: famCol, nullOK: true}
+	}
+	seen[oid] = true
+	defer delete(seen, oid)
 	t, ok := m.s.TypeByOID(oid)
 	if !ok {
 		m.warn(fmt.Sprintf("type oid %d not in catalog; using string", oid))
@@ -149,7 +159,7 @@ func (m *mapper) resolve(oid uint32) goType {
 	}
 	switch {
 	case t.Category == "A" && t.Elem != 0:
-		e := m.resolve(t.Elem)
+		e := m.resolveSeen(t.Elem, seen)
 		if m.arrayNull && e.nullOK && e.fam != famArray {
 			el := "qt.Null[" + e.expr + "]"
 			return goType{expr: "[]" + el, fam: famArray, elem: el, imports: e.imports, quals: e.quals}
@@ -160,15 +170,15 @@ func (m *mapper) resolve(oid uint32) goType {
 		}
 		return out
 	case t.Kind == "d":
-		return m.resolve(t.Base)
+		return m.resolveSeen(t.Base, seen)
 	case t.Kind == "e":
 		n := m.enumNames[t.OID]
 		return goType{expr: n, fam: famCol, pg: n + "Type", nullOK: true}
 	case t.Kind == "r":
-		e := m.resolve(t.RangeSubtype)
+		e := m.resolveSeen(t.RangeSubtype, seen)
 		return goType{expr: "qt.Range[" + e.expr + "]", fam: famCol, imports: e.imports, quals: e.quals}
 	case t.Kind == "m":
-		r := m.resolve(t.MultiOf)
+		r := m.resolveSeen(t.MultiOf, seen)
 		return goType{expr: "qt.Multirange[" + elemOfRange(r.expr) + "]", fam: famCol, imports: r.imports, quals: r.quals}
 	}
 	// Built-ins match in pg_catalog (or an empty schema, kept for hand-built

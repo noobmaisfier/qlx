@@ -370,8 +370,8 @@ func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error
 		var found []val
 		var foundB []binding
 		for _, b := range s.b {
-			if qual == "" && b.excluded {
-				continue // an unqualified name is the target row, never EXCLUDED
+			if (qual == "" || schema != "") && b.excluded {
+				continue // an unqualified or schema-qualified name never resolves to EXCLUDED
 			}
 			if schema != "" && b.tbl.Schema != schema {
 				continue
@@ -535,7 +535,22 @@ func (c *conv) litCode(l *litv, goT string, at map[string]any) (string, error) {
 // family refuses it even behind a named Go type whose underlying kind
 // sql2go cannot see.
 func (c *conv) litCodeFam(l *litv, goT, fam string, at map[string]any) (string, error) {
-	in, nullable := inner(goT)
+	if in, nullable := inner(goT); nullable {
+		if l.kind == "null" {
+			return "", c.unsupported(at, "NULL as a value", "use IS NULL, or qt.None[T]() in an assignment")
+		}
+		innerCode, err := c.litCodeFam(l, in, fam, at)
+		if err != nil {
+			return "", err
+		}
+		c.useQt()
+		et, err := c.emitType(in)
+		if err != nil {
+			return "", c.unsupported(at, err.Error(), "write the typed value by hand")
+		}
+		return fmt.Sprintf("qt.Some[%s](%s)", et, innerCode), nil
+	}
+	in := goT
 	var code string
 	switch l.kind {
 	case "int", "float":
@@ -582,14 +597,6 @@ func (c *conv) litCodeFam(l *litv, goT, fam string, at map[string]any) (string, 
 		code = l.text
 	case "null":
 		return "", c.unsupported(at, "NULL as a value", "use IS NULL, or qt.None[T]() in an assignment")
-	}
-	if nullable {
-		c.useQt()
-		et, err := c.emitType(in)
-		if err != nil {
-			return "", c.unsupported(at, err.Error(), "write the typed value by hand")
-		}
-		return fmt.Sprintf("qt.Some[%s](%s)", et, code), nil
 	}
 	return code, nil
 }
