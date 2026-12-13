@@ -36,6 +36,11 @@ var opts = []qpage.Option{qpage.Sort("created", qpage.Desc(Users.CreatedAt)), qp
 
 var spread = qpage.Sorts[Row](opts...) // the options are not readable here: no finding
 
+func helperOption() qpage.Option { return qpage.Tiebreak(qpage.Desc(Users.ID)) }
+
+// A helper call may build the tiebreak: silent, like a variable option.
+var helperTiebreak = qpage.Sorts[Row](qpage.Sort("created", qpage.Desc(Users.CreatedAt)), helperOption())
+
 func list(c *pgxexec.Client, tx *pgxexec.Tx, w qpage.Window) {
 	c.Page(nil, q.Select(Users.ID, Users.CreatedAt).From(Users), ok, nil)
 	c.Page(nil, q.Select(Users.ID, Users.CreatedAt).From(Users).Where(Users.Tier.Eq("pro")), ok, nil)

@@ -233,8 +233,10 @@ func (f *file) render(name string, cfg Config, s *catalog.Schema) ([]byte, error
 // checkFingerprintVersion is the fingerprint format gate shared by Generate
 // and Names. Any version older than the current one is a lock whose
 // fingerprints came from older SQL (v1 is a pre-versioning lock, marked 1 by
-// ParseLock; v2 predates enum labels in the hash), so generating with the
-// current FingerprintSQL would emit a Spec that can never verify. Refuse it
+// ParseLock; v2 predates enum labels in the hash; v3 predates the full type
+// graph, collations and view facts; v4 predates composite attributes,
+// INCLUDE columns and the PostgreSQL <18 conperiod alignment), so generating
+// with the current FingerprintSQL would emit a Spec that can never verify. Refuse it
 // and force a clean live regeneration to the current format
 // (already-generated binaries are unaffected: their Spec carries its own SQL
 // and hashes baked in). A negative version is likewise refused as invalid,

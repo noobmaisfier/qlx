@@ -36,6 +36,20 @@ func (c Conn) command(args ...string) *exec.Cmd {
 	}
 	cmd := exec.Command("psql", append(base, args...)...)
 	cmd.Env = append(os.Environ(), c.Env...)
+	// The introspection queries are enormous single statements: with JIT on,
+	// the server spends ~1s compiling them per psql invocation (a fresh
+	// backend each time) to save milliseconds of execution. Turn it off for
+	// these tooling sessions unless the caller already chose PGOPTIONS.
+	hasPGOpts := false
+	for _, e := range cmd.Env {
+		if strings.HasPrefix(e, "PGOPTIONS=") {
+			hasPGOpts = true
+			break
+		}
+	}
+	if !hasPGOpts {
+		cmd.Env = append(cmd.Env, "PGOPTIONS=-c jit=off")
+	}
 	return cmd
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Column is one table column.
@@ -158,8 +159,12 @@ func (s *Schema) TypeByOID(oid uint32) (Type, bool) {
 // fingerprint, so verify compares the label lists themselves.
 // It compares lock -> live only: an enum that exists in the database but not
 // in the lock is not reported here, the caller adds that reverse presence
-// check (cmdVerify does, for tables and enums alike). Labels compare in
-// recorded (enumsortorder) sequence.
+// check (cmdVerify does, for tables and — via SchemaEnumNames, which lists
+// every enum in the requested schemas, reachable or not — for enums alike).
+// Labels compare in recorded (enumsortorder) sequence. A lock enum whose
+// OID has no entry in the lock's Types is reported (as an unnamed oid):
+// it carries labels the comparison cannot key by name, and silently
+// skipping it would let those labels drift unseen.
 func EnumDrift(lock, live *Schema) []string {
 	nameOf := func(s *Schema) map[uint32]string {
 		m := make(map[uint32]string, len(s.Types))
@@ -180,7 +185,8 @@ func EnumDrift(lock, live *Schema) []string {
 	for _, e := range lock.Enums {
 		name, ok := lockNames[e.TypeOID]
 		if !ok {
-			continue // unnamed in the lock's types: nothing to key the drift on
+			bad = append(bad, fmt.Sprintf("oid %d: enum in schema.lock has no type entry", e.TypeOID))
+			continue
 		}
 		got, ok := have[name]
 		switch {
@@ -195,6 +201,110 @@ func EnumDrift(lock, live *Schema) []string {
 					break
 				}
 			}
+		}
+	}
+	// An enum with no labels in the lock (no Enums row — loadSQL groups
+	// pg_enum, so an empty enum has none) whose type entry the live
+	// schema lists with labels has gained its first label unseen; and a
+	// lock enum type the live schema no longer lists at all is missing.
+	liveTypeNames := make(map[string]bool, len(liveNames))
+	for _, n := range liveNames {
+		liveTypeNames[n] = true
+	}
+	lockRecorded := make(map[string]bool, len(lock.Enums))
+	for _, e := range lock.Enums {
+		if n, ok := lockNames[e.TypeOID]; ok {
+			lockRecorded[n] = true
+		}
+	}
+	for _, ty := range lock.Types {
+		if ty.Kind != "e" {
+			continue
+		}
+		name := FingerprintKey(ty.Schema, ty.Name)
+		if lockRecorded[name] {
+			continue // compared label-for-label above
+		}
+		if !liveTypeNames[name] {
+			bad = append(bad, name+": enum missing from the database")
+			continue
+		}
+		if labels, ok := have[name]; ok && len(labels) > 0 {
+			bad = append(bad, name+": enum labels changed")
+		}
+	}
+	sort.Strings(bad)
+	return bad
+}
+
+// FuncDrift lists user functions whose identity or generated-relevant
+// signature differs between a lock schema and a live schema, in both
+// directions. Functions move no table fingerprint, so verify compares
+// them directly: identity is schema, name and argument type names;
+// the compared form adds kind, return type, modes, strictness,
+// volatility, set-returning, variadic/defaults facts and argument
+// names. Types resolve through each side's own Types by name, never by
+// OID, so a recreated type (new OID, same qualified name) is not drift.
+// The function body is not stored in either schema and is not compared.
+func FuncDrift(lock, live *Schema) []string {
+	canon := func(s *Schema) map[string]string {
+		out := make(map[string]string, len(s.Funcs))
+		lp := func(b *strings.Builder, v string) {
+			fmt.Fprintf(b, "%d:%s;", len(v), v)
+		}
+		for _, f := range s.Funcs {
+			argOIDs := f.AllArgTypes
+			if len(argOIDs) == 0 {
+				argOIDs = f.ArgTypes
+			}
+			typeName := func(oid uint32) string {
+				if oid == 0 {
+					return ""
+				}
+				if t, ok := s.TypeByOID(oid); ok {
+					return FingerprintKey(t.Schema, t.Name)
+				}
+				return fmt.Sprintf("#%d", oid)
+			}
+			var id, body strings.Builder
+			lp(&id, FingerprintKey(f.Schema, f.Name))
+			for _, oid := range argOIDs {
+				lp(&id, typeName(oid))
+			}
+			lp(&body, f.Kind)
+			lp(&body, typeName(f.ReturnType))
+			lp(&body, typeName(f.VariadicType))
+			for i, oid := range argOIDs {
+				lp(&body, typeName(oid))
+				mode := "i"
+				if i < len(f.ArgModes) && f.ArgModes[i] != "" {
+					mode = f.ArgModes[i]
+				}
+				lp(&body, mode)
+			}
+			for _, n := range f.ArgNames {
+				lp(&body, n)
+			}
+			fmt.Fprintf(&body, "%t;%t;%t;%s;%t;%t;%d;", f.ReturnsSet, f.Strict, f.HasVariadic, f.Volatility, f.HasDefaults, len(argOIDs) > 0 && f.Defaults > 0, f.Defaults)
+			out[id.String()] = body.String()
+		}
+		return out
+	}
+	locked := canon(lock)
+	have := canon(live)
+	var bad []string
+	for id, want := range locked {
+		got, ok := have[id]
+		switch {
+		case !ok:
+			bad = append(bad, id+": function missing from the database")
+		case got != want:
+			bad = append(bad, id+": function changed")
+		}
+	}
+	for id := range have {
+		if _, ok := locked[id]; !ok {
+			bad = append(bad, id+": function not in schema.lock")
 		}
 	}
 	sort.Strings(bad)
@@ -214,9 +324,14 @@ func (s *Schema) EnumByOID(oid uint32) (Enum, bool) {
 // Normalize sorts everything into a canonical order so output is stable.
 func (s *Schema) Normalize() {
 	sort.Strings(s.Schemas)
+	// Sort by the injective fingerprint key, not "schema.table": the
+	// concatenation reads the same for ("a.b", "c") and ("a", "b.c"), so
+	// two distinct relations compared equal and their relative order was
+	// whatever the input happened to be. For ordinary (dot-free) names
+	// the key is exactly "schema.table", so the order is unchanged.
 	sort.Slice(s.Tables, func(i, j int) bool {
 		a, b := s.Tables[i], s.Tables[j]
-		return a.Schema+"."+a.Name < b.Schema+"."+b.Name
+		return FingerprintKey(a.Schema, a.Name) < FingerprintKey(b.Schema, b.Name)
 	})
 	for i := range s.Tables {
 		t := &s.Tables[i]

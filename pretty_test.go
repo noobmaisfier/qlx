@@ -26,6 +26,41 @@ func TestPrettyKeepsComments(t *testing.T) {
 	}
 }
 
+// An opening dollar quote with no closing tag protects everything to EOF,
+// like an unterminated string, quoted name or block comment: no clause
+// keyword inside it may be split onto its own line.
+func TestPrettyUnterminatedDollarQuote(t *testing.T) {
+	for _, in := range []string{
+		"SELECT $q$ WHERE x FROM t",
+		"SELECT $$ WHERE x FROM t",
+		"SELECT $é$ WHERE x FROM t",
+		"SELECT 1, $tag$abc WHERE DELETE",
+	} {
+		if got := q.Pretty(in); got != in {
+			t.Errorf("Pretty(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
+// A '$' that continues an identifier opens no dollar quote: in PostgreSQL
+// '$' and bytes >= 0x80 are ident_cont, so a$q$, a$$q$ and é$q$ are single
+// identifiers and the clause keywords after them are code, to be split.
+func TestPrettyDollarQuoteNeedsBoundary(t *testing.T) {
+	for _, id := range []string{"a$q$", "a1$q$", "_$q$", "a$$q$", "é$q$"} {
+		in := "SELECT " + id + " WHERE x FROM t"
+		want := "SELECT " + id + "\nWHERE x\nFROM t"
+		if got := q.Pretty(in); got != want {
+			t.Errorf("Pretty(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// The same tag after a boundary still opens a (closed) literal.
+	in := "SELECT $q$ WHERE x $q$ FROM t"
+	want := "SELECT $q$ WHERE x $q$\nFROM t"
+	if got := q.Pretty(in); got != want {
+		t.Errorf("Pretty(%q) = %q, want %q", in, got, want)
+	}
+}
+
 // PostgreSQL's dolq_start/dolq_cont accept bytes >= 0x80, so a non-ASCII
 // dollar-quote tag opens a literal too.
 func TestPrettyKeepsNonASCIIDollarQuote(t *testing.T) {

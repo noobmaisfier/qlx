@@ -68,9 +68,14 @@ func (t LocalTime) MarshalText() ([]byte, error) { return []byte(t.String()), ni
 // space-separated form and a date alone, as Scan does.
 func (t *LocalTime) UnmarshalText(b []byte) error { return t.parse(string(b)) }
 
-// Numeric is an arbitrary-precision decimal kept as its canonical text, so no
-// precision is lost on the way through Go. Swap it for a decimal library with
-// a type override in qlx.yaml.
+// Numeric is an arbitrary-precision decimal held as text, so no precision
+// is lost on the way through Go. The text is stored as given — Scan does not
+// validate or normalise a string/[]byte source (only Go numeric sources are
+// formatted), so "1.50" stays "1.50" and a malformed string is stored as-is
+// for PostgreSQL to reject on input. Validating the decimal grammar here
+// was considered and rejected as out of scope for a text carrier; edit at
+// the edges if a canonical form is needed. Swap it for a decimal library
+// with a type override in qlx.yaml.
 type Numeric string
 
 // Interval is a PostgreSQL interval. Months, days and microseconds are kept
@@ -112,8 +117,18 @@ func JSONOf[T any](v T) JSONB[T] { return JSONB[T]{V: v} }
 // MarshalJSON encodes the document itself, not the wrapper.
 func (j JSONB[T]) MarshalJSON() ([]byte, error) { return json.Marshal(j.V) }
 
-// UnmarshalJSON decodes into the document.
-func (j *JSONB[T]) UnmarshalJSON(b []byte) error { return json.Unmarshal(b, &j.V) }
+// UnmarshalJSON decodes into the document. A JSON null zeroes the
+// document first: encoding/json ignores null for structs and scalars (and
+// a nested JSONB delegating to one would too), so a reused receiver would
+// otherwise keep its previous contents. Types with their own null meaning
+// (Range, Opt, ...) then set theirs from the zero value.
+func (j *JSONB[T]) UnmarshalJSON(b []byte) error {
+	if isJSONNull(b) {
+		var zero T
+		j.V = zero
+	}
+	return json.Unmarshal(b, &j.V)
+}
 
 // rawJSONPreview quotes b for an error message, truncating long documents
 // to their first 80 bytes (plus the total length) so a multi-megabyte input
@@ -170,6 +185,21 @@ func (j *JSONB[T]) Scan(src any) error {
 		// have been copied, and two copies share one backing array.
 		*raw = append(json.RawMessage(nil), b...)
 		return nil
+	}
+	// A JSON null is the zero document, not "leave the fields": encoding/json
+	// ignores null for a struct or scalar, which would leak whatever the
+	// receiver held before. (The raw branch above keeps "null" as the
+	// document itself, as RawJSON has always done.)
+	if isJSONNull(b) {
+		// A type with its own UnmarshalJSON gives null its own meaning
+		// (qt.Range becomes Null, qt.Opt[qt.Null[T]] becomes set-to-NULL):
+		// zeroing would erase exactly that. Only types without one get
+		// the plain zero, since encoding/json would leave them untouched.
+		if _, custom := any(&j.V).(json.Unmarshaler); !custom {
+			var zero T
+			j.V = zero
+			return nil
+		}
 	}
 	return json.Unmarshal(b, &j.V)
 }

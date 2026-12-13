@@ -1718,6 +1718,16 @@
    "volatility": "v"
   },
   {
+   "name": "binary_upgrade_set_next_array_pg_type_oid",
+   "kind": "f",
+   "args": [
+    "oid"
+   ],
+   "ret": "void",
+   "strict": true,
+   "volatility": "v"
+  },
+  {
    "name": "binary_upgrade_set_next_attribute_versions",
    "kind": "f",
    "args": [
@@ -1727,16 +1737,6 @@
    "strict": true,
    "volatility": "v",
    "since": 19
-  },
-  {
-   "name": "binary_upgrade_set_next_array_pg_type_oid",
-   "kind": "f",
-   "args": [
-    "oid"
-   ],
-   "ret": "void",
-   "strict": true,
-   "volatility": "v"
   },
   {
    "name": "binary_upgrade_set_next_heap_pg_class_oid",
@@ -23473,6 +23473,110 @@
     "timeline_id",
     "prev_timeline_id",
     "full_page_writes",
+    "next_xid",
+    "next_oid",
+    "next_multixact_id",
+    "next_multi_offset",
+    "oldest_xid",
+    "oldest_xid_dbid",
+    "oldest_active_xid",
+    "oldest_multi_xid",
+    "oldest_multi_dbid",
+    "oldest_commit_ts_xid",
+    "newest_commit_ts_xid",
+    "checkpoint_time"
+   ],
+   "ret": "record",
+   "strict": true,
+   "volatility": "v",
+   "out_modes": true,
+   "outs": [
+    {
+     "name": "checkpoint_lsn",
+     "type": "pg_lsn"
+    },
+    {
+     "name": "redo_lsn",
+     "type": "pg_lsn"
+    },
+    {
+     "name": "redo_wal_file",
+     "type": "text"
+    },
+    {
+     "name": "timeline_id",
+     "type": "int4"
+    },
+    {
+     "name": "prev_timeline_id",
+     "type": "int4"
+    },
+    {
+     "name": "full_page_writes",
+     "type": "bool"
+    },
+    {
+     "name": "next_xid",
+     "type": "text"
+    },
+    {
+     "name": "next_oid",
+     "type": "oid"
+    },
+    {
+     "name": "next_multixact_id",
+     "type": "xid"
+    },
+    {
+     "name": "next_multi_offset",
+     "type": "xid"
+    },
+    {
+     "name": "oldest_xid",
+     "type": "xid"
+    },
+    {
+     "name": "oldest_xid_dbid",
+     "type": "oid"
+    },
+    {
+     "name": "oldest_active_xid",
+     "type": "xid"
+    },
+    {
+     "name": "oldest_multi_xid",
+     "type": "xid"
+    },
+    {
+     "name": "oldest_multi_dbid",
+     "type": "oid"
+    },
+    {
+     "name": "oldest_commit_ts_xid",
+     "type": "xid"
+    },
+    {
+     "name": "newest_commit_ts_xid",
+     "type": "xid"
+    },
+    {
+     "name": "checkpoint_time",
+     "type": "timestamptz"
+    }
+   ],
+   "until": 19
+  },
+  {
+   "name": "pg_control_checkpoint",
+   "kind": "f",
+   "args": [],
+   "arg_names": [
+    "checkpoint_lsn",
+    "redo_lsn",
+    "redo_wal_file",
+    "timeline_id",
+    "prev_timeline_id",
+    "full_page_writes",
     "logical_decoding",
     "next_xid",
     "next_oid",
@@ -23570,110 +23674,6 @@
     }
    ],
    "since": 19
-  },
-  {
-   "name": "pg_control_checkpoint",
-   "kind": "f",
-   "args": [],
-   "arg_names": [
-    "checkpoint_lsn",
-    "redo_lsn",
-    "redo_wal_file",
-    "timeline_id",
-    "prev_timeline_id",
-    "full_page_writes",
-    "next_xid",
-    "next_oid",
-    "next_multixact_id",
-    "next_multi_offset",
-    "oldest_xid",
-    "oldest_xid_dbid",
-    "oldest_active_xid",
-    "oldest_multi_xid",
-    "oldest_multi_dbid",
-    "oldest_commit_ts_xid",
-    "newest_commit_ts_xid",
-    "checkpoint_time"
-   ],
-   "ret": "record",
-   "strict": true,
-   "volatility": "v",
-   "out_modes": true,
-   "outs": [
-    {
-     "name": "checkpoint_lsn",
-     "type": "pg_lsn"
-    },
-    {
-     "name": "redo_lsn",
-     "type": "pg_lsn"
-    },
-    {
-     "name": "redo_wal_file",
-     "type": "text"
-    },
-    {
-     "name": "timeline_id",
-     "type": "int4"
-    },
-    {
-     "name": "prev_timeline_id",
-     "type": "int4"
-    },
-    {
-     "name": "full_page_writes",
-     "type": "bool"
-    },
-    {
-     "name": "next_xid",
-     "type": "text"
-    },
-    {
-     "name": "next_oid",
-     "type": "oid"
-    },
-    {
-     "name": "next_multixact_id",
-     "type": "xid"
-    },
-    {
-     "name": "next_multi_offset",
-     "type": "xid"
-    },
-    {
-     "name": "oldest_xid",
-     "type": "xid"
-    },
-    {
-     "name": "oldest_xid_dbid",
-     "type": "oid"
-    },
-    {
-     "name": "oldest_active_xid",
-     "type": "xid"
-    },
-    {
-     "name": "oldest_multi_xid",
-     "type": "xid"
-    },
-    {
-     "name": "oldest_multi_dbid",
-     "type": "oid"
-    },
-    {
-     "name": "oldest_commit_ts_xid",
-     "type": "xid"
-    },
-    {
-     "name": "newest_commit_ts_xid",
-     "type": "xid"
-    },
-    {
-     "name": "checkpoint_time",
-     "type": "timestamptz"
-    }
-   ],
-   "until": 19
   },
   {
    "name": "pg_control_init",
@@ -30155,6 +30155,111 @@
     "object",
     "context",
     "reads",
+    "read_time",
+    "writes",
+    "write_time",
+    "writebacks",
+    "writeback_time",
+    "extends",
+    "extend_time",
+    "op_bytes",
+    "hits",
+    "evictions",
+    "reuses",
+    "fsyncs",
+    "fsync_time",
+    "stats_reset"
+   ],
+   "ret": "record",
+   "ret_set": true,
+   "strict": true,
+   "volatility": "v",
+   "out_modes": true,
+   "outs": [
+    {
+     "name": "backend_type",
+     "type": "text"
+    },
+    {
+     "name": "object",
+     "type": "text"
+    },
+    {
+     "name": "context",
+     "type": "text"
+    },
+    {
+     "name": "reads",
+     "type": "int8"
+    },
+    {
+     "name": "read_time",
+     "type": "float8"
+    },
+    {
+     "name": "writes",
+     "type": "int8"
+    },
+    {
+     "name": "write_time",
+     "type": "float8"
+    },
+    {
+     "name": "writebacks",
+     "type": "int8"
+    },
+    {
+     "name": "writeback_time",
+     "type": "float8"
+    },
+    {
+     "name": "extends",
+     "type": "int8"
+    },
+    {
+     "name": "extend_time",
+     "type": "float8"
+    },
+    {
+     "name": "op_bytes",
+     "type": "int8"
+    },
+    {
+     "name": "hits",
+     "type": "int8"
+    },
+    {
+     "name": "evictions",
+     "type": "int8"
+    },
+    {
+     "name": "reuses",
+     "type": "int8"
+    },
+    {
+     "name": "fsyncs",
+     "type": "int8"
+    },
+    {
+     "name": "fsync_time",
+     "type": "float8"
+    },
+    {
+     "name": "stats_reset",
+     "type": "timestamptz"
+    }
+   ],
+   "until": 18
+  },
+  {
+   "name": "pg_stat_get_io",
+   "kind": "f",
+   "args": [],
+   "arg_names": [
+    "backend_type",
+    "object",
+    "context",
+    "reads",
     "read_bytes",
     "read_time",
     "writes",
@@ -30260,111 +30365,6 @@
     }
    ],
    "since": 18
-  },
-  {
-   "name": "pg_stat_get_io",
-   "kind": "f",
-   "args": [],
-   "arg_names": [
-    "backend_type",
-    "object",
-    "context",
-    "reads",
-    "read_time",
-    "writes",
-    "write_time",
-    "writebacks",
-    "writeback_time",
-    "extends",
-    "extend_time",
-    "op_bytes",
-    "hits",
-    "evictions",
-    "reuses",
-    "fsyncs",
-    "fsync_time",
-    "stats_reset"
-   ],
-   "ret": "record",
-   "ret_set": true,
-   "strict": true,
-   "volatility": "v",
-   "out_modes": true,
-   "outs": [
-    {
-     "name": "backend_type",
-     "type": "text"
-    },
-    {
-     "name": "object",
-     "type": "text"
-    },
-    {
-     "name": "context",
-     "type": "text"
-    },
-    {
-     "name": "reads",
-     "type": "int8"
-    },
-    {
-     "name": "read_time",
-     "type": "float8"
-    },
-    {
-     "name": "writes",
-     "type": "int8"
-    },
-    {
-     "name": "write_time",
-     "type": "float8"
-    },
-    {
-     "name": "writebacks",
-     "type": "int8"
-    },
-    {
-     "name": "writeback_time",
-     "type": "float8"
-    },
-    {
-     "name": "extends",
-     "type": "int8"
-    },
-    {
-     "name": "extend_time",
-     "type": "float8"
-    },
-    {
-     "name": "op_bytes",
-     "type": "int8"
-    },
-    {
-     "name": "hits",
-     "type": "int8"
-    },
-    {
-     "name": "evictions",
-     "type": "int8"
-    },
-    {
-     "name": "reuses",
-     "type": "int8"
-    },
-    {
-     "name": "fsyncs",
-     "type": "int8"
-    },
-    {
-     "name": "fsync_time",
-     "type": "float8"
-    },
-    {
-     "name": "stats_reset",
-     "type": "timestamptz"
-    }
-   ],
-   "until": 18
   },
   {
    "name": "pg_stat_get_last_analyze_time",
@@ -30755,6 +30755,73 @@
     "stream_txns",
     "stream_count",
     "stream_bytes",
+    "total_txns",
+    "total_bytes",
+    "stats_reset"
+   ],
+   "ret": "record",
+   "strict": true,
+   "volatility": "s",
+   "out_modes": true,
+   "outs": [
+    {
+     "name": "slot_name",
+     "type": "text"
+    },
+    {
+     "name": "spill_txns",
+     "type": "int8"
+    },
+    {
+     "name": "spill_count",
+     "type": "int8"
+    },
+    {
+     "name": "spill_bytes",
+     "type": "int8"
+    },
+    {
+     "name": "stream_txns",
+     "type": "int8"
+    },
+    {
+     "name": "stream_count",
+     "type": "int8"
+    },
+    {
+     "name": "stream_bytes",
+     "type": "int8"
+    },
+    {
+     "name": "total_txns",
+     "type": "int8"
+    },
+    {
+     "name": "total_bytes",
+     "type": "int8"
+    },
+    {
+     "name": "stats_reset",
+     "type": "timestamptz"
+    }
+   ],
+   "until": 19
+  },
+  {
+   "name": "pg_stat_get_replication_slot",
+   "kind": "f",
+   "args": [
+    "text"
+   ],
+   "arg_names": [
+    "slot_name",
+    "slot_name",
+    "spill_txns",
+    "spill_count",
+    "spill_bytes",
+    "stream_txns",
+    "stream_count",
+    "stream_bytes",
     "mem_exceeded_count",
     "total_txns",
     "total_bytes",
@@ -30821,73 +30888,6 @@
     }
    ],
    "since": 19
-  },
-  {
-   "name": "pg_stat_get_replication_slot",
-   "kind": "f",
-   "args": [
-    "text"
-   ],
-   "arg_names": [
-    "slot_name",
-    "slot_name",
-    "spill_txns",
-    "spill_count",
-    "spill_bytes",
-    "stream_txns",
-    "stream_count",
-    "stream_bytes",
-    "total_txns",
-    "total_bytes",
-    "stats_reset"
-   ],
-   "ret": "record",
-   "strict": true,
-   "volatility": "s",
-   "out_modes": true,
-   "outs": [
-    {
-     "name": "slot_name",
-     "type": "text"
-    },
-    {
-     "name": "spill_txns",
-     "type": "int8"
-    },
-    {
-     "name": "spill_count",
-     "type": "int8"
-    },
-    {
-     "name": "spill_bytes",
-     "type": "int8"
-    },
-    {
-     "name": "stream_txns",
-     "type": "int8"
-    },
-    {
-     "name": "stream_count",
-     "type": "int8"
-    },
-    {
-     "name": "stream_bytes",
-     "type": "int8"
-    },
-    {
-     "name": "total_txns",
-     "type": "int8"
-    },
-    {
-     "name": "total_bytes",
-     "type": "int8"
-    },
-    {
-     "name": "stats_reset",
-     "type": "timestamptz"
-    }
-   ],
-   "until": 19
   },
   {
    "name": "pg_stat_get_slru",
@@ -31106,6 +31106,43 @@
     "subid",
     "apply_error_count",
     "sync_error_count",
+    "stats_reset"
+   ],
+   "ret": "record",
+   "strict": true,
+   "volatility": "s",
+   "out_modes": true,
+   "outs": [
+    {
+     "name": "subid",
+     "type": "oid"
+    },
+    {
+     "name": "apply_error_count",
+     "type": "int8"
+    },
+    {
+     "name": "sync_error_count",
+     "type": "int8"
+    },
+    {
+     "name": "stats_reset",
+     "type": "timestamptz"
+    }
+   ],
+   "until": 18
+  },
+  {
+   "name": "pg_stat_get_subscription_stats",
+   "kind": "f",
+   "args": [
+    "oid"
+   ],
+   "arg_names": [
+    "subid",
+    "subid",
+    "apply_error_count",
+    "sync_error_count",
     "confl_insert_exists",
     "confl_update_origin_differs",
     "confl_update_exists",
@@ -31167,43 +31204,6 @@
    ],
    "since": 18,
    "until": 19
-  },
-  {
-   "name": "pg_stat_get_subscription_stats",
-   "kind": "f",
-   "args": [
-    "oid"
-   ],
-   "arg_names": [
-    "subid",
-    "subid",
-    "apply_error_count",
-    "sync_error_count",
-    "stats_reset"
-   ],
-   "ret": "record",
-   "strict": true,
-   "volatility": "s",
-   "out_modes": true,
-   "outs": [
-    {
-     "name": "subid",
-     "type": "oid"
-    },
-    {
-     "name": "apply_error_count",
-     "type": "int8"
-    },
-    {
-     "name": "sync_error_count",
-     "type": "int8"
-    },
-    {
-     "name": "stats_reset",
-     "type": "timestamptz"
-    }
-   ],
-   "until": 18
   },
   {
    "name": "pg_stat_get_subscription_stats",
@@ -31458,6 +31458,49 @@
     "wal_records",
     "wal_fpi",
     "wal_bytes",
+    "wal_fpi_bytes",
+    "wal_buffers_full",
+    "stats_reset"
+   ],
+   "ret": "record",
+   "volatility": "s",
+   "out_modes": true,
+   "outs": [
+    {
+     "name": "wal_records",
+     "type": "int8"
+    },
+    {
+     "name": "wal_fpi",
+     "type": "int8"
+    },
+    {
+     "name": "wal_bytes",
+     "type": "numeric"
+    },
+    {
+     "name": "wal_fpi_bytes",
+     "type": "numeric"
+    },
+    {
+     "name": "wal_buffers_full",
+     "type": "int8"
+    },
+    {
+     "name": "stats_reset",
+     "type": "timestamptz"
+    }
+   ],
+   "since": 19
+  },
+  {
+   "name": "pg_stat_get_wal",
+   "kind": "f",
+   "args": [],
+   "arg_names": [
+    "wal_records",
+    "wal_fpi",
+    "wal_bytes",
     "wal_buffers_full",
     "wal_write",
     "wal_sync",
@@ -31507,49 +31550,6 @@
     }
    ],
    "until": 18
-  },
-  {
-   "name": "pg_stat_get_wal",
-   "kind": "f",
-   "args": [],
-   "arg_names": [
-    "wal_records",
-    "wal_fpi",
-    "wal_bytes",
-    "wal_fpi_bytes",
-    "wal_buffers_full",
-    "stats_reset"
-   ],
-   "ret": "record",
-   "volatility": "s",
-   "out_modes": true,
-   "outs": [
-    {
-     "name": "wal_records",
-     "type": "int8"
-    },
-    {
-     "name": "wal_fpi",
-     "type": "int8"
-    },
-    {
-     "name": "wal_bytes",
-     "type": "numeric"
-    },
-    {
-     "name": "wal_fpi_bytes",
-     "type": "numeric"
-    },
-    {
-     "name": "wal_buffers_full",
-     "type": "int8"
-    },
-    {
-     "name": "stats_reset",
-     "type": "timestamptz"
-    }
-   ],
-   "since": 19
   },
   {
    "name": "pg_stat_get_wal_receiver",

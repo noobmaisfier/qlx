@@ -69,25 +69,29 @@ func tableFieldNames(t catalog.Table) map[string]string {
 
 func newTableGen(m *mapper, nm *namer, t catalog.Table, multiSchema bool, jsonTypes map[string]string) *tableGen {
 	g := &tableGen{t: t, m: m, usedFld: map[string]bool{}}
-	prefix := ""
-	if multiSchema {
-		prefix = camel(t.Schema)
-	}
+	// The table symbol and its row type are claimed for one relation
+	// group: for a singular name ("user") the row's natural name is the
+	// table symbol itself, and stepping over that own name to UserRow is
+	// by construction, not a rename — takeOwned reports only a name held
+	// by another owner, so the row warning below (and the symbol one)
+	// fire only on a real conflict (e.g. "users" rows against the
+	// "user" table's symbol).
+	owner := "relation:" + fpkey.Key(t.Schema, t.Name)
 	base := nm.local(t.Schema, t.Name)
 	nm.claimTable(base, t.Schema, t.Name)
-	g.sym = nm.take(base, camel(t.Schema))
-	if g.sym != base {
+	var renamed bool
+	g.sym, renamed = nm.takeOwned(base, camel(t.Schema), owner)
+	if renamed {
 		m.warn(fmt.Sprintf("table %s.%s is called %s in Go, not %s: that name is taken by an enum, one of its values, or another object. "+
 			"The name changes again if the other object goes away: rename one of them to settle it", t.Schema, t.Name, g.sym, base))
 	}
 	g.tname = nm.take(g.sym+"T", "")
 	row := nm.localSingular(t.Schema, t.Name)
-	g.row = nm.take(row, "Row")
-	if g.row != row {
+	g.row, renamed = nm.takeOwned(row, "Row", owner)
+	if renamed {
 		m.warn(fmt.Sprintf("table %s.%s's row type is called %s in Go, not %s: that name is taken by another object. "+
 			"The name changes again if the other object goes away: rename one of them to settle it", t.Schema, t.Name, g.row, row))
 	}
-	_ = prefix
 	for _, c := range t.Columns {
 		cg := colGen{col: c}
 		cg.typ = m.resolve(c.TypeOID)

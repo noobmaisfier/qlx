@@ -53,9 +53,6 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if len(ps) == 0 {
-			return "", nil, c.unsupported(f, "join condition with no operands", "")
-		}
 		on := ps[0]
 		if len(ps) > 1 {
 			on = c.o.Q + ".And(" + strings.Join(ps, ", ") + ")"
@@ -114,19 +111,23 @@ func (c *conv) star(f map[string]any) ([]val, bool, error) {
 	return out, true, nil
 }
 
-// targets renders a select or returning list.
-func (c *conv) targets(l []any, record bool) ([]string, error) {
+// targets renders a select or returning list. The boolean reports
+// whether a literal item was replaced by a column (the EXISTS-body
+// spelling): the select list is then no longer the one the SQL wrote,
+// which matters to a DISTINCT ... OFFSET inside EXISTS.
+func (c *conv) targets(l []any, record bool) ([]string, bool, error) {
 	existsBody := c.exists
 	c.exists = false
+	replaced := false
 	var out []string
 	for _, t := range l {
 		k, f := kindOf(t)
 		if k != "ResTarget" {
-			return nil, c.unsupported(f, "target "+k, "")
+			return nil, false, c.unsupported(f, "target "+k, "")
 		}
 		if ck, cf := kindOf(f["val"]); ck == "ColumnRef" {
 			if vs, ok, err := c.star(cf); err != nil {
-				return nil, err
+				return nil, false, err
 			} else if ok {
 				for _, v := range vs {
 					out = append(out, v.code)
@@ -139,16 +140,17 @@ func (c *conv) targets(l []any, record bool) ([]string, error) {
 		}
 		v, err := c.expr(f["val"])
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if v.lit != nil && existsBody && len(c.sc.b) > 0 && len(c.sc.b[0].tbl.Columns) > 0 {
 			v = colVal(c.sc.b[0], c.sc.b[0].tbl.Columns[0])
+			replaced = true
 		}
 		if v.lit != nil {
-			return nil, c.unsupported(f, "literal in a select list", "use qlx.Val(x)")
+			return nil, false, c.unsupported(f, "literal in a select list", "use qlx.Val(x)")
 		}
 		if v.pred {
-			return nil, c.unsupported(f, "condition in a select list", "")
+			return nil, false, c.unsupported(f, "condition in a select list", "")
 		}
 		alias := str(f, "name")
 		code := v.code
@@ -163,7 +165,23 @@ func (c *conv) targets(l []any, record bool) ([]string, error) {
 		}
 		out = append(out, code)
 	}
-	return out, nil
+	return out, replaced, nil
+}
+
+// offsetNonZero reports whether an OFFSET node is an integer literal
+// other than zero. A non-literal OFFSET is not judged here: intLit
+// refuses it when the OFFSET itself is emitted.
+func (c *conv) offsetNonZero(n any) bool {
+	k, f := kindOf(n)
+	if k != "A_Const" {
+		return false
+	}
+	l, err := c.constant(f)
+	if err != nil || l.kind != "int" {
+		return false
+	}
+	i, err := strconv.ParseInt(l.text, 10, 64)
+	return err == nil && i != 0
 }
 
 func (c *conv) intLit(n any, what string) (string, error) {
@@ -214,7 +232,7 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 		joins = append(joins, "CrossJoin("+fi+")")
 	}
 
-	sel, err := c.targets(list(f, "targetList"), true)
+	sel, replacedLiteral, err := c.targets(list(f, "targetList"), true)
 	if err != nil {
 		return "", err
 	}
@@ -232,7 +250,7 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 			if v.code == "" {
 				return "", c.unsupported(f, "DISTINCT ON of a literal", "")
 			}
-			if v.agg || v.pred {
+			if v.aggOrPred() {
 				return "", c.unsupported(f, "DISTINCT ON of an aggregate or predicate", "")
 			}
 			ons = append(ons, v.code)
@@ -243,7 +261,12 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 			// holds without DISTINCT: SELECT DISTINCT 1 yields one row
 			// while SELECT DISTINCT col yields one per value, and an
 			// OFFSET can then turn an empty result into a non-empty one.
-			if existsBody && f["limitOffset"] != nil {
+			if existsBody && replacedLiteral && c.offsetNonZero(f["limitOffset"]) {
+				// Only a replaced literal makes the list differ from
+				// the SQL, and only a non-zero OFFSET can then turn
+				// an empty EXISTS result into a non-empty one (or
+				// the reverse): a real column list, or OFFSET 0,
+				// keeps the meaning.
 				return "", c.unsupported(f, "DISTINCT with OFFSET inside EXISTS", "the select list is not irrelevant there; write the EXISTS by hand")
 			}
 			calls = append(calls, "Distinct()")
@@ -272,7 +295,7 @@ func (c *conv) selectStmt(f map[string]any) (string, error) {
 			if v.code == "" {
 				return "", c.unsupported(nil, "GROUP BY of a literal or ordinal", "")
 			}
-			if v.agg || v.pred {
+			if v.aggOrPred() {
 				return "", c.unsupported(nil, "GROUP BY of an aggregate or predicate", "")
 			}
 			gs = append(gs, v.code)
@@ -474,7 +497,7 @@ func (c *conv) assign(b binding, col codegen.ColumnName, n any) (string, error) 
 			}
 			return target + ".ToNull()", nil
 		}
-		code, err := c.litCode(v.lit, col.GoType, f)
+		code, err := c.litCodeFam(v.lit, col.GoType, col.Family, f)
 		if err != nil {
 			return "", err
 		}
@@ -534,12 +557,10 @@ func (c *conv) subscriptIndex(n any, at map[string]any) (int, error) {
 
 // assignSubscript renders SET col[i] = v, col[i:j] = v or col[i] = NULL.
 func (c *conv) assignSubscript(b binding, col codegen.ColumnName, ind []any, n any, at map[string]any) (string, error) {
-	// Family, not the Go type: bytea is []byte but is not an array (its
-	// generated col is a Col[[]byte] without At/Slice).
-	if col.Family != "array" || !strings.HasPrefix(col.GoType, "[]") {
+	elemT, isArray := arrayElemType(col)
+	if !isArray {
 		return "", c.unsupported(at, "subscripted assignment to the non-array column "+col.SQL+" ("+col.GoType+")", "PostgreSQL refuses to subscript this type too")
 	}
-	elemT := col.GoType[2:]
 	if len(ind) != 1 {
 		return "", c.unsupported(at, "multiple subscripts on "+col.SQL, "assign the whole column, or write the statement by hand")
 	}
@@ -571,6 +592,13 @@ func (c *conv) assignSubscript(b binding, col codegen.ColumnName, ind []any, n a
 		}
 		target += ".At(" + strconv.Itoa(i) + ")"
 	}
+	// Only a whole-slice assignment carries the column family; an
+	// element assignment's family is the element's, which the column
+	// does not name.
+	sliceFam := ""
+	if isSlice {
+		sliceFam = col.Family
+	}
 	v, err := c.expr(n)
 	if err != nil {
 		return "", err
@@ -588,7 +616,7 @@ func (c *conv) assignSubscript(b binding, col codegen.ColumnName, ind []any, n a
 			}
 			return target + ".ToNull()", nil
 		}
-		code, err := c.litCode(v.lit, want, at)
+		code, err := c.litCodeFam(v.lit, want, sliceFam, at)
 		if err != nil {
 			return "", err
 		}
@@ -617,7 +645,7 @@ func (c *conv) returning(f map[string]any) ([]string, error) {
 	if len(rl) == 0 {
 		return nil, nil
 	}
-	ts, err := c.targets(rl, false)
+	ts, _, err := c.targets(rl, false)
 	if err != nil {
 		return nil, err
 	}
@@ -734,6 +762,20 @@ func (c *conv) onConflict(b binding, oc map[string]any) ([]string, error) {
 					return nil, c.unsupported(oc, "ON CONFLICT "+field+" in conflict target", "write the conflict target by hand")
 				}
 			}
+			// ordering/nulls_ordering (the JSON keys of IndexElem in
+			// libpg_query's proto, pg_query.pb.go) are always emitted
+			// by the real parser, with their DEFAULT values for a plain
+			// target: only a non-default value names a different index
+			// (DESC, an explicit NULLS FIRST/LAST, ...), so only it is
+			// refused.
+			for _, spec := range []struct{ field, def string }{
+				{"ordering", "SORTBY_DEFAULT"},
+				{"nulls_ordering", "SORTBY_NULLS_DEFAULT"},
+			} {
+				if fieldPresent(ef, spec.field) && str(ef, spec.field) != spec.def {
+					return nil, c.unsupported(oc, "ON CONFLICT "+spec.field+" in conflict target", "write the conflict target by hand")
+				}
+			}
 			if str(ef, "name") == "" {
 				return nil, c.unsupported(oc, "expression in conflict target", "")
 			}
@@ -760,9 +802,6 @@ func (c *conv) onConflict(b binding, oc map[string]any) ([]string, error) {
 			ps, err := c.predListCtx(oc["whereClause"], false)
 			if err != nil {
 				return nil, err
-			}
-			if len(ps) == 0 {
-				return nil, c.unsupported(oc, "ON CONFLICT WHERE with no operands", "")
 			}
 			p := ps[0]
 			if len(ps) > 1 {

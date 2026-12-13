@@ -130,6 +130,20 @@ var strictButNullableSig = map[string]bool{
 	"pg_read_binary_file(text,int8,int8,bool)": true,
 }
 
+// retNullableCapable reports whether a result of this Go type may be
+// wrapped in qt.Null for f. Almost every mapped type may; bytea ([]byte)
+// may not in general — a nil slice must stay distinct from an empty one —
+// but the strictButNullableSig overloads (pg_read_binary_file with
+// missing_ok) return NULL for non-NULL input, so their bytea result is
+// nullable-capable. Targeted by signature, so no other bytea wrapper
+// (decode, sha256, aggregates over bytea, ...) changes.
+func retNullableCapable(f *Fn, rt goType) bool {
+	if rt.nullOK {
+		return true
+	}
+	return f != nil && rt.expr == "[]byte" && strictButNullableSig[f.Sig()]
+}
+
 func mayReturnNull(f *Fn) bool {
 	name := f.Name
 	switch name {
@@ -381,6 +395,12 @@ type outCol struct {
 // later release removed stays usable for the older servers you still target
 // and fails at render time (not at run time) for the newer ones.
 func Generate(l *Ledger, pkg string) (*Result, error) {
+	if l == nil {
+		return nil, fmt.Errorf("pgcat: Generate on a nil ledger")
+	}
+	if err := l.Err(); err != nil {
+		return nil, err
+	}
 	res := &Result{Files: map[string][]byte{}, Report: Report{Skipped: map[string]int{}}}
 	skip := func(why string) { res.Report.Skipped[why]++ }
 
@@ -554,14 +574,14 @@ func Generate(l *Ledger, pkg string) (*Result, error) {
 		}
 		w.ret = rt
 		w.tparam = pc.params
-		w.retNul = (!f.Strict || mayReturnNull(f)) && rt.nullOK
+		w.retNul = (!f.Strict || mayReturnNull(f)) && retNullableCapable(f, rt)
 		if f.Kind == "a" {
 			w.retNul = rt.nullOK && !neverNullAgg[f.Name] // an aggregate over no rows is NULL
 		}
 		if f.Kind == "w" {
 			w.retNul = rt.nullOK // an extension window function may give NULL (ST_ClusterDBSCAN marks noise with NULL)
 		}
-		allNullable := f.Kind != "a" && f.Kind != "w" && len(w.params) > 0 && f.Strict && rt.nullOK && len(pc.params) == 0 && w.variadic == ""
+		allNullable := f.Kind != "a" && f.Kind != "w" && len(w.params) > 0 && f.Strict && retNullableCapable(f, rt) && len(pc.params) == 0 && w.variadic == ""
 		for _, p := range w.params {
 			if !p.nullOK {
 				allNullable = false
@@ -993,7 +1013,7 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, nullable bool, imports map[string]bo
 	ret := w.ret.expr
 	if nullable || w.retNul {
 		ret = "qt.Null[" + ret + "]"
-		if !w.ret.nullOK {
+		if !retNullableCapable(w.fn, w.ret) {
 			ret = w.ret.expr
 		}
 	}

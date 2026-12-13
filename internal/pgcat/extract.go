@@ -226,13 +226,14 @@ func ExtractExtension(c pgtool.Conn, extension string) (*Ledger, error) {
 // Merged ledgers do not carry them unless they were extracted after this
 // field existed, so run it once on any server of a targeted major; columns
 // of a function the server does not have stay as they were. An entry only
-// adopts the shape that exists on the fresh server's version: a ledger with
-// two forms of one signature must not give both the columns of one of them.
+// adopts the shape that exists on the fresh server's version, in its own
+// schema: a ledger with two forms of one signature (or the same signature
+// in two schemas) must not give both the columns of one of them.
 func Enrich(l, fresh *Ledger) (n int) {
-	shapes := map[string][]fnShape{}
+	shapes := map[fnShapeID][]fnShape{}
 	for _, f := range fresh.Funcs {
 		if len(f.Outs) > 0 {
-			shapes[f.Sig()] = append(shapes[f.Sig()], fnShape{f.Since, f.Until, f.Outs})
+			shapes[shapeID(f)] = append(shapes[shapeID(f)], fnShape{f.Since, f.Until, f.Outs})
 		}
 	}
 	for i := range l.Funcs {
@@ -248,7 +249,7 @@ func Enrich(l, fresh *Ledger) (n int) {
 				vs = append(vs, v)
 			}
 		}
-		if o, ok := shapeFor(shapes[f.Sig()], vs); ok {
+		if o, ok := shapeFor(shapes[shapeID(*f)], vs); ok {
 			f.Outs = o
 			n++
 		}

@@ -75,6 +75,10 @@ func TestSplitCopyDetectionIsLexical(t *testing.T) {
 		{"nested comment", "COPY t /* outer /* FROM STDIN */ still */ FROM PROGRAM 'x';\nSELECT 1;\n", 2},
 		{"stdin with options and comment", "COPY /* c */ t FROM stdin WITH (FORMAT csv);\n1;2\n\\.\nSELECT 1;\n", 2},
 		{"quoted table name", "COPY \"from\" FROM stdin;\n1\n\\.\nSELECT 1;\n", 2},
+		{"stdin as table name, stdin source", "COPY stdin FROM stdin;\n1;2\n\\.\nSELECT 1;\n", 2},
+		{"stdout as table name, stdin source", "COPY stdout FROM stdin;\n1\n\\.\nSELECT 1;\n", 2},
+		{"stdin as table, stdout target", "COPY stdin TO stdout;\nSELECT 1;\nSELECT 2;\n", 3},
+		{"stdout as table, stdout target", "COPY stdout TO stdout;\nSELECT 1;\n", 2},
 	}
 	for _, tc := range cases {
 		ss := Split("f", tc.src)
@@ -84,6 +88,40 @@ func TestSplitCopyDetectionIsLexical(t *testing.T) {
 			}
 			t.Errorf("%s: got %d statements, want %d", tc.name, len(ss), tc.want)
 		}
+	}
+}
+
+// stdin/stdout before any FROM/TO are the table name, not the COPY's
+// source: COPY stdin FROM stdin still has a data block to skip, and
+// COPY stdin TO stdout has none.
+func TestSplitCopyStdinStdoutAsTableNames(t *testing.T) {
+	ss := Split("f", "COPY stdin FROM stdin;\n1;2\n\\.\nSELECT 1;\n")
+	if len(ss) != 2 || ss[0].SQL != "COPY stdin FROM stdin" || ss[1].SQL != "SELECT 1" || ss[1].Line != 4 {
+		t.Fatalf("stdin table/source: %v", ss)
+	}
+	ss = Split("f", "COPY stdout FROM stdin;\n1\n\\.\nSELECT 1;\n")
+	if len(ss) != 2 || ss[1].SQL != "SELECT 1" {
+		t.Fatalf("stdout table, stdin source: %v", ss)
+	}
+	ss = Split("f", "COPY stdin TO stdout;\nSELECT 1;\nSELECT 2;\n")
+	if len(ss) != 3 || ss[1].SQL != "SELECT 1" || ss[2].SQL != "SELECT 2" {
+		t.Fatalf("stdin table, stdout target: %v", ss)
+	}
+}
+
+// Data is skipped only when the COPY statement was really emitted: a stray
+// semicolon after the data block emits nothing, and must not skip the
+// following statement as if it were more COPY data.
+func TestSplitCopyDataSkippedOnlyWhenCopyEmitted(t *testing.T) {
+	ss := Split("f", "COPY t FROM stdin;\n1\n\\.\n;\nSELECT 1;\n")
+	if len(ss) != 2 || ss[0].SQL != "COPY t FROM stdin" || ss[1].SQL != "SELECT 1" {
+		t.Fatalf("stray semicolon after COPY data: %v", ss)
+	}
+	// A stray semicolon before the COPY likewise emits nothing and must
+	// not consume the COPY or its data.
+	ss = Split("f", ";\nCOPY t FROM stdin;\n1\n\\.\nSELECT 1;\n")
+	if len(ss) != 2 || ss[0].SQL != "COPY t FROM stdin" || ss[1].SQL != "SELECT 1" {
+		t.Fatalf("stray semicolon before COPY: %v", ss)
 	}
 }
 

@@ -286,7 +286,11 @@ func oneColumn() q.SelectQuery {
 	return q.Select(Users.Nickname).From(Users)
 }
 
+func genericTwo[T any](v T) q.SelectQuery { return q.Select(Users.ID, Users.Email).From(Users) }
+
 func helpers() {
+	pgxexec.One[UserRow](nil, nil, genericTwo[int](1))                                 // fine: the generic helper is followed
+	pgxexec.One[TwoInts](nil, nil, genericTwo[int](1))                                 // want `V018 column 2 \(Users.Email\) into TwoInts.ID: string column` `V018 column id \(position 1\) matches field TwoInts.ID`
 	pgxexec.One[UserRow](nil, nil, twoColumns())                                       // fine
 	pgxexec.One[UserRow](nil, nil, twoColumns().Where(Users.ID.Eq(1)).Limit(1))        // fine: the call site adds no column
 	pgxexec.One[TwoInts](nil, nil, twoColumns())                                       // want `V018 column 2 \(Users.Email\) into TwoInts.ID: string column` `V018 column id \(position 1\) matches field TwoInts.ID`

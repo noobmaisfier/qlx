@@ -77,6 +77,49 @@ func TestGeneratedPackagesAreUpToDate(t *testing.T) {
 	})
 }
 
+// The committed docs/pgcat pages must be exactly what the committed
+// ledger generates, like TestGeneratedPackagesAreUpToDate for the code.
+// If this fails:
+//
+//	go run ./cmd/pgcat docs -ledger pgcat.json -o docs/pgcat
+//
+// Skipped only when the ledger itself is absent.
+func TestDocsAreUpToDate(t *testing.T) {
+	data, err := os.ReadFile("../../pgcat.json")
+	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skip("pgcat.json not present")
+		}
+		t.Fatal(err)
+	}
+	l, err := pgcat.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := pgcat.Generate(l, "pg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := pgcat.Docs(l, res, "pg")
+	for name, src := range want {
+		got, err := os.ReadFile(filepath.Join("../../docs/pgcat", name))
+		if err != nil || !bytes.Equal(got, src) {
+			t.Errorf("docs/pgcat/%s is stale (err=%v); regenerate with: go run ./cmd/pgcat docs -ledger pgcat.json -o docs/pgcat", name, err)
+		}
+	}
+	// Nothing generated may linger after a page stops being emitted.
+	filepath.WalkDir("../../docs/pgcat", func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel("../../docs/pgcat", path)
+		if _, ok := want[filepath.ToSlash(rel)]; !ok {
+			t.Errorf("docs/pgcat/%s is not generated from pgcat.json", rel)
+		}
+		return nil
+	})
+}
+
 func TestGenerateIsDeterministic(t *testing.T) {
 	data, _ := os.ReadFile("../../pgcat.json")
 	l, _ := pgcat.Parse(data)

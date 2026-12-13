@@ -106,25 +106,60 @@ func PrefixOpSince[T any](min int, schema, sym string, r Value) Expr[T] {
 // the function it is passed to. Without it an overloaded built-in such as
 // abs($1) is ambiguous to the server; with it the call resolves to exactly the
 // overload the Go signature names. Anything that is not a bare placeholder
-// already has a type and is rendered unchanged.
+// already has a type and is rendered unchanged — except that a placeholder
+// under a transparent wrapper (NOT NULL, a version gate) still needs its
+// pin: the wrappers render the placeholder bare, so pinning only the
+// immediate node would silently drop the declared type.
 type placeholderTyped struct {
 	n node
 	t typeRef
 }
 
-func (p placeholderTyped) render(b *builder) {
-	switch n := p.n.(type) {
-	case argNode, paramNode:
-		castNode{p.n, p.t}.render(b)
-	case typedArgNode:
-		if g, ok := pgTypeName(n.v); ok && p.t.matchesType(g) {
-			n.render(b)
-		} else {
-			castNode{argNode{n.v}, p.t}.render(b)
-		}
-	default:
-		p.n.render(b)
+// pinnedArgNode rebuilds n with a bare placeholder leaf cast to t,
+// preserving any wrappers around the leaf so their renders (NOT NULL
+// below/above PG19, version gates) still apply. The second result is
+// false when no placeholder leaf sits underneath.
+func pinnedArgNode(n node, t typeRef) (node, bool) {
+	if isTypedNil(n) {
+		return n, false
 	}
+	switch c := n.(type) {
+	case argNode, paramNode:
+		return castNode{n, t}, true
+	case typedArgNode:
+		if g, ok := pgTypeName(c.v); ok && t.matchesType(g) {
+			return c, true
+		}
+		return castNode{argNode{c.v}, t}, true
+	case placeholderTyped:
+		// An inner pin wins, exactly as rendering the inner
+		// placeholderTyped directly would.
+		return pinnedArgNode(c.n, c.t)
+	case notNullNode:
+		if inner, ok := pinnedArgNode(c.n, t); ok {
+			c.n = inner
+			return c, true
+		}
+	case versioned:
+		if inner, ok := pinnedArgNode(c.inner, t); ok {
+			c.inner = inner
+			return c, true
+		}
+	case versionedRange:
+		if inner, ok := pinnedArgNode(c.inner, t); ok {
+			c.inner = inner
+			return c, true
+		}
+	}
+	return n, false
+}
+
+func (p placeholderTyped) render(b *builder) {
+	if pinned, ok := pinnedArgNode(p.n, p.t); ok {
+		pinned.render(b)
+		return
+	}
+	p.n.render(b)
 }
 
 // ArgT adapts an operand for a function call and pins the placeholder type;

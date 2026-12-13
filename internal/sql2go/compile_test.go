@@ -44,14 +44,15 @@ func (EventsT) As(alias string) EventsT { return newEvents(alias) }
 // assignment spellings compile against a real column.
 type DocsT struct {
 	q.TableRef
-	ID   q.NumCol[int64]
-	Name q.TextCol[string]
-	Tags q.ArrayCol[string]
+	ID    q.NumCol[int64]
+	Name  q.TextCol[string]
+	Tags  q.ArrayCol[string]
+	Flags q.ArrayCol[bool]
 }
 
 func newDocs(alias string) DocsT {
 	t := q.TableRef{Schema: "public", Name: "docs", Alias: alias}
-	return DocsT{TableRef: t, ID: q.NewNumCol[int64](t, "id"), Name: q.NewTextCol[string](t, "name"), Tags: q.NewArrayCol[string](t, "tags")}
+	return DocsT{TableRef: t, ID: q.NewNumCol[int64](t, "id"), Name: q.NewTextCol[string](t, "name"), Tags: q.NewArrayCol[string](t, "tags"), Flags: q.NewArrayCol[bool](t, "flags")}
 }
 
 var Docs = newDocs("")
@@ -109,7 +110,15 @@ func TestEmittedCodeCompilesAndRenders(t *testing.T) {
 	// A boolean column used as a condition: Eq(true) (also under Not),
 	// while an explicit IS TRUE spells IsTrue().
 	boolCond := q.Select(Events.Label).From(Events).Where(Events.Active.Eq(true), q.Not(Events.Active.Eq(true)), Events.Active.IsTrue())
-	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2, only, onlyU, sub, subIf, arrOnly, arrOnlyAlias, arr, arrRead, boolCond} {
+	// CASE NULL branches as q.Val(qt.None[T]()) operands, all-literal
+	// CASE, literal CAST via q.Val, and bare subscript forms
+	// (COALESCE / IN / bare boolean condition).
+	caseNull := q.Select(q.Case[qt.Null[string]]().WhenX(Users.ID.Gt(0), q.Val(qt.None[string]())).ElseX(Users.Nickname)).From(Users)
+	caseNullElse := q.Select(q.Case[qt.Null[string]]().WhenX(Users.ID.Gt(0), Users.Nickname).ElseX(q.Val(qt.None[string]()))).From(Users)
+	caseLit := q.Select(q.Case[string]().When(Users.Tier.Eq("pro"), "pro").Else("standard")).From(Users)
+	castLit := q.Select(q.Cast(q.Val(5), q.PgInt8), q.Cast(q.Val("x"), q.PgText)).From(Users)
+	bareForms := q.Select(q.Coalesce(Docs.Tags.At(1).Expr(), "x")).From(Docs).Where(Docs.Tags.At(1).Expr().In(qt.Some[string]("x")), Docs.Flags.At(1).Expr().Eq(qt.Some[bool](true)))
+	for _, s := range []q.Statement{stmt, ins, upd, del, nul, nn, ex, mm, mm2, only, onlyU, sub, subIf, arrOnly, arrOnlyAlias, arr, arrRead, boolCond, caseNull, caseNullElse, caseLit, castLit, bareForms} {
 		if _, err := q.Render(q.Dialect{Version: q.PG17}, s); err != nil {
 			t.Error(err)
 		}

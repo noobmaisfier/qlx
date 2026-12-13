@@ -150,6 +150,14 @@ func (n Null[T]) Value() (driver.Value, error) {
 		}
 		return valuer.Value()
 	}
+	// A nil slice or map is SQL NULL (the convention the Null doc states):
+	// the default converter returns a typed nil []byte for []byte(nil),
+	// which reads as a present empty bytea to a caller comparing against
+	// nil, and refuses maps outright, so normalise both here. A non-nil
+	// empty slice or map falls through and keeps its present meaning.
+	if rv := reflect.ValueOf(n.V); (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map) && rv.IsNil() {
+		return nil, nil
+	}
 	if dv, err := driver.DefaultParameterConverter.ConvertValue(n.V); err == nil {
 		return dv, nil
 	}
@@ -168,10 +176,8 @@ func (n Null[T]) Value() (driver.Value, error) {
 		h := hex.EncodeToString(x[:])
 		return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:], nil
 	}
+	// (A nil slice already returned SQL NULL above.)
 	if rv := reflect.ValueOf(n.V); rv.Kind() == reflect.Slice {
-		if rv.IsNil() {
-			return nil, nil
-		}
 		parts := make([]string, rv.Len())
 		for i := range parts {
 			s, err := pgtext.ArrayElem(rv.Index(i).Interface())

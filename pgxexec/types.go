@@ -2,8 +2,10 @@ package pgxexec
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"reflect"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -78,9 +80,29 @@ func (p refusedEncode) Encode(value any, buf []byte) ([]byte, error) {
 
 type refusedScan struct{ oid uint32 }
 
-func (p refusedScan) Scan(src []byte, target any) error { return binaryRefused(p.oid) }
+func (p refusedScan) Scan(src []byte, target any) error {
+	// SQL NULL has no format: a nil source scans as NULL in binary too,
+	// exactly as DecodeValue/DecodeDatabaseSQLValue pass it through.
+	// Only a present value in binary is refused.
+	if src == nil {
+		if sc, ok := target.(sql.Scanner); ok {
+			return sc.Scan(nil)
+		}
+		if rv := reflect.ValueOf(target); rv.Kind() == reflect.Pointer && !rv.IsNil() {
+			rv.Elem().Set(reflect.Zero(rv.Type().Elem()))
+		}
+		return nil
+	}
+	return binaryRefused(p.oid)
+}
 
 func (c textOnlyCodec) DecodeDatabaseSQLValue(m *pgtype.Map, oid uint32, format int16, src []byte) (driver.Value, error) {
+	// NULL has no format: a nil source decodes to SQL NULL whatever format
+	// was asked for, exactly as refusedEncode already preserves NULL on the
+	// way out. Only a present value in binary is refused.
+	if src == nil {
+		return nil, nil
+	}
 	if format != pgtype.TextFormatCode {
 		return nil, binaryRefused(oid)
 	}
@@ -88,6 +110,9 @@ func (c textOnlyCodec) DecodeDatabaseSQLValue(m *pgtype.Map, oid uint32, format 
 }
 
 func (c textOnlyCodec) DecodeValue(m *pgtype.Map, oid uint32, format int16, src []byte) (any, error) {
+	if src == nil {
+		return nil, nil
+	}
 	if format != pgtype.TextFormatCode {
 		return nil, binaryRefused(oid)
 	}
@@ -219,7 +244,9 @@ ORDER BY t.oid`
 // call it yourself on a connection you opened another way, or after a
 // migration created types the connection has not seen.
 //
-// It costs two queries. A domain whose base type pgx cannot resolve is
+// It costs two queries. Domains are resolved before the ranges (a range
+// subtype may be a domain) and again after them (a domain may be over a
+// custom range). A domain whose base type pgx still cannot resolve is
 // skipped (its scalar values still work through text), as is a range whose
 // subtype cannot be resolved.
 func LoadTypes(ctx context.Context, c *pgx.Conn) error {
@@ -270,30 +297,37 @@ func loadTypesInto(ctx context.Context, q queryer, m *pgtype.Map) error {
 			registerTextWithArray(m, r.name, r.oid, r.array)
 		}
 	}
-	// domains, repeated until nothing more resolves (a domain over a domain)
-	for pending := all; len(pending) > 0; {
-		var next []row
-		for _, r := range pending {
-			if r.kind != "d" {
-				continue
+	// Domains, repeated until nothing more resolves (a domain over a
+	// domain). Run twice: now, because a range's subtype may be a domain
+	// and the range section below needs it registered; and again after the
+	// ranges, because a domain may equally be over a custom range type
+	// that only the range section registers.
+	registerDomains := func() {
+		for pending := all; len(pending) > 0; {
+			var next []row
+			for _, r := range pending {
+				if r.kind != "d" {
+					continue
+				}
+				base, ok := m.TypeForOID(r.base)
+				if !ok {
+					next = append(next, r)
+					continue
+				}
+				if _, known := m.TypeForOID(r.oid); !known {
+					m.RegisterType(&pgtype.Type{Name: r.name, OID: r.oid, Codec: base.Codec})
+				}
+				if el, ok := m.TypeForOID(r.oid); ok {
+					registerArray(m, r.name, el, r.array)
+				}
 			}
-			base, ok := m.TypeForOID(r.base)
-			if !ok {
-				next = append(next, r)
-				continue
+			if len(next) == len(pending) {
+				break
 			}
-			if _, known := m.TypeForOID(r.oid); !known {
-				m.RegisterType(&pgtype.Type{Name: r.name, OID: r.oid, Codec: base.Codec})
-			}
-			if el, ok := m.TypeForOID(r.oid); ok {
-				registerArray(m, r.name, el, r.array)
-			}
+			pending = next
 		}
-		if len(next) == len(pending) {
-			break
-		}
-		pending = next
 	}
+	registerDomains()
 	// The database's own range and multirange types, registered with the
 	// qt-wrapped codecs (see registerRangeCodecs) so Null[Range] scans do
 	// not fall through to the sql.Scanner path for custom OIDs. Ranges go
@@ -360,5 +394,8 @@ func loadTypesInto(ctx context.Context, q queryer, m *pgtype.Map) error {
 			}
 		}
 	}
+	// Second domain pass, now that custom ranges exist for a domain to be
+	// over (see registerDomains above).
+	registerDomains()
 	return nil
 }

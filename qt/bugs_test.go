@@ -234,6 +234,7 @@ func TestRangeJSONInclusiveUnbounded(t *testing.T) {
 		"null lower":           {Null: true, LowerInc: true},
 		"null upper":           {Null: true, UpperInc: true},
 		"null and empty lower": {Null: true, Empty: true, LowerInc: true},
+		"null and empty":       {Null: true, Empty: true},
 		// Bounds on a Null/Empty range must not be silently dropped either:
 		// {"empty":true} cannot carry them back.
 		"empty with lower":        {Empty: true, Lower: ip(1)},
@@ -299,8 +300,8 @@ func TestRangeJSONInclusiveUnbounded(t *testing.T) {
 	}
 }
 
-// 5. A NULL element inside a multirange has no text form; Range.Value gives
-// Null precedence over Empty, and Multirange.Value follows it.
+// 5. A NULL or empty element inside a multirange has no text form, and
+// Range.Value / MarshalJSON refuse the Null&&Empty state outright.
 func TestMultirangeValueNullElement(t *testing.T) {
 	good := Range[int]{Lower: ip(1), Upper: ip(2), LowerInc: true}
 	for name, m := range map[string]Multirange[int]{
@@ -312,15 +313,26 @@ func TestMultirangeValueNullElement(t *testing.T) {
 			t.Errorf("%s: Value() = %v, want error", name, v)
 		}
 	}
-	// Range.Value itself: Null wins over Empty exactly as before.
-	if v, err := (Range[int]{Null: true, Empty: true}).Value(); err != nil || v != nil {
-		t.Fatalf("Range Null+Empty Value = %v %v, want nil,nil", v, err)
+	// Range.Value itself now refuses Null&&Empty (checkRange), as
+	// MarshalJSON does; String stays a tolerant display (Null wins).
+	if v, err := (Range[int]{Null: true, Empty: true}).Value(); err == nil {
+		t.Fatalf("Range Null+Empty Value = %v, want an error", v)
 	}
 	if s := (Range[int]{Null: true, Empty: true}).String(); s != "NULL" {
 		t.Fatalf("Range Null+Empty String = %q, want NULL", s)
 	}
-	// Ordinary elements (including an empty one) still encode.
-	v, err := Multirange[int]{good, {Empty: true}}.Value()
+	// An empty element is refused too: a PostgreSQL multirange never
+	// contains one, and the text form must not silently drop it.
+	for name, m := range map[string]Multirange[int]{
+		"empty element":       {good, {Empty: true}},
+		"only empty elements": {{Empty: true}, {Empty: true}},
+	} {
+		if v, err := m.Value(); err == nil {
+			t.Errorf("%s: Value() = %v, want error", name, v)
+		}
+	}
+	// Ordinary elements still encode.
+	v, err := Multirange[int]{good, {Lower: ip(3), Upper: ip(4)}}.Value()
 	if err != nil || v == nil {
 		t.Fatalf("valid multirange Value = %v %v", v, err)
 	}
@@ -797,8 +809,8 @@ func TestDateInPGDSTSemantics(t *testing.T) {
 		// Apia skipped 2011-12-30 entirely (-10:00 -> +14:00). PostgreSQL
 		// applies the pre-gap offset, so midnight of the skipped day is
 		// 2011-12-31 00:00 +14:00 (time.Date lands on 2011-12-29 00:00 -10).
-		// This is the documented limit of On's probing: a skipped whole day
-		// still resolves at midnight, but a midday time on it does not.
+		// Midday on the skipped day resolves the same way (see
+		// TestTimeOfDayOnLargeTransitions).
 		{"Pacific/Apia", DateOf(2011, time.December, 30), time.Date(2011, time.December, 30, 10, 0, 0, 0, time.UTC), "skipped day"},
 		// An ordinary midnight is unchanged.
 		{"America/New_York", DateOf(2024, time.March, 10), time.Date(2024, time.March, 10, 5, 0, 0, 0, time.UTC), "ordinary"},
@@ -842,5 +854,197 @@ func TestDateAddMonthsClamps(t *testing.T) {
 		if got := c.from.AddMonths(c.n); got != c.want {
 			t.Errorf("%v.AddMonths(%d) = %v, want %v", c.from, c.n, got, c.want)
 		}
+	}
+}
+
+// 15. TimeOfDay/TimeTZ MarshalText (hence JSON) rejects an out-of-domain
+// value built by raw conversion instead of emitting the clamped display;
+// a range or multirange carrying such a bound fails Value and MarshalJSON
+// locally through the bound's driver.Valuer.
+func TestTimeOfDayMarshalTextDomain(t *testing.T) {
+	for _, bad := range []TimeOfDay{-1, -3600_000_000, microsPerDay + 1, math.MaxInt64} {
+		if _, err := bad.MarshalText(); err == nil {
+			t.Errorf("TimeOfDay(%d).MarshalText accepted", int64(bad))
+		}
+		if _, err := json.Marshal(bad); err == nil {
+			t.Errorf("json.Marshal(TimeOfDay(%d)) accepted", int64(bad))
+		}
+		if _, err := json.Marshal(struct{ T TimeOfDay }{bad}); err == nil {
+			t.Errorf("json.Marshal(struct with TimeOfDay(%d)) accepted", int64(bad))
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		v    TimeTZ
+	}{
+		{"clock negative", TimeTZ{Time: TimeOfDay(-1), Offset: 3600}},
+		{"clock past 24:00", TimeTZ{Time: TimeOfDay(microsPerDay + 1), Offset: 3600}},
+		{"offset too large", TimeTZ{Time: TimeOfDayOf(12, 0, 0, 0), Offset: 57600}},
+		{"offset MinInt32", TimeTZ{Time: TimeOfDayOf(12, 0, 0, 0), Offset: math.MinInt32}},
+	} {
+		if _, err := tc.v.MarshalText(); err == nil {
+			t.Errorf("%s: MarshalText accepted", tc.name)
+		}
+		if _, err := json.Marshal(tc.v); err == nil {
+			t.Errorf("%s: json.Marshal accepted", tc.name)
+		}
+	}
+	// In-domain values still marshal as before.
+	if b, err := json.Marshal(TimeOfDayOf(1, 2, 3, 400000)); err != nil || string(b) != `"01:02:03.4"` {
+		t.Errorf("valid TimeOfDay JSON = %s %v", b, err)
+	}
+	if b, err := json.Marshal(TimeTZ{Time: TimeOfDayOf(12, 0, 0, 0), Offset: -18000}); err != nil || string(b) != `"12:00:00-05:00"` {
+		t.Errorf("valid TimeTZ JSON = %s %v", b, err)
+	}
+	// Range bounds are validated through their Valuer, locally.
+	badLo := TimeOfDay(-3600_000_000)
+	r := Range[TimeOfDay]{Lower: &badLo, LowerInc: true}
+	if v, err := r.Value(); err == nil {
+		t.Errorf("Range[TimeOfDay] with out-of-domain lower bound Value = %v, want error", v)
+	}
+	if _, err := json.Marshal(r); err == nil {
+		t.Error("Range[TimeOfDay] with out-of-domain lower bound marshaled")
+	}
+	goodLo := TimeOfDayOf(1, 0, 0, 0)
+	if v, err := (Range[TimeOfDay]{Lower: &goodLo, LowerInc: true}).Value(); err != nil {
+		t.Errorf("valid Range[TimeOfDay] Value = %v %v", v, err)
+	}
+	m := Multirange[TimeOfDay]{{Lower: &badLo, LowerInc: true}}
+	if v, err := m.Value(); err == nil {
+		t.Errorf("Multirange[TimeOfDay] with bad bound Value = %v, want error", v)
+	}
+	if _, err := json.Marshal(m); err == nil {
+		t.Error("Multirange[TimeOfDay] with bad bound marshaled")
+	}
+	badTZ := TimeTZ{Time: TimeOfDayOf(12, 0, 0, 0), Offset: 57600}
+	rtz := Range[TimeTZ]{Upper: &badTZ, UpperInc: true}
+	if _, err := rtz.Value(); err == nil {
+		t.Error("Range[TimeTZ] with out-of-range offset bound Value accepted")
+	}
+	if _, err := json.Marshal(rtz); err == nil {
+		t.Error("Range[TimeTZ] with out-of-range offset bound marshaled")
+	}
+	// The wrapped error still unwraps to the bound's own error (ID).
+	setTestKey(t)
+	badID := IDOf[spaceA](int64(1) << 48)
+	rid := Range[ID[spaceA]]{Lower: &badID, LowerInc: true}
+	if _, err := rid.Value(); !errors.Is(err, ErrIDRange) {
+		t.Errorf("Range[ID] out-of-domain bound Value error = %v, want ErrIDRange", err)
+	}
+}
+
+// 16. Candidate-offset selection for transitions longer than 3 hours:
+// a repeated dateline day is ambiguous (last occurrence wins) and a
+// skipped dateline day is a gap (pre-transition offset), at midnight and
+// midday alike. The ≤3h DST cases stay in the tests above.
+func TestTimeOfDayOnLargeTransitions(t *testing.T) {
+	// Ambiguous: a whole day repeated. Apia 1892-07-04 (+12:33:04 →
+	// -11:26:56). Midnight = second occurrence, 1892-07-04 11:26:56 UTC.
+	apia, err := time.LoadLocation("Pacific/Apia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := DateOf(1892, time.July, 4).In(apia)
+	want := time.Date(1892, time.July, 4, 11, 26, 56, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("Apia 1892-07-04 In = %v (%s), want second occurrence %v (%s)", got, got.Format("2006-01-02 15:04:05 -0700 MST"), want, want.In(apia).Format("2006-01-02 15:04:05 -0700 MST"))
+	}
+	if _, off := got.Zone(); off != -41216 {
+		t.Errorf("Apia 1892-07-04 In offset = %d, want -41216 (second occurrence)", off)
+	}
+	// Midday the same day also occurs twice; the second wins.
+	got = TimeOfDayOf(12, 0, 0, 0).On(DateOf(1892, time.July, 4), apia)
+	want = time.Date(1892, time.July, 4, 23, 26, 56, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("Apia 1892-07-04 12:00 On = %v (%s), want %v", got, got.Format("2006-01-02 15:04:05 -0700 MST"), want)
+	}
+	// Juneau 1867: another repeated day (+15:02:19 → -08:57:41 on
+	// 1867-10-19, repeating wall times from Oct 18 16:02 to Oct 19 15:02).
+	// Oct 19 noon occurs twice; the second occurrence wins.
+	juneau, err := time.LoadLocation("America/Juneau")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = TimeOfDayOf(12, 0, 0, 0).On(DateOf(1867, time.October, 19), juneau)
+	want = time.Date(1867, time.October, 19, 20, 57, 41, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("Juneau 1867-10-19 12:00 On = %v (%s), want %v", got, got.Format("2006-01-02 15:04:05 -0700 MST"), want)
+	}
+	// Gap: a whole day skipped. Apia 2011-12-30 midday (-10:00 → +14:00)
+	// uses the pre-transition offset: 2011-12-30 22:00 UTC, shown as
+	// 2011-12-31 12:00 +14:00. (Midnight already resolved this way.)
+	got = TimeOfDayOf(12, 0, 0, 0).On(DateOf(2011, time.December, 30), apia)
+	want = time.Date(2011, time.December, 30, 22, 0, 0, 0, time.UTC)
+	if !got.Equal(want) || got.Day() != 31 || got.Hour() != 12 {
+		t.Errorf("Apia 2011-12-30 12:00 On = %v (%s), want %v (2011-12-31 12:00 +14:00)", got, got.Format("2006-01-02 15:04:05 -0700 MST"), want)
+	}
+	// Kiritimati 1994-12-31 skipped (-10:00 → +14:00), midday.
+	kiritimati, err := time.LoadLocation("Pacific/Kiritimati")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = TimeOfDayOf(12, 0, 0, 0).On(DateOf(1994, time.December, 31), kiritimati)
+	want = time.Date(1994, time.December, 31, 22, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("Kiritimati 1994-12-31 12:00 On = %v (%s), want %v", got, got.Format("2006-01-02 15:04:05 -0700 MST"), want)
+	}
+	// Kwajalein 1993-08-21 skipped (-12:00 → +12:00), midnight.
+	kwajalein, err := time.LoadLocation("Pacific/Kwajalein")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = DateOf(1993, time.August, 21).In(kwajalein)
+	want = time.Date(1993, time.August, 21, 12, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("Kwajalein 1993-08-21 In = %v (%s), want %v", got, got.Format("2006-01-02 15:04:05 -0700 MST"), want)
+	}
+	// Manila 1844-12-31 skipped (-15:56:08 → +08:03:08), midday:
+	// naive − (−57368s) = 1845-01-01 03:56:08 UTC.
+	manila, err := time.LoadLocation("Asia/Manila")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = TimeOfDayOf(12, 0, 0, 0).On(DateOf(1844, time.December, 31), manila)
+	want = time.Date(1845, time.January, 1, 3, 56, 8, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("Manila 1844-12-31 12:00 On = %v (%s), want %v", got, got.Format("2006-01-02 15:04:05 -0700 MST"), want)
+	}
+}
+
+// 17. Fractions longer than 6 digits round to microseconds ties-to-even.
+func TestParseTimeOfDayLongFractionRounding(t *testing.T) {
+	for in, want := range map[string]TimeOfDay{
+		"12:00:00.1234564":   TimeOfDayOf(12, 0, 0, 123456), // below half: down
+		"12:00:00.1234567":   TimeOfDayOf(12, 0, 0, 123457), // above half: up
+		"12:00:00.1234565":   TimeOfDayOf(12, 0, 0, 123456), // exact tie, even stays
+		"12:00:00.1234575":   TimeOfDayOf(12, 0, 0, 123458), // exact tie, odd rounds up to even
+		"12:00:00.0000005":   TimeOfDayOf(12, 0, 0, 0),      // tie to even zero
+		"12:00:00.0000015":   TimeOfDayOf(12, 0, 0, 2),      // tie, 1 is odd
+		"12:00:00.00000150":  TimeOfDayOf(12, 0, 0, 2),      // trailing zeros keep the tie
+		"12:00:00.00000151":  TimeOfDayOf(12, 0, 0, 2),      // just above half
+		"12:00:00.9999995":   TimeOfDayOf(12, 0, 1, 0),      // carry into the next second
+		"23:59:59.9999995":   TimeOfDay(microsPerDay),       // carry to exactly 24:00:00
+		"23:59:60.0000005":   TimeOfDay(microsPerDay),       // leap second, tie stays at 24:00:00
+		"01:02:03.123456789": TimeOfDayOf(1, 2, 3, 123457),  // nanosecond-grade input
+	} {
+		got, err := ParseTimeOfDay(in)
+		if err != nil || got != want {
+			t.Errorf("ParseTimeOfDay(%q) = %v %v, want %v", in, got, err, want)
+		}
+	}
+	// Rounded totals past 24:00:00 are still rejected.
+	for _, in := range []string{"24:00:00.0000006", "24:00:00.0000015"} {
+		if _, err := ParseTimeOfDay(in); err == nil {
+			t.Errorf("ParseTimeOfDay(%q) accepted, want rejection past 24:00:00", in)
+		}
+	}
+	// The same rounding reaches TimeTZ, which shares the clock parser.
+	tz, err := ParseTimeTZ("12:00:00.0000015+02")
+	if err != nil || tz.Time != TimeOfDayOf(12, 0, 0, 2) {
+		t.Errorf("ParseTimeTZ(long fraction) = %+v %v, want 2 microseconds", tz, err)
+	}
+	// And a long fraction in a leap-second form carries through the total.
+	if v, err := ParseTimeOfDay("12:00:60.9999995"); err != nil || v != TimeOfDayOf(12, 1, 1, 0) {
+		t.Errorf("ParseTimeOfDay(12:00:60.9999995) = %v %v, want 12:01:01", v, err)
 	}
 }

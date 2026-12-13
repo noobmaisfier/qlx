@@ -151,6 +151,16 @@ type val struct {
 	aggPred bool
 }
 
+// bareAggOrPred reports whether v has no family wrapper at all: a bare
+// Expr[T], an AggExpr or a Pred carries none of the family methods
+// (Lower, Add, Gt, Concat, ...), so chaining one on it would not compile.
+func (v val) bareAggOrPred() bool { return v.bare || v.agg || v.pred }
+
+// aggOrPred reports whether v is an AggExpr or a Pred: neither is an
+// Operand, so neither can be handed to an X-form method or a function
+// wrapper that takes an Operand (a bare Expr[T] can).
+func (v val) aggOrPred() bool { return v.agg || v.pred }
+
 type conv struct {
 	o       Options
 	names   []codegen.TableName
@@ -230,7 +240,10 @@ func (c *conv) varName(alias string) string {
 	if n == "" || unicode.IsDigit(first) {
 		n = "t" + n
 	}
-	for goKeywords[n] || c.used[n] {
+	// A table alias may not shadow an import qualifier the emitted code
+	// can name (uuid, time, netip, json, qt, the generated package):
+	// `AS uuid` would make every later uuid.UUID reference uncompilable.
+	for goKeywords[n] || c.used[n] || qualImports[n] != "" {
 		n += "_"
 	}
 	c.used[n] = true
@@ -329,6 +342,16 @@ func colVal(b binding, col codegen.ColumnName) val {
 	return val{code: code, col: &cc, goT: col.GoType, fam: col.Family, bare: bare}
 }
 
+// arrayElemType reports whether col is a subscriptable array column and,
+// if so, its element Go type. Family, not the Go type alone: bytea is
+// []byte but is not an array (its generated column has no At/Slice).
+func arrayElemType(col codegen.ColumnName) (string, bool) {
+	if col.Family != "array" || !strings.HasPrefix(col.GoType, "[]") {
+		return "", false
+	}
+	return col.GoType[2:], true
+}
+
 func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error) {
 	var schema, qual, col string
 	switch len(fields) {
@@ -405,7 +428,11 @@ func (c *conv) constant(f map[string]any) (*litv, error) {
 				// "02147483648" is a decimal on the PostgreSQL side.
 				return &litv{kind: "int", text: strconv.FormatInt(n, 10)}, nil
 			}
-			// Beyond int64 PostgreSQL makes it numeric; keep the float path.
+			// Beyond int64 PostgreSQL makes it numeric; keep the float
+			// path, but canonicalise the integer text: verbatim
+			// leading zeros would be a Go octal literal, not the
+			// PostgreSQL decimal.
+			t = canonicalIntText(t)
 		}
 		return &litv{kind: "float", text: t}, nil
 	}
@@ -427,6 +454,7 @@ func (c *conv) constant(f map[string]any) (*litv, error) {
 				if n, err := strconv.ParseInt(t, 10, 64); err == nil {
 					return &litv{kind: "int", text: strconv.FormatInt(n, 10)}, nil
 				}
+				t = canonicalIntText(t)
 			}
 			return &litv{kind: "float", text: t}, nil
 		case "String":
@@ -436,6 +464,22 @@ func (c *conv) constant(f map[string]any) (*litv, error) {
 		}
 	}
 	return nil, c.unsupported(f, "constant", "")
+}
+
+// canonicalIntText strips leading zeros from a plain integer token so
+// it can be emitted as a Go literal: "000777" verbatim is octal in Go
+// but decimal in PostgreSQL.
+func canonicalIntText(s string) string {
+	neg := strings.HasPrefix(s, "-")
+	digits := strings.TrimPrefix(s, "-")
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		digits = "0"
+	}
+	if neg {
+		return "-" + digits
+	}
+	return digits
 }
 
 // isIntegerToken reports whether s is a plain integer token: an optional
@@ -459,16 +503,38 @@ func isIntegerToken(s string) bool {
 	return true
 }
 
+// famIsNonString reports whether a column family can never take a Go
+// string literal, whatever its named Go type's underlying kind.
+func famIsNonString(fam string) bool {
+	switch fam {
+	case "num", "time", "date", "bool", "json", "array":
+		return true
+	}
+	return false
+}
+
 var nonStringGo = func(t string) bool {
 	return strings.HasPrefix(t, "time.") || strings.HasPrefix(t, "qt.") || strings.HasPrefix(t, "[]") ||
 		strings.HasPrefix(t, "int") || strings.HasPrefix(t, "uint") || strings.HasPrefix(t, "float") ||
-		t == "bool" || strings.HasPrefix(t, "uuid.") || strings.HasPrefix(t, "netip.") || t == "[16]byte"
+		t == "bool" || strings.HasPrefix(t, "uuid.") || strings.HasPrefix(t, "netip.") || t == "[16]byte" ||
+		strings.HasPrefix(t, "map[") || strings.HasPrefix(t, "struct") || strings.HasPrefix(t, "*") ||
+		strings.HasPrefix(t, "[") || strings.HasPrefix(t, "chan ") || strings.HasPrefix(t, "<-chan ") ||
+		strings.HasPrefix(t, "func") || strings.HasPrefix(t, "interface")
 }
 
 // litCode renders a literal for a slot of Go type goT ("" = unknown). A
 // nullable slot takes qt.Some[T](lit) because the generated column types are
 // qt.Null[T]; that is the honest spelling of "this value is present".
 func (c *conv) litCode(l *litv, goT string, at map[string]any) (string, error) {
+	return c.litCodeFam(l, goT, "", at)
+}
+
+// litCodeFam is litCode with the slot's column family when known: a
+// string literal is only honest for a text-family slot (or a slot whose
+// Go type is string-shaped by name); a num/time/date/bool/json/array
+// family refuses it even behind a named Go type whose underlying kind
+// sql2go cannot see.
+func (c *conv) litCodeFam(l *litv, goT, fam string, at map[string]any) (string, error) {
 	in, nullable := inner(goT)
 	var code string
 	switch l.kind {
@@ -480,17 +546,32 @@ func (c *conv) litCode(l *litv, goT string, at map[string]any) (string, error) {
 			return "", c.unsupported(at, "number compared with a "+in+" column", "")
 		}
 		code = l.text
+		if isIntegerToken(code) {
+			code = canonicalIntText(code)
+		}
 		if l.kind == "float" && strings.HasPrefix(in, "int") {
 			return "", c.unsupported(at, "fractional literal for an "+in+" column", "")
 		}
 		if l.kind == "int" && (in == "int16" || in == "int32" || in == "int64") {
 			bits := map[string]int{"int16": 16, "int32": 32, "int64": 64}[in]
-			if _, err := strconv.ParseInt(l.text, 10, bits); err != nil {
+			if _, err := strconv.ParseInt(code, 10, bits); err != nil {
 				return "", c.unsupported(at, "integer literal out of range for "+in, "")
 			}
 		}
+		if l.kind == "float" || strings.HasPrefix(in, "float") {
+			// An out-of-range float literal (1e400, or 1e39 for a
+			// float32 slot) emits a Go constant that does not
+			// compile; refuse it here instead.
+			bits := 64
+			if in == "float32" {
+				bits = 32
+			}
+			if _, err := strconv.ParseFloat(code, bits); err != nil {
+				return "", c.unsupported(at, "float literal out of range", "")
+			}
+		}
 	case "str":
-		if goT != "" && nonStringGo(in) {
+		if goT != "" && (nonStringGo(in) || famIsNonString(fam)) {
 			return "", c.unsupported(at, "string literal for a "+in+" column", "write the typed value by hand (time.Date, uuid.MustParse, ...)")
 		}
 		code = strconv.Quote(l.text)
@@ -540,9 +621,10 @@ var qualImports = map[string]string{
 // bare identifiers are types of the generated package, so they take
 // Options.Pkg like table symbols do (c.qual); builtin types stay bare;
 // qualified types keep their qualifier and register the import it needs
-// (the segment before the first "." of each qualified leaf). Only types
-// actually emitted (qt.Some[...]/qt.None[...]) pass through here, so only
-// they can add imports.
+// (the segment before the first "." of each qualified leaf). Every type
+// actually emitted passes through here — qt.Some[...]/qt.None[...]
+// operands, CASE type arguments and their NULL-branch operands — so the
+// imports registered here cover exactly the types the output names.
 func (c *conv) emitType(t string) (string, error) {
 	var b strings.Builder
 	for i := 0; i < len(t); {

@@ -73,3 +73,29 @@ func TestNullValueExtendedTypes(t *testing.T) {
 		t.Errorf("qt.Numeric: %v %v", v, err)
 	}
 }
+
+// A Valid Null holding a nil slice or a nil map is SQL NULL in Value: the
+// untyped nil, not a typed nil []byte the default converter returns, and
+// not an error (the converter refuses maps). An empty non-nil []byte is a
+// present empty value and stays distinct.
+func TestNullValueNilSliceAndMap(t *testing.T) {
+	if v, err := qt.Some([]byte(nil)).Value(); err != nil || v != nil {
+		t.Errorf("Some([]byte(nil)).Value = %#v %v, want SQL NULL (nil)", v, err)
+	}
+	if v, err := qt.Some(map[string]int(nil)).Value(); err != nil || v != nil {
+		t.Errorf("Some(map(nil)).Value = %#v %v, want SQL NULL (nil)", v, err)
+	}
+	if v, err := qt.Some(map[string]qt.Null[string](nil)).Value(); err != nil || v != nil {
+		t.Errorf("Some(named map nil).Value = %#v %v, want SQL NULL (nil)", v, err)
+	}
+	if v, err := qt.Some([]byte{}).Value(); err != nil {
+		t.Errorf("Some([]byte{}).Value error: %v", err)
+	} else if b, ok := v.([]byte); !ok || b == nil || len(b) != 0 {
+		t.Errorf("Some([]byte{}).Value = %#v, want a present empty []byte", v)
+	}
+	// A non-nil map still refuses Value(), as before: maps travel through
+	// the pgx codec / QLXArg, not Value's text form.
+	if _, err := qt.Some(map[string]int{}).Value(); err == nil {
+		t.Error("Some(empty non-nil map).Value accepted")
+	}
+}

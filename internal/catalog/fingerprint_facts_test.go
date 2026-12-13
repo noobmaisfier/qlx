@@ -255,6 +255,152 @@ func TestPrimaryKeyExcludesIncludeColumns(t *testing.T) {
 	t.Fatal("table fpinc.t not loaded")
 }
 
+// A composite type's attributes are part of every column using it: renaming
+// a field, changing its typmod or its collation moves the fingerprint even
+// though the composite's name and its fields' type names are unchanged.
+func TestFingerprintCoversCompositeAttributes(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `
+CREATE SCHEMA fpcomp;
+CREATE TYPE fpcomp.pair AS (a int, b varchar(10) COLLATE "C");
+CREATE TABLE fpcomp.t (x fpcomp.pair);
+CREATE TABLE fpcomp.u (y int);
+`)
+	load := func() *catalog.Schema {
+		s, err := catalog.Load(c, []string{"fpcomp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	first := load()
+	// loadSQL's type closure follows composite fields (through typrelid)
+	// as the fingerprint graph does: the field type varchar (oid 1043),
+	// used by nothing but the composite field, is loaded.
+	sawVarchar := false
+	for _, ty := range first.Types {
+		if ty.OID == 1043 {
+			sawVarchar = true
+		}
+	}
+	if !sawVarchar {
+		t.Errorf("loaded types lack varchar (oid 1043), used only as a composite field type: %+v", first.Types)
+	}
+	fpT := fingerprintOf(t, first, "fpcomp", "t")
+	fpU := fingerprintOf(t, first, "fpcomp", "u")
+	steps := []struct {
+		name string
+		sql  string
+	}{
+		{"rename a composite field", `ALTER TYPE fpcomp.pair RENAME ATTRIBUTE a TO a2`},
+		// A field's type cannot be altered while a column uses the
+		// composite, so recreating it (same type and table names, one
+		// field fact changed) is the typmod/collation step.
+		{"change a field typmod", `
+DROP TABLE fpcomp.t;
+DROP TYPE fpcomp.pair;
+CREATE TYPE fpcomp.pair AS (a2 int, b varchar(20) COLLATE "C");
+CREATE TABLE fpcomp.t (x fpcomp.pair);`},
+		{"change a field collation", `
+DROP TABLE fpcomp.t;
+DROP TYPE fpcomp.pair;
+CREATE TYPE fpcomp.pair AS (a2 int, b varchar(20) COLLATE "POSIX");
+CREATE TABLE fpcomp.t (x fpcomp.pair);`},
+	}
+	for _, st := range steps {
+		execSQL(t, c, st.sql)
+		got := fingerprintOf(t, load(), "fpcomp", "t")
+		if got == fpT {
+			t.Errorf("fingerprint for fpcomp.t unchanged after %s (%s)", st.name, got)
+		}
+		fpT = got
+	}
+	if got := fingerprintOf(t, load(), "fpcomp", "u"); got != fpU {
+		t.Errorf("fingerprint for fpcomp.u moved (%s -> %s) although it does not use the composite", fpU, got)
+	}
+}
+
+// A composite field's TYPE and a range's subtype collation move the
+// fingerprint: swapping int4/int8 between two fields (same names,
+// typmods and collations) and recreating a range over a same-named
+// domain whose collation changed both left the fingerprint identical
+// when only names/typmods/collations of the fields were hashed.
+func TestFingerprintCoversCompositeFieldTypesAndRangeCollation(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `
+CREATE SCHEMA fptyp;
+CREATE TYPE fptyp.pair AS (a int, b bigint);
+CREATE TABLE fptyp.t (x fptyp.pair);
+CREATE DOMAIN fptyp.dtext AS text COLLATE "C";
+CREATE TYPE fptyp.r1 AS RANGE (subtype = fptyp.dtext);
+CREATE TABLE fptyp.rt (x fptyp.r1);
+`)
+	load := func() *catalog.Schema {
+		s, err := catalog.Load(c, []string{"fptyp"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	fpT := fingerprintOf(t, load(), "fptyp", "t")
+	fpRT := fingerprintOf(t, load(), "fptyp", "rt")
+
+	execSQL(t, c, `
+DROP TABLE fptyp.t;
+DROP TYPE fptyp.pair;
+CREATE TYPE fptyp.pair AS (a bigint, b int);
+CREATE TABLE fptyp.t (x fptyp.pair);`)
+	if got := fingerprintOf(t, load(), "fptyp", "t"); got == fpT {
+		t.Errorf("fingerprint unchanged after swapping composite field types (%s)", got)
+	}
+
+	execSQL(t, c, `
+DROP TABLE fptyp.rt;
+DROP TYPE fptyp.r1;
+DROP DOMAIN fptyp.dtext;
+CREATE DOMAIN fptyp.dtext AS text;
+CREATE TYPE fptyp.r1 AS RANGE (subtype = fptyp.dtext);
+CREATE TABLE fptyp.rt (x fptyp.r1);`)
+	if got := fingerprintOf(t, load(), "fptyp", "rt"); got == fpRT {
+		t.Errorf("fingerprint unchanged after changing the range subtype collation (%s)", got)
+	}
+}
+
+// INCLUDE columns of a constraint's backing index are hashed (in order,
+// beyond the key columns): INCLUDE (b) and INCLUDE (c) differ, and both
+// differ from no INCLUDE at all.
+func TestFingerprintCoversIncludeColumns(t *testing.T) {
+	srv := server(t)
+	c := srv.Conn()
+	execSQL(t, c, `
+CREATE SCHEMA fpinc2;
+CREATE TABLE fpinc2.plain (a int, b int, c int, PRIMARY KEY (a));
+CREATE TABLE fpinc2.inc_b (a int, b int, c int, PRIMARY KEY (a) INCLUDE (b));
+CREATE TABLE fpinc2.inc_c (a int, b int, c int, PRIMARY KEY (a) INCLUDE (c));
+`)
+	load := func() *catalog.Schema {
+		s, err := catalog.Load(c, []string{"fpinc2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := load()
+	fps := map[string]string{
+		"plain": fingerprintOf(t, s, "fpinc2", "plain"),
+		"inc_b": fingerprintOf(t, s, "fpinc2", "inc_b"),
+		"inc_c": fingerprintOf(t, s, "fpinc2", "inc_c"),
+	}
+	if fps["plain"] == fps["inc_b"] {
+		t.Error("fingerprints of PRIMARY KEY (a) and PRIMARY KEY (a) INCLUDE (b) are equal: INCLUDE columns are not hashed")
+	}
+	if fps["inc_b"] == fps["inc_c"] {
+		t.Error("fingerprints of INCLUDE (b) and INCLUDE (c) are equal: INCLUDE column names are not hashed")
+	}
+}
+
 // Load is given explicit schema names: a name that does not exist is a
 // configuration error, not an empty schema.
 func TestLoadRejectsUnknownSchema(t *testing.T) {

@@ -111,6 +111,51 @@ func TestNestedBlockSequence(t *testing.T) {
 	}
 }
 
+// Document markers count only at column 0, and a second "..." is an
+// error (a second document), not a repeated end marker.
+func TestDocumentMarkersOnlyAtColumnZero(t *testing.T) {
+	got, err := Parse([]byte("---\na: 1\n...\n# trailing comment\n\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, map[string]any{"a": int64(1)}) {
+		t.Fatalf("got %#v", got)
+	}
+	for name, src := range map[string]string{
+		"second end marker":        "a: 1\n...\n...\n",
+		"second end after comment": "a: 1\n...\n# c\n\n...\n",
+		"indented end marker":      "a: 1\n  ...\n",
+		"indented start marker":    "  ---\na: 1\n",
+		"indented end under key":   "a:\n  ...\n",
+		"indented start after key": "a: 1\n  ---\n",
+	} {
+		if _, err := Parse([]byte(src)); err == nil {
+			t.Errorf("%s: want an error for %q", name, src)
+		}
+	}
+}
+
+// A nested list's dash column comes from the text, not from an assumed
+// single space after the outer dash: "-  - 1" puts the nested dash three
+// columns past the outer one, and the next nested item aligns under it.
+func TestNestedListUsesTrueDashColumn(t *testing.T) {
+	got, err := Parse([]byte("a:\n  -  - 1\n     - 2\n  - 3\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"a": []any{[]any{int64(1), int64(2)}, int64(3)}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+	got, err = Parse([]byte("-   - a\n    - b\n- c\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []any{[]any{"a", "b"}, "c"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+}
+
 func TestNestedAndDeepInlineLists(t *testing.T) {
 	got, err := Parse([]byte("a: [[1, 2], [3, 4]]\n"))
 	if err != nil {

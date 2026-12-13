@@ -97,6 +97,7 @@ type checker struct {
 	reassigned map[types.Object]bool
 	aliases    map[aliasKey]types.Object // one object per (table variable, alias literal)
 	funcDecls  map[types.Object]*ast.FuncDecl
+	valuesRows map[*ast.CallExpr]bool // RowValues calls used in an INSERT Values(...)
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -171,26 +172,35 @@ func (c *checker) report(n ast.Node, code, msg string) {
 	c.pass.Reportf(n.Pos(), "%s %s", code, msg)
 }
 
-// callee returns the qlx function or method a call resolves to, or nil.
-func (c *checker) callee(call *ast.CallExpr) *types.Func {
-	var id *ast.Ident
+// callIdent decodes the function ident of a call, through an explicit
+// generic instantiation (IndexExpr/IndexListExpr) when there is one.
+func callIdent(call *ast.CallExpr) *ast.Ident {
 	switch f := ast.Unparen(call.Fun).(type) {
 	case *ast.SelectorExpr:
-		id = f.Sel
+		return f.Sel
 	case *ast.Ident:
-		id = f
+		return f
 	case *ast.IndexExpr:
 		switch x := f.X.(type) {
 		case *ast.SelectorExpr:
-			id = x.Sel
+			return x.Sel
 		case *ast.Ident:
-			id = x
+			return x
 		}
 	case *ast.IndexListExpr:
-		if s, ok := f.X.(*ast.SelectorExpr); ok {
-			id = s.Sel
+		switch x := f.X.(type) {
+		case *ast.SelectorExpr:
+			return x.Sel
+		case *ast.Ident:
+			return x
 		}
 	}
+	return nil
+}
+
+// callee returns the qlx function or method a call resolves to, or nil.
+func (c *checker) callee(call *ast.CallExpr) *types.Func {
+	id := callIdent(call)
 	if id == nil {
 		return nil
 	}
@@ -626,6 +636,12 @@ type scope struct {
 	aliased bool // some FROM item is an alias written as T.As("name")
 }
 
+// unknownScope is a scope about which nothing is known (an invisible chain
+// head): no column correlation into it can be judged.
+func unknownScope() *scope {
+	return &scope{tables: map[types.Object]bool{}, unknown: true}
+}
+
 func (s *scope) clone() *scope {
 	n := &scope{tables: map[types.Object]bool{}, unknown: s != nil && s.unknown, aliased: s != nil && s.aliased}
 	if s != nil {
@@ -796,26 +812,36 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 			c.scopeCheck(qc.root, qc.links, qc.kind, outer)
 		} else {
 			// The head is not visible (another package, a parameter): its
-			// FROM/JOIN is unknown, so no column can be judged out of scope.
-			c.nestedLinks(qc.links, outer)
+			// FROM/JOIN is unknown, so nested queries descending from the
+			// visible links are judged with an unknown scope: a correlation
+			// to a table of the invisible head cannot be told apart.
+			c.nestedLinks(qc.links, unknownScope())
 			return
 		}
 	case "InsertInto":
 		if qc.root != nil {
 			c.requiredCheck(qc.root, qc.links)
-			// Every INSERT clause is in the target table's scope except
-			// FromQuery: its SELECT has a scope of its own, checked by the
-			// descent below (the INSERT target is not one of its tables).
-			var scoped []link
+			// Every INSERT clause is in the target table's scope, judged
+			// by scopeCheck below, except FromQuery and With: their
+			// queries have a scope of their own (the INSERT target is not
+			// one of their tables), so only they are descended into with
+			// the outer scope. Descending the other links again with the
+			// outer scope alone would miss the target (and EXCLUDED, which
+			// spells as the target's columns) and report valid correlated
+			// subqueries, e.g. in DoUpdate.
+			var scoped, own []link
 			for _, l := range qc.links {
-				if l.name != "FromQuery" {
+				switch l.name {
+				case "FromQuery", "With":
+					own = append(own, l)
+				default:
 					scoped = append(scoped, l)
 				}
 			}
 			c.scopeCheck(qc.root, scoped, qc.kind, outer)
-			c.nested(qc.root, qc.links, outer)
+			c.nestedLinks(own, outer)
 		} else {
-			c.nestedLinks(qc.links, outer)
+			c.nestedLinks(qc.links, unknownScope())
 		}
 		return
 	default:
@@ -823,7 +849,7 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 		if isFunc(c.callee(root), "Lateral") {
 			// A LATERAL subquery may be built before the query that joins it;
 			// the tables it correlates with are not known here.
-			outer = &scope{tables: map[types.Object]bool{}, unknown: true}
+			outer = unknownScope()
 		}
 		c.nested(root, links, outer)
 		return
@@ -853,7 +879,7 @@ func (c *checker) nestedLinks(links []link, outer *scope) {
 
 func isScopeKind(kind string) bool {
 	switch kind {
-	case "Select", "SelectExists", "Update", "DeleteFrom", "InsertInto":
+	case "Select", "SelectExists", "Update", "DeleteFrom", "InsertInto", "Merge":
 		return true
 	}
 	return false
@@ -896,11 +922,24 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, oute
 			}
 		}
 	}
+	// Merge.Using overwrites like Select.From: only the last source is
+	// in effect (the renderer keeps it), earlier ones never enter scope.
+	lastUsing := -1
+	if kind == "Merge" {
+		for i, l := range links {
+			if l.name == "Using" {
+				lastUsing = i
+			}
+		}
+	}
 	for i, l := range links {
 		if !scopeAdders[l.name] {
 			continue
 		}
 		if l.name == "From" && lastFrom >= 0 && i != lastFrom {
+			continue
+		}
+		if l.name == "Using" && lastUsing >= 0 && i != lastUsing {
 			continue
 		}
 		for _, a := range l.call.Args {
@@ -933,7 +972,40 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, oute
 	} else {
 		c.checkScopeArgs(root, root.Args, sc)
 	}
+	if kind == "Merge" {
+		c.checkScopeMerge(root, links, sc, outer)
+		return
+	}
 	for _, l := range links {
+		if l.name == "With" {
+			// A CTE body is rendered before the host FROM scope exists:
+			// it sees only the outer scope, whatever the host kind
+			// (Insert/Merge already descended outer in their paths).
+			for _, a := range l.call.Args {
+				c.descend(a, outer)
+			}
+			continue
+		}
+		if kind == "InsertInto" && (l.name == "Row" || l.name == "Values" || l.name == "Chunks") {
+			// INSERT row values cannot see the target table (it is not in
+			// FROM): they are judged in the outer scope alone. The
+			// assignment receivers are exempt (V026 covers them). A
+			// RowValues held in a variable is resolved to its assignments
+			// first, exactly as foreignTargets/requiredCheck resolve it.
+			args := l.call.Args
+			if l.name == "Values" {
+				args = nil
+				for _, a := range l.call.Args {
+					if rv, ok := c.rowValuesCall(a, 0); ok {
+						args = append(args, rv.Args...)
+					} else {
+						args = append(args, a)
+					}
+				}
+			}
+			c.checkValueScopeArgs(root, args, outer.clone())
+			continue
+		}
 		if scopeAdders[l.name] {
 			// join items may be nested queries; still descend for those
 			for _, a := range l.call.Args {
@@ -945,9 +1017,139 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, oute
 	}
 }
 
-func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope) {
+// checkScopeMerge judges MERGE clauses in the scope PostgreSQL gives each
+// WHEN: NOT MATCHED sees only the source, NOT MATCHED BY SOURCE only the
+// target, and On/Returning/MATCHED see both. Assignment receivers are
+// exempt (V026 covers them); their values are judged in the WHEN's scope.
+func (c *checker) checkScopeMerge(root *ast.CallExpr, links []link, both, outer *scope) {
+	srcScope := outer.clone()
+	srcUnknown := false
+	var tgtObj types.Object
+	if len(root.Args) > 0 {
+		tgtObj = c.tableVar(root.Args[0])
+	}
+	for _, l := range links {
+		if l.name != "Using" {
+			continue
+		}
+		// A later Using replaces the source (the renderer keeps the
+		// last): reset, do not accumulate.
+		srcScope = outer.clone()
+		srcUnknown = false
+		for _, a := range l.call.Args {
+			if v := c.tableVar(a); v != nil {
+				srcScope.tables[v] = true
+				if c.isAliasObj(v) {
+					srcScope.aliased = true
+				}
+			} else {
+				srcUnknown = true
+			}
+		}
+	}
+	if srcUnknown {
+		srcScope.unknown = true
+	}
+	tgtScope := outer.clone()
+	if tgtObj != nil {
+		tgtScope.tables[tgtObj] = true
+		if c.isAliasObj(tgtObj) {
+			tgtScope.aliased = true
+		}
+	} else {
+		tgtScope.unknown = true
+	}
+	when := ""
+	for _, l := range links {
+		switch l.name {
+		case "Using":
+			// The USING source is rendered with emptied scopes: it
+			// cannot correlate to the target, so only outer is visible.
+			for _, a := range l.call.Args {
+				c.descend(a, outer)
+			}
+		case "With":
+			for _, a := range l.call.Args {
+				c.descend(a, outer)
+			}
+		case "On", "Returning":
+			c.checkScopeArgs(root, l.call.Args, both)
+		case "WhenMatched":
+			when = "matched"
+			c.checkScopeArgs(root, l.call.Args, both)
+		case "WhenNotMatched":
+			when = "notmatched"
+			c.checkScopeArgs(root, l.call.Args, srcScope)
+		case "WhenNotMatchedBySource":
+			when = "bysource"
+			c.checkScopeArgs(root, l.call.Args, tgtScope)
+		case "ThenUpdate", "ThenDelete", "ThenDoNothing":
+			s := both
+			if when == "notmatched" {
+				s = srcScope
+			} else if when == "bysource" {
+				s = tgtScope
+			}
+			c.checkValueScopeArgs(root, l.call.Args, s)
+		case "ThenInsert", "ThenInsertDefaults":
+			c.checkValueScopeArgs(root, l.call.Args, srcScope)
+		default:
+			c.checkScopeArgs(root, l.call.Args, both)
+		}
+	}
+}
+
+func (c *checker) reportOutOfScope(n *ast.SelectorExpr, root *ast.CallExpr, sc *scope) {
+	if sc.unknown || !c.isFieldSel(n) {
+		return
+	}
+	v := c.tableVar(n.X)
+	if v == nil || sc.tables[v] || c.declaredInside(v, root) {
+		return
+	}
+	if sc.aliased && !c.isKnownTable(v) {
+		return // an alias is in scope and v may be spelled the same: not sure
+	}
+	if c.sameTableMaybe(v, sc) {
+		return // a copy or parameter of an in-scope table: identity unknown
+	}
+	c.report(n, "V006", "column "+types.ExprString(n)+" belongs to table variable "+v.Name()+", which is not in this query's FROM/JOIN scope")
+}
+
+// typedNameArgNodes collects the typedName arguments of Scalar,
+// ScalarN and ArrayFromQuery calls in args: they are name-only column
+// handles (the column's output name as a string), never a table
+// reference in scope, so the scope walk must not judge their selectors.
+func (c *checker) typedNameArgNodes(args []ast.Expr) map[ast.Expr]bool {
+	skip := map[ast.Expr]bool{}
 	for _, a := range args {
 		ast.Inspect(a, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if fn := c.callee(call); fn != nil && len(call.Args) >= 2 &&
+				(isFunc(fn, "Scalar") || isFunc(fn, "ScalarN") || isFunc(fn, "ArrayFromQuery")) {
+				skip[call.Args[len(call.Args)-1]] = true
+			}
+			return true
+		})
+	}
+	return skip
+}
+
+func skipTypedName(skip map[ast.Expr]bool, n ast.Node) bool {
+	e, ok := n.(ast.Expr)
+	return ok && skip[e]
+}
+
+func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope) {
+	skip := c.typedNameArgNodes(args)
+	for _, a := range args {
+		ast.Inspect(a, func(n ast.Node) bool {
+			if skipTypedName(skip, n) {
+				return false
+			}
 			switch n := n.(type) {
 			case *ast.CallExpr:
 				if isScopeKind(c.resolveQueryChain(n).kind) || c.pgxexecExistsFromIdx(n) >= 0 {
@@ -955,18 +1157,41 @@ func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope)
 					return false
 				}
 			case *ast.SelectorExpr:
-				if sc.unknown || !c.isFieldSel(n) {
-					return true
+				c.reportOutOfScope(n, root, sc)
+			}
+			return true
+		})
+	}
+}
+
+var assignMethods = map[string]bool{
+	"To": true, "ToX": true, "ToDefault": true, "ToNull": true, "ToIf": true, "ToOrDefault": true,
+}
+
+// checkValueScopeArgs is checkScopeArgs for assignment lists: the receiver
+// of a To* call is the column being written, judged by V026, so only its
+// values are judged, in sc.
+func (c *checker) checkValueScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope) {
+	skip := c.typedNameArgNodes(args)
+	for _, a := range args {
+		ast.Inspect(a, func(n ast.Node) bool {
+			if skipTypedName(skip, n) {
+				return false
+			}
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if isScopeKind(c.resolveQueryChain(n).kind) || c.pgxexecExistsFromIdx(n) >= 0 {
+					c.chainChecks(n, sc)
+					return false
 				}
-				if v := c.tableVar(n.X); v != nil && !sc.tables[v] && !c.declaredInside(v, root) {
-					if sc.aliased && !c.isKnownTable(v) {
-						return true // an alias is in scope and v may be spelled the same: not sure
+				if sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr); ok && assignMethods[sel.Sel.Name] && c.callee(n) != nil {
+					for _, va := range n.Args {
+						c.checkValueScopeArgs(root, []ast.Expr{va}, sc)
 					}
-					if c.sameTableMaybe(v, sc) {
-						return true // a copy or parameter of an in-scope table: identity unknown
-					}
-					c.report(n, "V006", "column "+types.ExprString(n)+" belongs to table variable "+v.Name()+", which is not in this query's FROM/JOIN scope")
+					return false
 				}
+			case *ast.SelectorExpr:
+				c.reportOutOfScope(n, root, sc)
 			}
 			return true
 		})
@@ -1276,20 +1501,54 @@ func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
 			// here: check RowValues rows against it rather than letting the
 			// standalone RowValues pass guess a table from the columns.
 			for _, a := range l.call.Args {
-				if ac, ok := ast.Unparen(a).(*ast.CallExpr); ok && isFunc(c.callee(ac), "RowValues") {
-					c.checkRowRequired(ac, tf)
+				if rv, ok := c.rowValuesCall(a, 0); ok {
+					c.checkRowRequired(rv, tf)
 				}
 			}
 		}
 	}
 }
 
+// inValuesRows indexes the RowValues calls handed to an INSERT Values(...),
+// following variables assigned exactly once. Such a row is checked against
+// the INSERT target by requiredCheck and foreignTargets, so it must never
+// also be guessed standalone from the columns it names.
+func (c *checker) inValuesRows() map[*ast.CallExpr]bool {
+	if c.valuesRows != nil {
+		return c.valuesRows
+	}
+	c.valuesRows = map[*ast.CallExpr]bool{}
+	for _, f := range c.pass.Files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			fn := c.callee(call)
+			if fn == nil || fn.Name() != "Values" || recvName(fn) != "InsertQuery" {
+				return true
+			}
+			for _, a := range call.Args {
+				if rv, ok := c.rowValuesCall(a, 0); ok {
+					c.valuesRows[rv] = true
+				}
+			}
+			return true
+		})
+	}
+	return c.valuesRows
+}
+
 // rowValuesRequiredCheck applies V008 to standalone qlx.RowValues(...) calls
 // when every assignment names a column of the same generated table (skipped
-// inside SetPatch, where partial updates are expected).
+// inside SetPatch, where partial updates are expected, and in INSERT
+// Values(...), where the target table is known).
 func (c *checker) rowValuesRequiredCheck(call *ast.CallExpr, stack []ast.Node) {
 	if !isFunc(c.callee(call), "RowValues") || len(call.Args) == 0 || spread(call) {
 		return
+	}
+	if c.inValuesRows()[call] {
+		return // used in INSERT Values(...), possibly through a variable: the target is known there
 	}
 	if len(stack) >= 2 {
 		if parent, ok := stack[len(stack)-2].(*ast.CallExpr); ok {
@@ -1366,7 +1625,10 @@ func (c *checker) checkRowRequired(call *ast.CallExpr, tf TableFact) {
 			break
 		}
 		have[col] = true
-		if m := sel.Sel.Name; m == "ToIf" || m == "ToOrDefault" {
+		if m := sel.Sel.Name; (m == "ToIf" || m == "ToOrDefault") &&
+			(len(ac.Args) == 0 || !c.isQtOfCall(ac.Args[0])) {
+			// A qt.Of(...) argument is certainly set, so neither form
+			// may leave the column out or write DEFAULT: unconditional.
 			maybe[col] = m
 		}
 	}

@@ -1,6 +1,9 @@
 package qt
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // fill plays the part of a driver: the sequence of calls pgx's codec makes
 // when decoding a range value.
@@ -130,6 +133,55 @@ func TestNullRangeAndMultirangeWriters(t *testing.T) {
 	mw.MultirangeSetNull()
 	if nm.Valid || nm.V != nil {
 		t.Fatalf("Null[Multirange] null: %+v valid=%v, want Valid=false and nil V", nm.V, nm.Valid)
+	}
+}
+
+// *Null[T] carries the range/multirange writer methods for every T, but on
+// a Null that does not wrap a range type they must panic clearly instead of
+// forging Valid=true (or nil targets) for a decode that never happened.
+func TestNullNonRangeWriterPanics(t *testing.T) {
+	mustPanic := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			r := recover()
+			if r == nil {
+				t.Errorf("%s: expected a panic", name)
+				return
+			}
+			if msg := r.(string); !strings.Contains(msg, "not a ") || !strings.Contains(msg, "type") {
+				t.Errorf("%s: panic %q does not name the wrapped type problem", name, msg)
+			}
+		}()
+		fn()
+	}
+	var s Null[string]
+	mustPanic("Null[string].RangeSetNull", func() { s.RangeSetNull() })
+	mustPanic("Null[string].RangeScanTargets", func() { s.RangeScanTargets() })
+	mustPanic("Null[string].RangeSet", func() { s.RangeSet(true, true, true, false, false) })
+	mustPanic("Null[string].MultirangeSetNull", func() { s.MultirangeSetNull() })
+	mustPanic("Null[string].MultirangeSetLen", func() { s.MultirangeSetLen(1) })
+	mustPanic("Null[string].MultirangeScanIndex", func() { s.MultirangeScanIndex(0) })
+	mustPanic("Null[string].MultirangeScanIndexType", func() { s.MultirangeScanIndexType() })
+	if s.Valid {
+		t.Error("Null[string] forged Valid=true")
+	}
+	// The mirror phantoms: a Null[Range] is not a multirange writer, and a
+	// Null[Multirange] is not a range writer.
+	var nr Null[Range[int32]]
+	mustPanic("Null[Range].MultirangeSetLen", func() { nr.MultirangeSetLen(1) })
+	mustPanic("Null[Range].MultirangeSetNull", func() { nr.MultirangeSetNull() })
+	if nr.Valid {
+		t.Error("Null[Range] forged Valid=true through the multirange writer")
+	}
+	var nm Null[Multirange[int32]]
+	mustPanic("Null[Multirange].RangeSet", func() { nm.RangeSet(false, false, false, false, true) })
+	if nm.Valid {
+		t.Error("Null[Multirange] forged Valid=true through the range writer")
+	}
+	// The genuine delegations still work (covered in depth above).
+	nr.RangeSetNull()
+	if nr.Valid {
+		t.Error("Null[Range].RangeSetNull must clear Valid")
 	}
 }
 

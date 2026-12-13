@@ -38,6 +38,35 @@ func TestDiff(t *testing.T) {
 	}
 }
 
+// An operator whose result type (or implementing function, or schema)
+// changes between ledgers is reported as changed, not silently dropped
+// because its signature is unchanged.
+func TestDiffReportsOperatorChanges(t *testing.T) {
+	base := pgcat.Op{Name: "+", Left: "int4", Right: "int4", Ret: "int4", Proc: "int4pl"}
+	cases := []struct {
+		name string
+		cur  pgcat.Op
+		want string
+	}{
+		{"result only", pgcat.Op{Name: "+", Left: "int4", Right: "int4", Ret: "int8", Proc: "int4pl"}, "result int4→int8"},
+		{"proc", pgcat.Op{Name: "+", Left: "int4", Right: "int4", Ret: "int4", Proc: "int8pl"}, "proc int4pl→int8pl"},
+		{"schema", pgcat.Op{Name: "+", Left: "int4", Right: "int4", Ret: "int4", Proc: "int4pl", Schema: "other"}, "schema"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := pgcat.Diff(&pgcat.Ledger{Versions: []int{18}, Ops: []pgcat.Op{base}},
+				&pgcat.Ledger{Versions: []int{18}, Ops: []pgcat.Op{c.cur}})
+			if got == pgcat.NoDifferences || !strings.Contains(got, "Operators changed (1)") || !strings.Contains(got, "`int4 + int4: "+c.want) {
+				t.Fatalf("change of %s not reported:\n%s", c.name, got)
+			}
+			// A change of result alone must not be reported as added/removed.
+			if strings.Contains(got, "Operators added") || strings.Contains(got, "Operators removed") {
+				t.Fatalf("changed operator also listed as added/removed:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestLedgerAtFiltersCastsByVersion(t *testing.T) {
 	merged := pgcat.Merge(
 		&pgcat.Ledger{Versions: []int{17}, Casts: []pgcat.Cast{

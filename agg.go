@@ -30,9 +30,12 @@ type aggNode struct {
 // withoutAgg renders f with aggregates forbidden (the clauses PostgreSQL
 // forbids them in: WHERE, GROUP BY, ON, SET, VALUES, RETURNING, FILTER).
 // It is the counterpart of withoutWindow, and the two are almost always
-// taken together (withoutWindowAgg): an aggregate smuggled into such a
-// clause through Named or FuncCall still renders as an aggNode, so the
-// check lives in aggNode.render rather than in the Go types.
+// taken together (withoutWindowAgg): an aggregate built by this package
+// (Count, CountAll, ...) still renders as an aggNode even when it is
+// carried into such a clause through Named.As or nested as a FuncCall
+// argument, so the check lives in aggNode.render rather than in the Go
+// types. A direct FuncCall("count", ...) is a plain function-call node,
+// not an aggNode, and is not caught here; the server rejects it.
 func (b *builder) withoutAgg(f func()) {
 	b.noAgg++
 	defer func() { b.noAgg-- }()
@@ -502,12 +505,11 @@ func (w WindowSpec) renderBody(b *builder) {
 	// A spec may build on a named window: Spec() (ref) used as a WINDOW
 	// definition body — WINDOW w2 AS (w) — or Extend() (base). Both render
 	// the name inside the parentheses. PostgreSQL then forbids PARTITION BY.
+	// Spec() sets only ref and Extend() only base, and no builder method
+	// sets either, so a spec cannot reference both.
 	ref := w.base
 	if ref == "" {
 		ref = w.ref
-	} else if w.ref != "" {
-		b.fail(fmt.Errorf("%w: window spec references both %q and %q", ErrShape, w.ref, w.base))
-		return
 	}
 	if ref != "" {
 		if !b.hasWindow(ref) {
@@ -576,6 +578,12 @@ func (n winNode) render(b *builder) {
 		// ORDER BY / WITHIN GROUP and its FILTER).
 		b.fail(fmt.Errorf("%w: window function %s not allowed inside an aggregate", ErrShape, n.call.name))
 		return
+	}
+	if b.distinctOn > 0 {
+		// PostgreSQL accepts window functions in DISTINCT ON only from
+		// PG18; the analyzer gates written source, this gates built
+		// queries at render time.
+		b.need(PG18, "window functions in DISTINCT ON")
 	}
 	b.winCall = true
 	n.call.render(b)

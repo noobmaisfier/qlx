@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/noobmaisfier/qlx/internal/catalog"
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 )
 
 // A foreign-key chain longer than the old depth guard must resolve every
@@ -129,6 +130,7 @@ func TestJSONTypesEntryMustNameJSONColumn(t *testing.T) {
 			{OID: 114, Schema: "pg_catalog", Name: "json", Kind: "b"},
 			{OID: 3802, Schema: "pg_catalog", Name: "jsonb", Kind: "b"},
 			{OID: 3807, Schema: "pg_catalog", Name: "_jsonb", Kind: "b", Category: "A", Elem: 3802},
+			{OID: 9001, Schema: "public", Name: "jsonb", Kind: "e"},
 		},
 		Tables: []catalog.Table{{
 			Schema: "public", Name: "items", Kind: "r",
@@ -137,6 +139,7 @@ func TestJSONTypesEntryMustNameJSONColumn(t *testing.T) {
 				{Name: "doc", TypeOID: 114},
 				{Name: "tags", TypeOID: 3807},
 				{Name: "label", TypeOID: 25},
+				{Name: "payload", TypeOID: 9001},
 			},
 		}},
 	}
@@ -149,9 +152,10 @@ func TestJSONTypesEntryMustNameJSONColumn(t *testing.T) {
 		}
 	}
 	bad := map[string]string{
-		"items.metaa": "names no generated json/jsonb column",
-		"items.label": "not a json/jsonb column",
-		"items.tags":  "array of json/jsonb",
+		"items.metaa":   "names no generated json/jsonb column",
+		"items.label":   "not a json/jsonb column",
+		"items.tags":    "array of json/jsonb",
+		"items.payload": "not a json/jsonb column", // a user enum NAMED jsonb is not the builtin
 	}
 	for key, want := range bad {
 		c := cfg
@@ -296,5 +300,124 @@ func TestDuplicateSchemasGenerateLikeOne(t *testing.T) {
 		if n1[i].Symbol != n2[i].Symbol {
 			t.Errorf("Names[%d] = %s vs %s", i, n1[i].Symbol, n2[i].Symbol)
 		}
+	}
+}
+
+// A singular table's row type naturally steps over its own symbol
+// ("user" -> UserRow): that is not a rename and must not warn. The real
+// conflict — "users" rows against the "user" table's symbol — still warns.
+func TestSingularRowTypeOwnSymbolDoesNotWarn(t *testing.T) {
+	mkTable := func(name string) catalog.Table {
+		return catalog.Table{
+			Schema: "public", Name: name, Kind: "r",
+			Columns:    []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}},
+			PrimaryKey: []string{"id"},
+		}
+	}
+	intType := []catalog.Type{{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"}}
+	for _, name := range []string{"user", "users"} {
+		s := &catalog.Schema{Version: 180000, Types: intType, Tables: []catalog.Table{mkTable(name)}}
+		res, err := Generate(s, Config{Package: "db", Schemas: []string{"public"}})
+		if err != nil {
+			t.Fatalf("%s alone: %v", name, err)
+		}
+		if len(res.Warnings) != 0 {
+			t.Errorf("%s alone: warnings = %v, want none (its own symbol is not a rename)", name, res.Warnings)
+		}
+	}
+	if res, err := Generate(&catalog.Schema{Version: 180000, Types: intType, Tables: []catalog.Table{mkTable("user")}}, Config{Package: "db", Schemas: []string{"public"}}); err != nil || !strings.Contains(string(res.Files["user.go"]), "type UserRow struct") {
+		t.Errorf("user alone: row type should be UserRow without warning (err=%v):\n%s", err, res.Files["user.go"])
+	}
+	// Both tables: the row type of one is the symbol of the other.
+	s := &catalog.Schema{Version: 180000, Types: intType, Tables: []catalog.Table{mkTable("users"), mkTable("user")}}
+	res, err := Generate(s, Config{Package: "db", Schemas: []string{"public"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(res.Warnings, "\n")
+	for _, want := range []string{"row type", "UserRow"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("users+user warnings lack %q (the real conflict must still warn):\n%s", want, joined)
+		}
+	}
+}
+
+// Overload groups are keyed by the injective fpkey of (schema, name):
+// ("a.b", "c") and ("a", "b.c") concatenate to one string but are
+// different functions whose shared Go name is a rename, not a suffix.
+func TestOverloadGroupKeyIsInjective(t *testing.T) {
+	if fpkey.Key("a.b", "c") == fpkey.Key("a", "b.c") {
+		t.Fatal("fpkey keys collide for dotted names")
+	}
+	s := &catalog.Schema{
+		Version: 180000,
+		Types:   []catalog.Type{{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"}},
+		Funcs: []catalog.Func{
+			{Schema: "a.b", Name: "c", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 23, Volatility: "v"},
+			{Schema: "a", Name: "b.c", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 23, Volatility: "v"},
+		},
+	}
+	// Principal schema "x": both functions get the prefix of their own
+	// schema, and both land on the Go name ABC.
+	cfg := Config{Package: "db", Schemas: []string{"x", "a", "a.b"}}
+	res, err := Generate(s, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(res.Files["functions.go"])
+	for _, want := range []string{"func ABC(", "func ABCInt4("} {
+		if !strings.Contains(src, want) {
+			t.Errorf("functions.go lacks %q:\n%s", want, src)
+		}
+	}
+	if joined := strings.Join(res.Warnings, "\n"); !strings.Contains(joined, "ABCInt4") {
+		t.Errorf("the second, distinct function must warn as a rename:\n%s", joined)
+	}
+}
+
+// A foreign-key ring longer than maxIDDepth is a cycle, not a too-deep
+// chain: the repeat on the path is detected before the depth ceiling and
+// the ring anchors on one ID space (the acyclic over-cap chain still
+// errors, see TestIDForDepthLimitIsAnError).
+func TestIDForRingLongerThanDepthCapAnchors(t *testing.T) {
+	const n = 70 // > maxIDDepth (64)
+	s := &catalog.Schema{
+		Version: 180000,
+		Types:   []catalog.Type{{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"}},
+	}
+	for i := 0; i < n; i++ {
+		next := fmt.Sprintf("t%02d", (i+1)%n)
+		s.Tables = append(s.Tables, catalog.Table{
+			Schema: "public", Name: fmt.Sprintf("t%02d", i), Kind: "r",
+			Columns:     []catalog.Column{{Name: "id", TypeOID: 23, NotNull: true}},
+			PrimaryKey:  []string{"id"},
+			Constraints: []catalog.Constraint{{Name: "fk", Type: "f", Columns: []string{"id"}, RefSchema: "public", RefTable: next, RefColumns: []string{"id"}}},
+		})
+	}
+	cfg := Config{Package: "db", Schemas: []string{"public"}, IDs: "string"}
+	m := newMapper(s, cfg, func(string) {})
+	nm := newNamer(cfg)
+	var want *idInfo
+	for _, tbl := range s.Tables {
+		info := m.idFor(nm, tbl, "id", 0)
+		if info == nil {
+			t.Fatalf("%s.id has no ID type (namer err: %v)", tbl.Name, nm.err)
+		}
+		if want == nil {
+			want = info
+			continue
+		}
+		if info.space != want.space {
+			t.Errorf("%s.id is in ID space %q, want %q: the ring split", tbl.Name, info.space, want.space)
+		}
+	}
+	if nm.err != nil {
+		t.Fatalf("namer error on a %d-ring: %v", n, nm.err)
+	}
+	if len(m.idInfos) != 1 {
+		t.Errorf("the ring created %d ID spaces, want 1", len(m.idInfos))
+	}
+	if _, err := Generate(s, cfg); err != nil {
+		t.Fatalf("Generate on a %d-ring: %v", n, err)
 	}
 }

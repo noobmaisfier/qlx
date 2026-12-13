@@ -14,84 +14,85 @@ import (
 
 // FingerprintVersionCurrent is the fingerprint algorithm version written by
 // Load into every freshly read schema. A lock written with an older version
-// — before versioning existed (no field in the file, marked 1 by ParseLock),
-// version 2, whose fingerprints did not cover enum labels, or version 3,
-// whose fingerprints did not cover the full type graph, collations,
-// view-inferred facts or every constraint field — holds fingerprints from an
-// old algorithm: codegen and verify refuse it outright (forcing a clean live
-// regeneration to the current version) rather than emitting or comparing a
-// Spec whose embedded SQL could never reproduce those fingerprints. A version
-// newer than this is likewise refused.
-const FingerprintVersionCurrent = 4
+// holds fingerprints from an old algorithm: codegen and verify refuse it
+// outright (forcing a clean live regeneration to the current version)
+// rather than emitting or comparing a Spec whose embedded SQL could never
+// reproduce those fingerprints. A version newer than this is likewise
+// refused. Individual versions are described at FingerprintSQL.
+const FingerprintVersionCurrent = 6
 
 // FingerprintSQL returns one row (table, hash) per relation in the schemas
-// passed as $1::text[]. The hash covers every column's name, type (the whole
-// reachable type graph, see below), collation, nullability, default, identity,
-// generation and (for views) updatability, the base-column facts a view's
-// query depends on, plus the relation kind, the view's updatability and every
-// primary-key, unique, foreign-key and exclusion constraint (name,
-// validated/deferrable state, ON DELETE / ON UPDATE / ON MATCH actions
-// (confdeltype/confupdtype/confmatchtype), the ON DELETE SET NULL column list
-// (confdelsetcols), the PERIOD flag (conperiod), columns, exclusion operators
-// and opclasses, NULLS NOT DISTINCT, and, for foreign keys, the referenced
-// schema, table and columns), so any change that could break a generated
-// query changes it. The same text is embedded in generated code, which is
-// how VerifySchema compares only the tables an application uses. $1 must
-// be bound as a text[] parameter. The (tbl, fp) two-column shape is the
-// contract pgxexec.VerifySchema scans, so it is kept unchanged.
+// passed as $1::text[] ($1 must be bound as a text[] parameter). The same
+// text is embedded in generated code, which is how VerifySchema compares
+// only the tables an application uses, and the (tbl, fp) two-column shape
+// is the contract pgxexec.VerifySchema scans, so it is kept unchanged.
 //
-// Version 4 hashes, per column, the full type graph reachable from its type
-// (following domain base, array element, range/multirange and composite field
-// links): each reachable type's schema-qualified name, typtype, domain NOT
-// NULL state, enum labels (enumsortorder) and domain CHECK constraint
-// names/validated state. So ALTER TYPE ... ADD VALUE, a domain recreated over
-// another base type, a domain gaining NOT NULL or a CHECK all move the
-// fingerprint of every table using the type, however deeply nested. It also
-// hashes each column's collation (schema and name), the facts of the base
-// columns a view's query depends on (NOT NULL, default, identity, generated;
-// followed through views, so what applyViewNullability copies into a view
-// cannot change unnoticed), and each constraint's ON DELETE SET NULL column
-// list (confdelsetcols) and PERIOD flag (conperiod). Version 3 (unpublished)
-// was the enum-labels first step.
+// What the hash covers (version 6):
 //
-// The view facts are every base column the query depends on, a superset of
-// what applyViewNullability reads (which keeps the hash sound but can flag a
-// view whose inferred type did not change). The remaining limit is a change
-// to the view expression itself that alters inference without changing the
-// output column types or the referenced columns (count(x) to max(x)): the
-// stored tree carries OIDs, so it is not hashed.
+//   - per relation: kind and, for views, updatability;
+//   - per column: attnum-ordered name, type schema/name and typmod, the
+//     full reachable type graph (domain base, array element,
+//     range/multirange subtype, composite fields) with each reachable
+//     type's schema/name, typtype, domain NOT NULL state, enum labels in
+//     enumsortorder, domain CHECK names/validated state, and — for a
+//     composite type — its ordered attributes (attnum, attname, field
+//     type schema/name, atttypmod, collation schema/name), and — for a
+//     range/multirange type — its subtype collation and canonical /
+//     subtype-opclass / subtype-diff function and opclass names;
+//     column collation schema/name,
+//     effective NOT NULL, has-default, identity, generated kind, and for
+//     views column updatability;
+//   - per view: the base-column facts the query depends on (every column
+//     named by pg_depend for the view's _RETURN rule, followed through
+//     nested views; name, attnum, effective NOT NULL, has-default,
+//     identity, generated) — a superset of what applyViewNullability reads;
+//   - per primary-key/unique/foreign-key/exclusion/check constraint:
+//     name, type, validated/deferrable/deferred state, ON DELETE / ON
+//     UPDATE / ON MATCH actions, ON DELETE SET NULL column list
+//     (confdelsetcols, in array order), PERIOD flag (conperiod; 'false'
+//     where the catalog column does not exist (PostgreSQL < 18), matching
+//     PostgreSQL 18's value for a non-PERIOD constraint),
+//     key columns, referenced schema/table/columns for foreign keys,
+//     exclusion operators (schema/name), opclasses (schema/name and access
+//     method), INCLUDEd index attribute names (indkey positions beyond
+//     indnkeyatts, in order), and NULLS NOT DISTINCT.
 //
-// Version 2 length-prefixes the hash input: every leaf field v appears as
-// pg_catalog.octet_length(v)::text || ':' || v, every record (column,
-// constraint, exclusion operator, opclass) is itself such a
-// length-prefixed whole string, and the top-level columns and constraints
-// segments are length-prefixed whole strings too. Records have a fixed
-// field count in a fixed order and are aggregated in deterministic order
-// (attnum; the ordinality of conkey/confkey/conexclop/indclass; conname,
-// oid for constraints), so the concatenation is uniquely decodable — read
-// the decimal byte count up to ':', then exactly that many bytes — no
-// matter what bytes any identifier contains. The encoding is therefore
-// injective: distinct tuples of hashed facts never share a hash input, so
-// any fingerprint collision is an md5 collision only. No separator bytes
-// (chr(30)/chr(31) in the earlier draft) are used, so a crafted identifier
-// cannot shift a field boundary. Function calls are pg_catalog-qualified
-// so a search_path cannot shadow them, and text sort keys are COLLATE "C"
-// so the record order does not depend on the database collation of the
-// server computing the fingerprint.
+// Encoding: every leaf field is length-prefixed (octet_length(v) || ':' ||
+// v), records and segments are length-prefixed wholes, records have a
+// fixed field count/order and are aggregated in deterministic order
+// (attnum; the ordinality of conkey/confkey/conexclop/indclass/indkey;
+// constraint conname, oid), so the hash input is uniquely decodable and
+// distinct tuples of the hashed facts never share one input — any
+// fingerprint collision is an md5 collision only. Function calls are
+// pg_catalog-qualified and text sort keys are COLLATE "C", so neither a
+// search_path nor the server's database collation can change the result.
+// Types are named by schema and typname, never format_type (which omits
+// the schema of search_path-visible types).
 //
-// Check constraints (contype 'c') contribute their name, columns and
-// validated state only. Deliberately NOT hashed: check expressions and
-// deparsed expressions/predicates generally. Generated code does not rely
-// on them, and deparsed text is search_path-sensitive, so hashing it would
-// make the fingerprint differ between connections that see the same schema
-// identically — an expression-only change to a CHECK (age >= 18 to
-// age >= 21, same name and columns) therefore does not move the fingerprint.
+// Known limits — changes here do NOT move the fingerprint:
+//   - check constraint expressions, and deparsed expressions/predicates
+//     generally (search_path-sensitive; generated code does not rely on
+//     them — a CHECK rebodied with the same name/columns is invisible);
+//   - default and generated-column expressions (only the has-default /
+//     generated-kind facts above are hashed);
+//   - the view query tree beyond its referenced base columns: join kind
+//     (LEFT vs INNER), aggregation/function/expression choice and other
+//     inference-affecting rewrites that keep the output column types and
+//     referenced columns (count(x) to max(x), INNER to LEFT JOIN) are not
+//     hashed — the stored tree carries OIDs and is not parsed here
+//     (deferred; see the report for this change);
+//   - index predicates and expressions (an expression/partial index's
+//     backing attributes are hashed only by name where they are index
+//     columns, not by their defining expressions);
+//   - operator/opclass/collation definitions beyond schema/name (and, for
+//     opclasses, the access method name);
+//   - triggers, rules other than a view's _RETURN, comments, privileges
+//     and statistics — except insofar as they move a fact listed above
+//     (e.g. an INSTEAD OF trigger moves view updatability);
+//   - objects unreachable from every relation in the schemas (e.g. an
+//     orphan enum type): fingerprints are per relation, so verify covers
+//     those separately (catalog.SchemaEnumNames).
 //
-// Types are named by their schema and typname, not by format_type: format_type
-// leaves out the schema of a type visible on the search_path, so the same
-// column hashed differently under the generator's connection and under an
-// application whose search_path does not include (say) the schema that holds
-// citext or an enum.
 // FingerprintKey is the map key naming one relation's fingerprint, as
 // carried by FingerprintSQL's tbl column and by the generated
 // SchemaSpec.Fingerprints (see internal/fpkey for the encoding; the
@@ -135,8 +136,43 @@ typefacts AS MATERIALIZED (
                      FROM pg_enum e WHERE e.enumtypid = t2.oid), '') AS labels,
            COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(co2.conname::text)::text || ':' || co2.conname::text ||
                                                 pg_catalog.octet_length(co2.convalidated::text)::text || ':' || co2.convalidated::text, '' ORDER BY co2.conname COLLATE "C", co2.oid)
-                     FROM pg_constraint co2 WHERE co2.contypid = t2.oid AND co2.contype = 'c'), '') AS checks
+                     FROM pg_constraint co2 WHERE co2.contypid = t2.oid AND co2.contype = 'c'), '') AS checks,
+           COALESCE((SELECT pg_catalog.string_agg(
+                            pg_catalog.octet_length(ca.attnum::text)::text || ':' || ca.attnum::text ||
+                            pg_catalog.octet_length(ca.attname::text)::text || ':' || ca.attname::text ||
+                            pg_catalog.octet_length(COALESCE(fn2.nspname::text, ''))::text || ':' || COALESCE(fn2.nspname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(ft.typname::text, ''))::text || ':' || COALESCE(ft.typname::text, '') ||
+                            pg_catalog.octet_length(ca.atttypmod::text)::text || ':' || ca.atttypmod::text ||
+                            pg_catalog.octet_length(COALESCE(cn2.nspname::text, ''))::text || ':' || COALESCE(cn2.nspname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(ccol.collname::text, ''))::text || ':' || COALESCE(ccol.collname::text, ''), '' ORDER BY ca.attnum)
+                     FROM pg_attribute ca
+                     LEFT JOIN pg_type ft ON ft.oid = ca.atttypid
+                     LEFT JOIN pg_namespace fn2 ON fn2.oid = ft.typnamespace
+                     LEFT JOIN pg_collation ccol ON ccol.oid = ca.attcollation
+                     LEFT JOIN pg_namespace cn2 ON cn2.oid = ccol.collnamespace
+                     WHERE ca.attrelid = t2.typrelid AND ca.attnum > 0 AND NOT ca.attisdropped), '') AS compattrs,
+           COALESCE((SELECT
+                            pg_catalog.octet_length(COALESCE(rn.nspname::text, ''))::text || ':' || COALESCE(rn.nspname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(rc.collname::text, ''))::text || ':' || COALESCE(rc.collname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(pn.nspname::text, ''))::text || ':' || COALESCE(pn.nspname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(cp.proname::text, ''))::text || ':' || COALESCE(cp.proname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(on2.nspname::text, ''))::text || ':' || COALESCE(on2.nspname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(oc.opcname::text, ''))::text || ':' || COALESCE(oc.opcname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(dn.nspname::text, ''))::text || ':' || COALESCE(dn.nspname::text, '') ||
+                            pg_catalog.octet_length(COALESCE(dp.proname::text, ''))::text || ':' || COALESCE(dp.proname::text, '')
+                     FROM pg_range rr
+                     LEFT JOIN pg_collation rc ON rc.oid = rr.rngcollation
+                     LEFT JOIN pg_namespace rn ON rn.oid = rc.collnamespace
+                     LEFT JOIN pg_proc cp ON cp.oid = rr.rngcanonical
+                     LEFT JOIN pg_namespace pn ON pn.oid = cp.pronamespace
+                     LEFT JOIN pg_opclass oc ON oc.oid = rr.rngsubopc
+                     LEFT JOIN pg_namespace on2 ON on2.oid = oc.opcnamespace
+                     LEFT JOIN pg_proc dp ON dp.oid = rr.rngsubdiff
+                     LEFT JOIN pg_namespace dn ON dn.oid = dp.pronamespace
+                     WHERE rr.rngtypid = t2.oid OR rr.rngmultitypid = t2.oid
+                     LIMIT 1), '') AS rngattrs
     FROM pg_type t2
+    WHERE t2.oid IN (SELECT oid FROM typeref)
 ),
 typerefs(root, facts) AS MATERIALIZED (
     SELECT tr.root,
@@ -149,7 +185,9 @@ typerefs(root, facts) AS MATERIALIZED (
                pg_catalog.octet_length(t2.typtype::text)::text || ':' || t2.typtype::text ||
                pg_catalog.octet_length(t2.typnotnull::text)::text || ':' || t2.typnotnull::text ||
                pg_catalog.octet_length(tf.labels)::text || ':' || tf.labels ||
-               pg_catalog.octet_length(tf.checks)::text || ':' || tf.checks AS rec
+               pg_catalog.octet_length(tf.checks)::text || ':' || tf.checks ||
+               pg_catalog.octet_length(tf.compattrs)::text || ':' || tf.compattrs ||
+               pg_catalog.octet_length(tf.rngattrs)::text || ':' || tf.rngattrs AS rec
         FROM typeref tr
         JOIN pg_type t2 ON t2.oid = tr.oid
         JOIN pg_namespace tn2 ON tn2.oid = t2.typnamespace
@@ -283,7 +321,8 @@ FROM (
                            pg_catalog.octet_length(rawk.refcols)::text || ':' || rawk.refcols ||
                            pg_catalog.octet_length(rawk.exclops)::text || ':' || rawk.exclops ||
                            pg_catalog.octet_length(rawk.opclasses)::text || ':' || rawk.opclasses ||
-                           pg_catalog.octet_length(rawk.nullsnotdistinct)::text || ':' || rawk.nullsnotdistinct AS rec
+                           pg_catalog.octet_length(rawk.nullsnotdistinct)::text || ':' || rawk.nullsnotdistinct ||
+                           pg_catalog.octet_length(rawk.includecols)::text || ':' || rawk.includecols AS rec
                     FROM (
                         SELECT co.conname::text AS conname, co.oid,
                                co.contype::text AS contype,
@@ -294,9 +333,9 @@ FROM (
                                co.confupdtype::text AS confupdtype,
                                co.confmatchtype::text AS confmatchtype,
                                COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(a4.attname::text)::text || ':' || a4.attname::text, '' ORDER BY u3.ord)
-                                         FROM pg_catalog.unnest(ARRAY(SELECT (pg_catalog.jsonb_array_elements_text(NULLIF(pg_catalog.to_jsonb(co) -> 'confdelsetcols', 'null'::jsonb)))::int2)) WITH ORDINALITY u3(attnum, ord)
+                                         FROM pg_catalog.unnest(co.confdelsetcols::pg_catalog.int2[]) WITH ORDINALITY u3(attnum, ord)
                                          JOIN pg_attribute a4 ON a4.attrelid = co.conrelid AND a4.attnum = u3.attnum), '') AS confdelsetcols,
-                               COALESCE(pg_catalog.to_jsonb(co) ->> 'conperiod', '') AS conperiod,
+                               COALESCE(pg_catalog.to_jsonb(co) ->> 'conperiod', 'false') AS conperiod,
                                COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(a2.attname::text)::text || ':' || a2.attname::text, '' ORDER BY u.ord)
                                          FROM pg_catalog.unnest(co.conkey) WITH ORDINALITY u(attnum, ord)
                                          JOIN pg_attribute a2 ON a2.attrelid = co.conrelid AND a2.attnum = u.attnum), '') AS cols,
@@ -323,7 +362,11 @@ FROM (
                                                JOIN pg_opclass oc ON oc.oid = u.opclassoid
                                                JOIN pg_namespace opcn ON opcn.oid = oc.opcnamespace
                                                JOIN pg_am am ON am.oid = oc.opcmethod) ops), '') AS opclasses,
-                               COALESCE(ix.indnullsnotdistinct::text, '') AS nullsnotdistinct
+                               COALESCE(ix.indnullsnotdistinct::text, '') AS nullsnotdistinct,
+                               COALESCE((SELECT pg_catalog.string_agg(pg_catalog.octet_length(a5.attname::text)::text || ':' || a5.attname::text, '' ORDER BY u5.ord)
+                                         FROM pg_catalog.unnest(ix.indkey::pg_catalog.int2[]) WITH ORDINALITY u5(attnum, ord)
+                                         JOIN pg_attribute a5 ON a5.attrelid = ix.indrelid AND a5.attnum = u5.attnum
+                                         WHERE u5.ord > ix.indnkeyatts), '') AS includecols
                         FROM pg_constraint co
                         LEFT JOIN pg_index ix ON ix.indexrelid = co.conindid
                         WHERE co.conrelid = c.oid AND co.contype IN ('p', 'u', 'f', 'x', 'c')
@@ -388,7 +431,12 @@ ref(oid) AS (
   SELECT x.oid FROM ref
     JOIN pg_type t ON t.oid = ref.oid
     LEFT JOIN pg_range r ON r.rngtypid = t.oid OR r.rngmultitypid = t.oid
-    CROSS JOIN LATERAL (VALUES (t.typelem), (t.typbasetype), (r.rngsubtype), (r.rngtypid)) AS x(oid)
+    CROSS JOIN LATERAL (
+      SELECT v.oid FROM (VALUES (t.typelem), (t.typbasetype), (r.rngsubtype), (r.rngtypid)) AS v(oid)
+      UNION ALL
+      SELECT a2.atttypid FROM pg_attribute a2
+      WHERE a2.attrelid = t.typrelid AND a2.attnum > 0 AND NOT a2.attisdropped AND t.typtype = 'c'
+    ) AS x(oid)
   WHERE x.oid IS NOT NULL AND x.oid <> 0
 )
 SELECT json_build_object(
@@ -630,6 +678,59 @@ func Load(c pgtool.Conn, schemas []string) (*Schema, error) {
 	}
 	s.Normalize()
 	return &s, nil
+}
+
+// SchemaEnumNames returns the fingerprint keys of every enum type present
+// in the given schemas, reachable or not: one row per pg_type entry with
+// typtype 'e' (an enum with no labels has no pg_enum row, so pg_type, not
+// pg_enum, is the enumeration), excluding types owned by an extension
+// (deptype 'e', which the "*" schema resolution and Load's function list
+// already treat as not user objects). Load only reaches types used by a
+// relation or function signature, so an orphan enum — created in a
+// requested schema but used by nothing — never appears in a Schema;
+// verify uses this listing to report such enums as not in schema.lock.
+// Names travel hex-encoded, like resolveSQL, so a name containing a
+// newline or significant spaces survives psql's line output.
+func SchemaEnumNames(c pgtool.Conn, schemas []string) (map[string]bool, error) {
+	arr, vars, err := textArray(schemas)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.QueryVars(`
+SELECT encode(convert_to(n.nspname, 'UTF8'), 'hex') || '|' || encode(convert_to(t.typname, 'UTF8'), 'hex')
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+WHERE t.typtype = 'e' AND n.nspname = ANY(`+arr+`)
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                  WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')`, vars)
+	if err != nil {
+		return nil, fmt.Errorf("listing schema enums: %w", err)
+	}
+	return parseEnumNames(out)
+}
+
+func parseEnumNames(out []byte) (map[string]bool, error) {
+	names := map[string]bool{}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		schemaHex, nameHex, ok := strings.Cut(line, "|")
+		if !ok {
+			return nil, fmt.Errorf("listing schema enums: undecodable row %q", line)
+		}
+		schema, err := hex.DecodeString(schemaHex)
+		if err != nil {
+			return nil, fmt.Errorf("listing schema enums: undecodable schema name %q", line)
+		}
+		name, err := hex.DecodeString(nameHex)
+		if err != nil {
+			return nil, fmt.Errorf("listing schema enums: undecodable enum name %q", line)
+		}
+		names[FingerprintKey(string(schema), string(name))] = true
+	}
+	return names, nil
 }
 
 // errDuplicateFingerprintRow reports that reassembly produced the same tbl

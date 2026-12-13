@@ -24,9 +24,10 @@ type TableRef struct {
 
 // Only returns the table with ONLY: the rows of the table itself, not those of
 // its inheritance children or partitions. PostgreSQL accepts it in SELECT's
-// FROM/JOIN, UPDATE, DELETE, MERGE, LOCK TABLE and the maintenance commands
-// that have their own Only (TRUNCATE, VACUUM/ANALYZE); INSERT, COPY and the
-// other utility commands refuse it when rendered (ErrShape).
+// FROM/JOIN, UPDATE, DELETE, MERGE and LOCK TABLE; everywhere else the
+// renderer refuses it (ErrShape), including TRUNCATE and VACUUM/ANALYZE
+// targets: those statements have their own statement-level Only methods
+// (TruncateStmt.Only, MaintTarget.Only) instead of taking it on the table.
 func (t TableRef) Only() TableRef { t.only = true; return t }
 
 func (t TableRef) key() string {
@@ -105,6 +106,9 @@ func (c colRef) render(b *builder) {
 	b.ident(c.t.key())
 	b.write(".")
 	b.ident(c.name)
+	// The primary key is not in the SQL text, but checkGrouping's verdict
+	// depends on it: in hash mode it must be part of the shape (see mixPK).
+	b.mixPK(c.t.PK)
 }
 
 // ColumnRef is implemented by every generated column type.
@@ -158,15 +162,99 @@ type cmpNode struct {
 	arith bool
 }
 
+// unwrapCompoundWrapper strips the wrappers that may sit around an operand
+// (a placeholder type pin from ArgT/ArgP, or a version gate) so
+// wrapIfCompound classifies the expression underneath. Only the
+// classification is transparent — the wrappers' own renders still apply
+// (casts, version gates) when the original node is rendered.
+func unwrapCompoundWrapper(n node) node {
+	for {
+		switch c := n.(type) {
+		case placeholderTyped:
+			if isTypedNil(c.n) {
+				return n
+			}
+			n = c.n
+		case versioned:
+			if isTypedNil(c.inner) {
+				return n
+			}
+			n = c.inner
+		case versionedRange:
+			if isTypedNil(c.inner) {
+				return n
+			}
+			n = c.inner
+		default:
+			return n
+		}
+	}
+}
+
+// stripNotNullWrapper removes notNullNode wrappers from n, rebuilding any
+// placeholder/version wrappers around them so their renders (casts,
+// version gates) still apply.
+func stripNotNullWrapper(n node) node {
+	if isTypedNil(n) {
+		return n
+	}
+	switch c := n.(type) {
+	case notNullNode:
+		return stripNotNullWrapper(c.n)
+	case placeholderTyped:
+		c.n = stripNotNullWrapper(c.n)
+		return c
+	case versioned:
+		c.inner = stripNotNullWrapper(c.inner)
+		return c
+	case versionedRange:
+		c.inner = stripNotNullWrapper(c.inner)
+		return c
+	}
+	return n
+}
+
+// unwrapTransparentWrapper strips the wrappers whose render passes the
+// inner node through bare at the builder's version: placeholder pins and
+// version gates always, NOT NULL only below PG19 (at PG19 it renders
+// error_on_null(...), whose own parentheses classify it). Classification
+// sites (grouping, logic nesting, unary nesting) must see through these
+// wrappers, or a wrapped compound renders and judges bare while the
+// checks see the wrapper.
+func unwrapTransparentWrapper(version int, n node) node {
+	for {
+		if isTypedNil(n) {
+			return n
+		}
+		switch c := n.(type) {
+		case placeholderTyped:
+			n = c.n
+		case versioned:
+			n = c.inner
+		case versionedRange:
+			n = c.inner
+		case notNullNode:
+			if version >= PG19 {
+				return n
+			}
+			n = c.n
+		default:
+			return n
+		}
+	}
+}
+
 func wrapIfCompound(b *builder, n node) {
 	if isTypedNil(n) {
 		b.fail(fmt.Errorf("%w: empty expression", ErrShape))
 		return
 	}
-	switch c := n.(type) {
+	switch unwrapCompoundWrapper(n).(type) {
 	case notNullNode:
 		if b.version < PG19 {
-			wrapIfCompound(b, c.n)
+			// Drop only the NOT NULL wrapper itself: the wrappers
+			// around it (casts, version gates) must still render.
+			wrapIfCompound(b, stripNotNullWrapper(n))
 			return
 		}
 	case cmpNode, logicNode, notNode, isNullNode, boolTestNode,
@@ -221,9 +309,12 @@ func renderLogic(b *builder, op string, parts []node) {
 }
 
 func renderLogicPart(b *builder, op string, p node) {
-	if l, ok := p.(logicNode); ok && l.op != op {
+	// Classify through the transparent wrappers: a wrapped opposite-
+	// operator part (NotNull(Or(...)) below PG19, an ArgT pin) renders
+	// bare, so it needs the parentheses its wrapper hides.
+	if l, ok := unwrapTransparentWrapper(b.version, p).(logicNode); ok && l.op != op {
 		b.write("(")
-		l.render(b)
+		p.render(b)
 		b.write(")")
 	} else {
 		p.render(b)

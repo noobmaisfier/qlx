@@ -43,8 +43,8 @@
 | `sys.PgColumnToastChunkId` | `pg_column_toast_chunk_id(any)` | `oid` | 17+ | stable |
 | `sys.PgConfLoadTime` | `pg_conf_load_time()` | `timestamptz` | all | stable |
 | `sys.PgConfig` | `pg_config()` | `record` | all | stable |
-| `sys.PgControlCheckpointFrom19` | `pg_control_checkpoint()` | `record` | 19+ | volatile |
 | `sys.PgControlCheckpointUpTo18` | `pg_control_checkpoint()` | `record` | up to 18 | volatile |
+| `sys.PgControlCheckpointFrom19` | `pg_control_checkpoint()` | `record` | 19+ | volatile |
 | `sys.PgControlInitUpTo17` | `pg_control_init()` | `record` | up to 17 | volatile |
 | `sys.PgControlInitFrom18` | `pg_control_init()` | `record` | 18+ | volatile |
 | `sys.PgControlRecovery` | `pg_control_recovery()` | `record` | all | volatile |
@@ -66,7 +66,7 @@
 | `sys.PgCurrentWalInsertLsn` | `pg_current_wal_insert_lsn()` | `pg_lsn` | all | volatile |
 | `sys.PgCurrentWalLsn` | `pg_current_wal_lsn()` | `pg_lsn` | all | volatile |
 | `sys.PgCurrentXactId` | `pg_current_xact_id()` | `xid8` | all | stable |
-| `sys.PgCurrentXactIdIfAssigned` | `pg_current_xact_id_if_assigned()` | `xid8` | all | stable |
+| `sys.PgCurrentXactIdIfAssigned` | `pg_current_xact_id_if_assigned()` | `xid8` | all | stable, may return NULL |
 | `sys.PgCursor` | `pg_cursor()` | `record` | all | stable |
 | `sys.PgDatabaseCollationActualVersion` | `pg_database_collation_actual_version(oid)` | `text` | all | volatile |
 | `sys.PgDatabaseSizeName` | `pg_database_size(name)` | `int8` | all | volatile |
@@ -98,7 +98,7 @@
 | `sys.PgGetFunctionArguments` | `pg_get_function_arguments(oid)` | `text` | all | stable |
 | `sys.PgGetFunctionIdentityArguments` | `pg_get_function_identity_arguments(oid)` | `text` | all | stable |
 | `sys.PgGetFunctionResult` | `pg_get_function_result(oid)` | `text` | all | stable |
-| `sys.PgGetFunctionSqlbody` | `pg_get_function_sqlbody(oid)` | `text` | all | stable |
+| `sys.PgGetFunctionSqlbody` | `pg_get_function_sqlbody(oid)` | `text` | all | stable, may return NULL |
 | `sys.PgGetFunctiondef` | `pg_get_functiondef(oid)` | `text` | all | stable, may return NULL |
 | `sys.PgGetIndexdefOid` | `pg_get_indexdef(oid)` | `text` | all | stable, may return NULL |
 | `sys.PgGetIndexdefOidInt4Bool` | `pg_get_indexdef(oid,int4,bool)` | `text` | all | stable, may return NULL |
@@ -108,7 +108,7 @@
 | `sys.PgGetMultixactStats` | `pg_get_multixact_stats()` | `record` | 19+ | volatile |
 | `sys.PgGetObjectAddress` | `pg_get_object_address(text,_text,_text)` | `record` | all | stable |
 | `sys.PgGetPartitionConstraintdef` | `pg_get_partition_constraintdef(oid)` | `text` | all | stable |
-| `sys.PgGetPartkeydef` | `pg_get_partkeydef(oid)` | `text` | all | stable |
+| `sys.PgGetPartkeydef` | `pg_get_partkeydef(oid)` | `text` | all | stable, may return NULL |
 | `sys.PgGetPublicationSequences` | `pg_get_publication_sequences(text)` | `oid` | 19+ | stable |
 | `sys.PgGetPublicationTablesTextArray` | `pg_get_publication_tables(_text)` | `record` | all | stable |
 | `sys.PgGetPublicationTablesTextArrayOid` | `pg_get_publication_tables(_text,oid)` | `record` | 19+ | stable |
@@ -117,14 +117,14 @@
 | `sys.PgGetReplicationSlotsV17` | `pg_get_replication_slots()` | `record` | 17–17 | stable |
 | `sys.PgGetReplicationSlotsV18` | `pg_get_replication_slots()` | `record` | 18–18 | stable |
 | `sys.PgGetReplicationSlotsFrom19` | `pg_get_replication_slots()` | `record` | 19+ | stable |
-| `sys.PgGetRuledefOid` | `pg_get_ruledef(oid)` | `text` | all | stable |
-| `sys.PgGetRuledefOidBool` | `pg_get_ruledef(oid,bool)` | `text` | all | stable |
+| `sys.PgGetRuledefOid` | `pg_get_ruledef(oid)` | `text` | all | stable, may return NULL |
+| `sys.PgGetRuledefOidBool` | `pg_get_ruledef(oid,bool)` | `text` | all | stable, may return NULL |
 | `sys.PgGetSequenceDataRegclassV18` | `pg_get_sequence_data(regclass)` | `record` | 18–18 | volatile |
 | `sys.PgGetSequenceDataRegclassFrom19` | `pg_get_sequence_data(regclass)` | `record` | 19+ | volatile |
 | `sys.PgGetSerialSequence` | `pg_get_serial_sequence(text,text)` | `text` | all | stable, may return NULL |
 | `sys.PgGetShmemAllocations` | `pg_get_shmem_allocations()` | `record` | all | volatile |
 | `sys.PgGetShmemAllocationsNuma` | `pg_get_shmem_allocations_numa()` | `record` | 18+ | volatile |
-| `sys.PgGetStatisticsobjdef` | `pg_get_statisticsobjdef(oid)` | `text` | all | stable |
+| `sys.PgGetStatisticsobjdef` | `pg_get_statisticsobjdef(oid)` | `text` | all | stable, may return NULL |
 | `sys.PgGetStatisticsobjdefColumns` | `pg_get_statisticsobjdef_columns(oid)` | `text` | all | stable |
 | `sys.PgGetStatisticsobjdefExpressions` | `pg_get_statisticsobjdef_expressions(oid)` | `_text` | all | stable |
 | `sys.PgGetTriggerdefOid` | `pg_get_triggerdef(oid)` | `text` | all | stable, may return NULL |
@@ -217,13 +217,13 @@
 | `sys.PgPreparedXact` | `pg_prepared_xact()` | `record` | all | volatile |
 | `sys.PgPromote` | `pg_promote(bool,int4)` | `bool` | all | volatile |
 | `sys.PgReadBinaryFileText` | `pg_read_binary_file(text)` | `bytea` | all | volatile |
-| `sys.PgReadBinaryFileTextBool` | `pg_read_binary_file(text,bool)` | `bytea` | all | volatile |
+| `sys.PgReadBinaryFileTextBool` | `pg_read_binary_file(text,bool)` | `bytea` | all | volatile, may return NULL |
 | `sys.PgReadBinaryFileTextInt8Int8` | `pg_read_binary_file(text,int8,int8)` | `bytea` | all | volatile |
-| `sys.PgReadBinaryFileTextInt8Int8Bool` | `pg_read_binary_file(text,int8,int8,bool)` | `bytea` | all | volatile |
+| `sys.PgReadBinaryFileTextInt8Int8Bool` | `pg_read_binary_file(text,int8,int8,bool)` | `bytea` | all | volatile, may return NULL |
 | `sys.PgReadFileText` | `pg_read_file(text)` | `text` | all | volatile |
-| `sys.PgReadFileTextBool` | `pg_read_file(text,bool)` | `text` | all | volatile |
+| `sys.PgReadFileTextBool` | `pg_read_file(text,bool)` | `text` | all | volatile, may return NULL |
 | `sys.PgReadFileTextInt8Int8` | `pg_read_file(text,int8,int8)` | `text` | all | volatile |
-| `sys.PgReadFileTextInt8Int8Bool` | `pg_read_file(text,int8,int8,bool)` | `text` | all | volatile |
+| `sys.PgReadFileTextInt8Int8Bool` | `pg_read_file(text,int8,int8,bool)` | `text` | all | volatile, may return NULL |
 | `sys.PgReadFileOld` | `pg_read_file_old(text,int8,int8)` | `text` | up to 16 | volatile |
 | `sys.PgRelationFilenode` | `pg_relation_filenode(regclass)` | `oid` | all | stable |
 | `sys.PgRelationFilepath` | `pg_relation_filepath(regclass)` | `text` | all | stable, may return NULL |
@@ -358,8 +358,8 @@
 | `sys.PgStatGetFunctionStatResetTime` | `pg_stat_get_function_stat_reset_time(oid)` | `timestamptz` | 19+ | stable, may return NULL |
 | `sys.PgStatGetFunctionTotalTime` | `pg_stat_get_function_total_time(oid)` | `float8` | all | stable, may return NULL |
 | `sys.PgStatGetInsSinceVacuum` | `pg_stat_get_ins_since_vacuum(oid)` | `int8` | all | stable, may return NULL |
-| `sys.PgStatGetIoFrom18` | `pg_stat_get_io()` | `record` | 18+ | volatile |
 | `sys.PgStatGetIoUpTo17` | `pg_stat_get_io()` | `record` | up to 17 | volatile |
+| `sys.PgStatGetIoFrom18` | `pg_stat_get_io()` | `record` | 18+ | volatile |
 | `sys.PgStatGetLastAnalyzeTime` | `pg_stat_get_last_analyze_time(oid)` | `timestamptz` | all | stable, may return NULL |
 | `sys.PgStatGetLastAutoanalyzeTime` | `pg_stat_get_last_autoanalyze_time(oid)` | `timestamptz` | all | stable, may return NULL |
 | `sys.PgStatGetLastAutovacuumTime` | `pg_stat_get_last_autovacuum_time(oid)` | `timestamptz` | all | stable, may return NULL |
@@ -372,15 +372,15 @@
 | `sys.PgStatGetProgressInfo` | `pg_stat_get_progress_info(text)` | `record` | all | stable |
 | `sys.PgStatGetRecovery` | `pg_stat_get_recovery()` | `record` | 19+ | stable |
 | `sys.PgStatGetRecoveryPrefetch` | `pg_stat_get_recovery_prefetch()` | `record` | all | volatile |
-| `sys.PgStatGetReplicationSlotTextFrom19` | `pg_stat_get_replication_slot(text)` | `record` | 19+ | stable |
 | `sys.PgStatGetReplicationSlotTextUpTo18` | `pg_stat_get_replication_slot(text)` | `record` | up to 18 | stable |
+| `sys.PgStatGetReplicationSlotTextFrom19` | `pg_stat_get_replication_slot(text)` | `record` | 19+ | stable |
 | `sys.PgStatGetSlru` | `pg_stat_get_slru()` | `record` | all | stable |
 | `sys.PgStatGetSnapshotTimestamp` | `pg_stat_get_snapshot_timestamp()` | `timestamptz` | all | stable, may return NULL |
 | `sys.PgStatGetStatResetTime` | `pg_stat_get_stat_reset_time(oid)` | `timestamptz` | 19+ | stable, may return NULL |
 | `sys.PgStatGetSubscriptionOidUpTo16` | `pg_stat_get_subscription(oid)` | `record` | up to 16 | stable |
 | `sys.PgStatGetSubscriptionOidFrom17` | `pg_stat_get_subscription(oid)` | `record` | 17+ | stable |
-| `sys.PgStatGetSubscriptionStatsOidV18` | `pg_stat_get_subscription_stats(oid)` | `record` | 18–18 | stable |
 | `sys.PgStatGetSubscriptionStatsOidUpTo17` | `pg_stat_get_subscription_stats(oid)` | `record` | up to 17 | stable |
+| `sys.PgStatGetSubscriptionStatsOidV18` | `pg_stat_get_subscription_stats(oid)` | `record` | 18–18 | stable |
 | `sys.PgStatGetSubscriptionStatsOidFrom19` | `pg_stat_get_subscription_stats(oid)` | `record` | 19+ | stable |
 | `sys.PgStatGetTotalAnalyzeTime` | `pg_stat_get_total_analyze_time(oid)` | `float8` | 18+ | stable, may return NULL |
 | `sys.PgStatGetTotalAutoanalyzeTime` | `pg_stat_get_total_autoanalyze_time(oid)` | `float8` | 18+ | stable, may return NULL |
@@ -395,8 +395,8 @@
 | `sys.PgStatGetTuplesUpdated` | `pg_stat_get_tuples_updated(oid)` | `int8` | all | stable, may return NULL |
 | `sys.PgStatGetVacuumCount` | `pg_stat_get_vacuum_count(oid)` | `int8` | all | stable, may return NULL |
 | `sys.PgStatGetWalV18` | `pg_stat_get_wal()` | `record` | 18–18 | stable |
-| `sys.PgStatGetWalUpTo17` | `pg_stat_get_wal()` | `record` | up to 17 | stable |
 | `sys.PgStatGetWalFrom19` | `pg_stat_get_wal()` | `record` | 19+ | stable |
+| `sys.PgStatGetWalUpTo17` | `pg_stat_get_wal()` | `record` | up to 17 | stable |
 | `sys.PgStatGetWalReceiver` | `pg_stat_get_wal_receiver()` | `record` | all | stable |
 | `sys.PgStatGetWalSenders` | `pg_stat_get_wal_senders()` | `record` | all | stable |
 | `sys.PgStatGetXactBlocksFetched` | `pg_stat_get_xact_blocks_fetched(oid)` | `int8` | all | volatile, may return NULL |
@@ -460,7 +460,7 @@
 | `sys.PgWalSummaryContents` | `pg_wal_summary_contents(int8,pg_lsn,pg_lsn)` | `record` | 17+ | volatile |
 | `sys.PgWalfileName` | `pg_walfile_name(pg_lsn)` | `text` | all | immutable |
 | `sys.PgWalfileNameOffset` | `pg_walfile_name_offset(pg_lsn)` | `record` | all | immutable |
-| `sys.PgXactCommitTimestamp` | `pg_xact_commit_timestamp(xid)` | `timestamptz` | all | volatile |
+| `sys.PgXactCommitTimestamp` | `pg_xact_commit_timestamp(xid)` | `timestamptz` | all | volatile, may return NULL |
 | `sys.PgXactCommitTimestampOrigin` | `pg_xact_commit_timestamp_origin(xid)` | `record` | all | volatile |
 | `sys.PgXactStatus` | `pg_xact_status(xid8)` | `text` | all | volatile |
 | `fts.PhrasetoTsqueryRegconfigText` | `phraseto_tsquery(regconfig,text)` | `tsquery` | all | immutable |

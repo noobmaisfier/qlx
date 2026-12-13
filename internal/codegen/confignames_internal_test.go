@@ -52,3 +52,80 @@ func TestCheckConfigNamesRefusesAmbiguousDottedEntries(t *testing.T) {
 		}
 	}
 }
+
+// json_types combined with an override on the column's type — or on the
+// base of its domain chain, which resolve reaches the same way — is
+// refused: the override wins in resolve, so the json_types document type
+// would be silently ignored.
+func TestCheckConfigNamesRefusesJSONTypesWithOverride(t *testing.T) {
+	s := &catalog.Schema{
+		Tables: []catalog.Table{{
+			Schema: "public", Name: "items", Kind: "r",
+			Columns: []catalog.Column{
+				{Name: "meta", TypeOID: 3802},
+				{Name: "doc", TypeOID: 9001},
+				{Name: "doc2", TypeOID: 9002},
+			},
+		}},
+		Types: []catalog.Type{
+			{OID: 3802, Schema: "pg_catalog", Name: "jsonb", Kind: "b"},
+			{OID: 9001, Schema: "public", Name: "myjson", Kind: "d", Base: 3802},
+			{OID: 9002, Schema: "public", Name: "myjson2", Kind: "d", Base: 9001},
+			{OID: 9003, Schema: "public", Name: "other", Kind: "b"},
+		},
+	}
+	bad := map[string]Config{
+		// Override on the domain type itself.
+		"on_domain": {JSONTypes: map[string]string{"items.doc": "example.com/x.T"}, Overrides: Overrides{"public.myjson": {Type: "example.com/x.Other"}}},
+		// Override on the domain's base (jsonb).
+		"on_base": {JSONTypes: map[string]string{"items.doc": "example.com/x.T"}, Overrides: Overrides{"pg_catalog.jsonb": {Type: "example.com/x.Other"}}},
+		// Override on a plain jsonb column.
+		"on_plain": {JSONTypes: map[string]string{"items.meta": "example.com/x.T"}, Overrides: Overrides{"jsonb": {Type: "example.com/x.Other"}}},
+		// Override on the base at the end of a domain-over-domain chain.
+		"on_chain_base": {JSONTypes: map[string]string{"items.doc2": "example.com/x.T"}, Overrides: Overrides{"pg_catalog.jsonb": {Type: "example.com/x.Other"}}},
+		// Override on the inner domain of the chain.
+		"on_chain_domain": {JSONTypes: map[string]string{"items.doc2": "example.com/x.T"}, Overrides: Overrides{"public.myjson": {Type: "example.com/x.Other"}}},
+	}
+	for what, cfg := range bad {
+		if err := checkConfigNames(s, cfg); err == nil || !strings.Contains(err.Error(), "json_types") || !strings.Contains(err.Error(), "override") {
+			t.Errorf("%s: got %v, want a json_types+override refusal", what, err)
+		}
+	}
+	// An override on an unrelated type does not combine with the entry.
+	cfg := Config{JSONTypes: map[string]string{"items.doc": "example.com/x.T"}, Overrides: Overrides{"public.other": {Type: "example.com/x.Other"}}}
+	if err := checkConfigNames(s, cfg); err != nil {
+		t.Errorf("unrelated override: unexpected error %v", err)
+	}
+}
+
+// A qualified and a bare reading can name two different columns of the
+// same relation: schema and table are both "a", so "a.a.x" is column "x"
+// qualified (schema.table.column) and column "a.x" bare (table.column).
+// Keying targets by relation alone collapsed those into one, so the
+// ambiguity must be judged on (relation, column) pairs.
+func TestCheckConfigNamesRefusesIntraRelationAmbiguity(t *testing.T) {
+	s := &catalog.Schema{
+		Tables: []catalog.Table{{
+			Schema: "a", Name: "a", Kind: "r",
+			Columns: []catalog.Column{
+				{Name: "x", TypeOID: 3802},
+				{Name: "a.x", TypeOID: 3802},
+			},
+		}},
+		Types: []catalog.Type{{OID: 3802, Schema: "pg_catalog", Name: "jsonb", Kind: "b"}},
+	}
+	bad := map[string]Config{
+		"json_types": {JSONTypes: map[string]string{"a.a.x": "example.com/x.T"}},
+		"not_null":   {NotNull: []string{"a.a.x"}},
+	}
+	for what, cfg := range bad {
+		if err := checkConfigNames(s, cfg); err == nil || !strings.Contains(err.Error(), "quoted name contains a dot") {
+			t.Errorf("%s: got %v, want the intra-relation ambiguity refusal", what, err)
+		}
+	}
+	// The qualified name of the dotted column alone is unambiguous.
+	cfg := Config{JSONTypes: map[string]string{"a.a.a.x": "example.com/x.T"}}
+	if err := checkConfigNames(s, cfg); err != nil {
+		t.Errorf("qualified dotted column: unexpected error %v", err)
+	}
+}

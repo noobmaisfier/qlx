@@ -305,9 +305,13 @@ func TestDecodeRequestRejectsEmptyAndWildcardSubtypes(t *testing.T) {
 	}
 }
 
-// encoding/json panics when it has to set an embedded pointer to a struct of
-// an unexported type. DecodeInto reports that as invalid_json instead of
-// crashing the handler, for every shape that reaches the field.
+// encoding/json cannot set an embedded pointer to a struct of an
+// unexported type. Strict DecodeInto allocates such embeds before
+// decoding, so a valid body decodes (and an unknown key inside it is
+// unknown_field); shapes allocation cannot reach — a JSON null for the
+// embed, or an embed inside a decoder-created slice element — still
+// fail as invalid_json through the recover in DecodeInto, which stays
+// the net for them instead of crashing the handler.
 type embeddedInner struct {
 	A int `json:"a"`
 }
@@ -317,35 +321,83 @@ type embeddedPtr struct {
 }
 
 func TestDecodeEmbeddedUnexportedPointer(t *testing.T) {
+	for _, tc := range []struct {
+		in    string
+		wantA int
+	}{
+		{`{"e":{"a":1}}`, 1},
+		{`{"e":{}}`, 0},
+		{`{}`, 0},
+	} {
+		var v embeddedPtr
+		if err := qjson.DecodeInto(&v, strings.NewReader(tc.in)); err != nil {
+			t.Errorf("%s: a valid body must decode, got %v", tc.in, err)
+			continue
+		}
+		if v.A != tc.wantA {
+			t.Errorf("%s: A = %d, want %d", tc.in, v.A, tc.wantA)
+		}
+	}
+
+	var de *qjson.Error
+	err := qjson.DecodeInto(&embeddedPtr{}, strings.NewReader(`{"e":{"unknown":1}}`))
+	if !errors.As(err, &de) || de.Code != qjson.CodeUnknownField {
+		t.Errorf("unknown key inside the embed: want unknown_field, got %v", err)
+	}
+
 	for _, in := range []string{
-		`{"e":{"a":1}}`,
-		`{"e":{"unknown":1}}`,
 		`{"e":null}`,
-		`{"e":{}}`,
 		`{"e":1}`,
 	} {
 		var v embeddedPtr
 		err := qjson.DecodeInto(&v, strings.NewReader(in))
-		var de *qjson.Error
 		if !errors.As(err, &de) || de.Code != qjson.CodeInvalidJSON {
 			t.Errorf("%s: want invalid_json, got %v", in, err)
 		}
 		if de != nil && de.Err == nil {
-			t.Errorf("%s: the original panic must stay reachable through Err", in)
+			t.Errorf("%s: the underlying error must stay reachable through Err", in)
 		}
 	}
 
 	var outer struct {
 		D embeddedPtr `json:"d"`
 	}
-	err := qjson.DecodeInto(&outer, strings.NewReader(`{"d":{"e":{"a":1}}}`))
-	var de *qjson.Error
-	if !errors.As(err, &de) || de.Code != qjson.CodeInvalidJSON {
-		t.Errorf("nested: want invalid_json, got %v", err)
+	if err := qjson.DecodeInto(&outer, strings.NewReader(`{"d":{"e":{"a":1}}}`)); err != nil {
+		t.Errorf("nested: a valid nested body must decode, got %v", err)
+	} else if outer.D.A != 1 {
+		t.Errorf("nested: A = %d, want 1", outer.D.A)
 	}
 
-	// An empty body never reaches the field, and a pointer already set is
-	// decoded normally.
+	// AllowUnknownFields relaxes only the unknown-key policy: a body of
+	// known fields must decode identically, pre-allocation included.
+	var allowTagged embeddedPtr
+	if err := qjson.DecodeInto(&allowTagged, strings.NewReader(`{"e":{"a":2}}`), qjson.AllowUnknownFields()); err != nil {
+		t.Errorf("allow tagged embed: %v", err)
+	} else if allowTagged.A != 2 {
+		t.Errorf("allow tagged embed: A = %d, want 2", allowTagged.A)
+	}
+	type flatOuter struct {
+		*embeddedInner
+		B int `json:"b"`
+	}
+	var allowFlat flatOuter
+	if err := qjson.DecodeInto(&allowFlat, strings.NewReader(`{"a":3,"b":4}`), qjson.AllowUnknownFields()); err != nil {
+		t.Errorf("allow flat embed: %v", err)
+	} else if allowFlat.A != 3 || allowFlat.B != 4 {
+		t.Errorf("allow flat embed: got %+v, want A=3 B=4", allowFlat)
+	}
+
+	// An embed inside a slice element is created by the decoder itself,
+	// beyond the pre-allocation walk: the recover is the net.
+	var sliceDTO struct {
+		Items []embeddedPtr `json:"items"`
+	}
+	err = qjson.DecodeInto(&sliceDTO, strings.NewReader(`{"items":[{"e":{"a":1}}]}`))
+	if !errors.As(err, &de) || de.Code != qjson.CodeInvalidJSON {
+		t.Errorf("slice element embed: want invalid_json, got %v", err)
+	}
+
+	// A pointer already set is decoded normally.
 	var v embeddedPtr
 	if err := qjson.DecodeInto(&v, strings.NewReader(`{}`)); err != nil {
 		t.Fatalf("empty object: %v", err)

@@ -33,20 +33,30 @@ func Parse(src []byte) (any, error) {
 		if strings.TrimSpace(t) == "" {
 			continue
 		}
-		if strings.TrimSpace(t) == "..." {
+		ind := len(t) - len(strings.TrimLeft(t, " "))
+		trimmed := strings.TrimSpace(t)
+		// Document markers count only at column 0; indented, "..." or
+		// "---" is ordinary content (which the parser then rejects or
+		// reads in place, but never treats as a marker).
+		if ind == 0 && trimmed == "..." {
+			if ended {
+				return nil, fmt.Errorf("line %d: multiple documents are not supported", i+1)
+			}
 			// End-of-document marker: it closes this document, so
 			// anything (other than blank/comment lines) after it
-			// would be a second document.
+			// would be a second document — a second "..." included.
 			ended = true
 			continue
 		}
-		if ended || strings.TrimSpace(t) == "---" && len(lines) > 0 {
-			return nil, fmt.Errorf("line %d: multiple documents are not supported", i+1)
-		}
-		if strings.TrimSpace(t) == "---" {
+		if ind == 0 && trimmed == "---" {
+			if ended || len(lines) > 0 {
+				return nil, fmt.Errorf("line %d: multiple documents are not supported", i+1)
+			}
 			continue
 		}
-		ind := len(t) - len(strings.TrimLeft(t, " "))
+		if ended {
+			return nil, fmt.Errorf("line %d: multiple documents are not supported", i+1)
+		}
 		lines = append(lines, line{i + 1, ind, strings.TrimLeft(t, " ")})
 	}
 	if len(lines) == 0 {
@@ -154,12 +164,20 @@ func (p *parser) list(indent int) (any, error) {
 				out = append(out, nil)
 			}
 		case isListItem(rest):
-			// "- - a" is a sequence inside a sequence: the nested item
-			// starts two columns in, like the mapping below. Checked
-			// before isKeyValue: "- k: v" is a nested sequence of a
-			// mapping, never the key "- k".
-			p.lines[p.pos] = line{l.no, indent + 2, rest}
-			v, err := p.list(indent + 2)
+			// "- - a" is a sequence inside a sequence. Checked before
+			// isKeyValue: "- k: v" is a nested sequence of a mapping,
+			// never the key "- k". The nested dash's column is taken
+			// from the text itself (l.indent plus the offset of the
+			// second dash within l.text), not assumed to be indent+2:
+			// "-  - a" (two spaces) puts it three columns in, and the
+			// following nested items align under that dash.
+			off := 1 // past the first '-'
+			for off < len(l.text) && (l.text[off] == ' ' || l.text[off] == '\t') {
+				off++
+			}
+			col := l.indent + off
+			p.lines[p.pos] = line{l.no, col, rest}
+			v, err := p.list(col)
 			if err != nil {
 				return nil, err
 			}

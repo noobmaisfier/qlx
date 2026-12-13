@@ -42,6 +42,17 @@ func TestTextOnlyCodecRefusesBinary(t *testing.T) {
 	if _, err := c.DecodeDatabaseSQLValue(m, moneyOID, pgtype.BinaryFormatCode, []byte{1}); err == nil || !strings.Contains(err.Error(), "binary") {
 		t.Errorf("DecodeDatabaseSQLValue binary: err = %v, want a binary-format refusal", err)
 	}
+	// NULL has no format: a nil source decodes to (nil, nil) in either
+	// format, for both decode entry points — only a present binary value
+	// is refused above.
+	for _, format := range []int16{pgtype.BinaryFormatCode, pgtype.TextFormatCode} {
+		if v, err := c.DecodeValue(m, moneyOID, format, nil); err != nil || v != nil {
+			t.Errorf("DecodeValue NULL format=%d = %v, %v, want nil, nil", format, v, err)
+		}
+		if v, err := c.DecodeDatabaseSQLValue(m, moneyOID, format, nil); err != nil || v != nil {
+			t.Errorf("DecodeDatabaseSQLValue NULL format=%d = %v, %v, want nil, nil", format, v, err)
+		}
+	}
 
 	// The text format keeps working, and the array type still prefers it.
 	if p := c.PlanEncode(m, moneyOID, pgtype.TextFormatCode, "$1.00"); p == nil {

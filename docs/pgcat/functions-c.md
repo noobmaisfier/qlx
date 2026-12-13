@@ -71,7 +71,7 @@
 | `sys.CurrentSchema` | `current_schema()` | `name` | all | stable |
 | `sys.CurrentSchemas` | `current_schemas(bool)` | `_name` | all | stable |
 | `text.CurrentSettingText` | `current_setting(text)` | `text` | all | stable |
-| `text.CurrentSettingTextBool` | `current_setting(text,bool)` | `text` | all | stable |
+| `text.CurrentSettingTextBool` | `current_setting(text,bool)` | `text` | all | stable, may return NULL |
 | `sys.CurrentUser` | `current_user()` | `name` | all | stable |
 | `sys.Currtid2` | `currtid2(text,tid)` | `tid` | all | volatile |
 | `sys.Currval` | `currval(regclass)` | `int8` | all | volatile |

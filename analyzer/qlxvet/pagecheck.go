@@ -197,13 +197,15 @@ func (c *checker) sortsTiebreak(call *ast.CallExpr) {
 		if !ok {
 			return // an option held in a variable: it may be the tiebreak
 		}
-		if fn := c.anyCallee(ce); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == qpagePath && fn.Name() == "Tiebreak" {
-			if len(ce.Args) > 0 {
-				return
-			}
-			// Tiebreak() with no key adds nothing to the order: keep looking
-			// for one that does, and report if none does.
+		fn := c.anyCallee(ce)
+		if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != qpagePath || (fn.Name() != "Sort" && fn.Name() != "Tiebreak" && fn.Name() != "Sizes") {
+			return // an unknown call (a helper): it may be the tiebreak, stay silent
 		}
+		if fn.Name() == "Tiebreak" && len(ce.Args) > 0 {
+			return
+		}
+		// Tiebreak() with no key adds nothing to the order: keep looking
+		// for one that does, and report if none does.
 	}
 	c.report(call, "V033", "qpage.Sorts without a Tiebreak: if the sort keys are not unique, rows that share a value can be skipped or repeated at a page boundary; end every sort with the primary key (qpage.Tiebreak), or //qlx:ignore with the reason if a Sort already ends with a unique key")
 }

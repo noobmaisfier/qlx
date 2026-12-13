@@ -25,7 +25,7 @@ code that compiled, or produced a value, before behave differently.
   space (and one table's id text was accepted as the other's). Ordinary
   names are unchanged; re-issue ids/links of such tables.
 - **Schema fingerprints now cover the whole type graph (`schema.lock`
-  fingerprint format v4)**: a column's fingerprint follows its type
+  fingerprint format v6)**: a column's fingerprint follows its type
   through domains, arrays, ranges/multiranges and composite fields, and
   hashes every reachable type's schema-qualified name, kind, enum labels
   (in enumsortorder) and a domain's NOT NULL and CHECK state, so
@@ -34,19 +34,27 @@ code that compiled, or produced a value, before behave differently.
   verify also compares the labels of enums reachable only from function
   signatures and reports tables/enums present only in the database.
   Column collations, the base-column facts a view's type is inferred
-  from, `ON DELETE SET NULL (col)` column lists and PERIOD constraints
-  are hashed too. Check constraints contribute their name, columns and
+  from, `ON DELETE SET NULL (col)` column lists and PERIOD constraints,
+  a composite type's field attributes (name, field type, typmod,
+  collation) and a range/multirange type's subtype collation,
+  canonical function and subtype opclass/diff function, and a
+  constraint index's `INCLUDE` columns are hashed too, and `verify`
+  also reports enums that exist in the database but not in the lock,
+  including enums no table or function uses, and compares user
+  functions' identities and signature facts (types resolved by name,
+  never OID; bodies are not stored and not compared). Check constraints contribute their name, columns and
   validated state (their expressions stay unhashed: deparsed text is
-  search_path-sensitive). The current format is v4: `gen`/`check`/
-  `verify`/`doctor` refuse any older lock (v1/v2/v3) and any newer one with
+  search_path-sensitive). The current format is v6: `gen`/`check`/
+  `verify`/`doctor` refuse any older lock (v1–v5) and any newer one with
   an explicit message, so regenerate the lock once with `qlx gen`.
   A generated field for a column named `only` is now
   `OnlyCol` (it previously shadowed `TableRef.Only()`).
-- **Ten `pgcat` wrappers now return `qlx.Expr[qt.Null[T]]`**:
+- **Twelve `pgcat` wrappers now return `qlx.Expr[qt.Null[T]]`**:
   `PgGetPartkeydef`, `PgGetRuledefOid`, `PgGetRuledefOidBool`,
   `PgGetFunctionSqlbody`, `PgGetStatisticsobjdef`,
   `PgCurrentXactIdIfAssigned`, `PgXactCommitTimestamp`,
-  `PgReadFileTextBool`, `PgReadFileTextInt8Int8Bool` and
+  `PgReadFileTextBool`, `PgReadFileTextInt8Int8Bool`,
+  `PgReadBinaryFileTextBool`, `PgReadBinaryFileTextInt8Int8Bool` and
   `CurrentSettingTextBool`. They are STRICT, but still return NULL for
   non-NULL input (an object that no longer exists, no transaction id
   assigned, `missing_ok`, an unknown setting), so the non-null result type
@@ -65,6 +73,29 @@ code that compiled, or produced a value, before behave differently.
   `LoadTypes`, ...): binary COPY cannot carry its text form, and writing
   text bytes as binary stored a wrong value (a NULL still copies). Use a
   type pgx has a binary codec for, or copy through text.
+- **`qpage` refuses a sort key type that does not survive the cursor
+  round-trip**: `Sorts` now panics at declaration for a key type whose
+  JSON cursor form cannot carry it faithfully — a struct with an
+  unexported non-embedded field or an exported field (or embed) tagged
+  `json:"-"`, an interface or func key, a map whose key is neither a
+  string, an integer, nor a `*key` implementing
+  `encoding.TextUnmarshaler`, or a type with only one usable half of a
+  Marshal/Unmarshal pair (`MarshalJSON` or `MarshalText` alone, an
+  `UnmarshalJSON`/`UnmarshalText` with no usable marshal, a
+  value-receiver unmarshal, or a JSON half facing a text half) — instead
+  of accepting it and paging from a zeroed field or a form the other
+  half cannot read back. Integer and text-unmarshaler map keys, and an
+  anonymous unexported struct embed whose exported fields
+  `encoding/json` flattens, remain accepted.
+- **`qjson` strict decoding looks inside wrappers wherever they hide**:
+  an unknown key inside a `qt` wrapper under a non-string map key,
+  behind a pointer-receiver wrapper, or under an anonymous field is now
+  `unknown_field` under its nested path. Previously
+  `DisallowUnknownFields` stopped at a type's own `UnmarshalJSON`, so
+  such a key (a `theme_typo` inside `settings`, say) was silently
+  accepted; bodies carrying one now error. Use a free-form type
+  (`any`, `map[string]any`, `json.RawMessage`) where arbitrary keys are
+  intended.
 
 ### Added
 
@@ -178,9 +209,7 @@ code that compiled, or produced a value, before behave differently.
   plain `'...'` string under both settings of
   `standard_conforming_strings` (trusting the one complete reading, or
   protecting what either reading protects when both are incomplete) so it
-  never splits a literal; `qpage` refuses a sort key type whose JSON
-  cursor form cannot carry it (a struct with unexported fields, an
-  interface).
+  never splits a literal.
 - Tooling: `regress` statement splitting honours `E'…'` escapes and
   treats the data of `COPY ... FROM stdin` as data up to a line holding
   only `\.` (a semicolon there does not split; `COPY ... TO stdout`,
@@ -217,9 +246,13 @@ code that compiled, or produced a value, before behave differently.
   qualifier whose import path is unknown is refused instead of guessed.
   A column resolved in an outer scope but captured by an inner same-named
   alias is refused (alias the inner table differently), `DISTINCT` with
-  `OFFSET` inside `EXISTS` is refused (the select list is not irrelevant
-  there), and `uuid` maps to the standard library's import, as codegen
-  emits it.
+  `OFFSET` inside `EXISTS` is refused when a literal select item was
+  replaced there (the select list is not irrelevant there), and `uuid`
+  maps to the standard library's import, as codegen emits it. `CASE`
+  result types and branches go through the same type emission as every
+  other operand (imports and package prefix included), a `NULL` branch
+  is wrapped as a typed operand, and a subscript read on `EXCLUDED` —
+  which has no `At`/`Slice` form — is refused instead of emitted.
 - `qlxvet`: builder chains rooted in a helper or a single-assignment
   variable get the same scope/shape checks as literal chains;
   aggregates are detected by type (`AggCall`, `GroupingFn`, pgcat
@@ -270,7 +303,8 @@ code that compiled, or produced a value, before behave differently.
   `Null[Multirange]` can be scanned; an exact `[]byte` destination for an
   array column is refused instead of receiving the array literal (text)
   or the elements' bytes (binary) -- `bytea` and text are not arrays and
-  keep working, and `VerifyRow` checks it too; `VerifyRow` propagates
+  keep working, for named byte slices and positional (`ScanTargets`)
+  destinations too, and `VerifyRow` checks it too; `VerifyRow` propagates
   catalog load failures instead of answering beside the question; the
   scan plan cache is bounded; `TimeOfDay`/`TimeTZ` refuse out-of-domain
   values at bind time, `QLXArg` sending the unclamped text instead of a
@@ -283,18 +317,24 @@ code that compiled, or produced a value, before behave differently.
 - `qpage` cursors: recursive key types no longer overflow the stack
   during declaration checks, nil map keys are refused when minting,
   `null` bounds and non-canonical float sentinels are refused when
-  opening. `qjson` strict mode visits map values under non-string keys,
-  recognizes pointer-receiver wrappers, and follows `encoding/json` for
-  anonymous fields (an embedded unexported struct type is flattened when
-  untagged and validated under its tag when tagged; an unexported
-  non-struct embed is ignored); `DecodeInto` turns the reflect panics of
-  `encoding/json` on unsettable destinations into the usual `invalid_json`
-  error (a panic from the caller's own `UnmarshalJSON` still propagates);
-  `DecodeQuery` flattens pointer embeds.
-  `textsearch.Highlight{MaxWords: 1}` is emitted
-  verbatim and documented as inexprimable (PostgreSQL requires a
-  positive `MinWords` below `MaxWords`), so the server refuses it
+  opening.
+- `qjson`: `DecodeInto` turns the reflect panics of `encoding/json` on
+  unsettable destinations into the usual `invalid_json` error (a panic
+  from the caller's own `UnmarshalJSON` still propagates); in strict
+  mode it first allocates nil embedded pointers to unexported struct
+  types, so a valid body for such a DTO decodes instead of failing as
+  `invalid_json` (an embed inside a decoder-created element still takes
+  the `invalid_json` path); `DecodeQuery` flattens pointer embeds.
+  `textsearch.Highlight{MaxWords: 1}` and a negative `MaxWords` are
+  emitted verbatim and documented as inexprimable (PostgreSQL requires
+  a positive `MinWords` below `MaxWords`), so the server refuses them
   instead of the excerpt being silently widened to the default.
+- `fixture` (the test mirror of generated code): `fixture_test.go` now
+  locks the generated signatures with typed assignments (insert
+  constructors, table/row/patch types, constraints, `TierType`, the
+  foreign key and the function wrappers) and checks that every
+  `TierValues` label is `Valid` and listed once; `fixture.go` itself is
+  unchanged and no runtime code changes.
 
 ## v1.8.0 - 2026-12-11
 

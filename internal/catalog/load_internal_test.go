@@ -119,8 +119,8 @@ func TestParseLockLegacyVersionZeroStillVerifies(t *testing.T) {
 	if sealed.FingerprintVersion != FingerprintVersionCurrent {
 		t.Errorf("sealed live schema version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
 	}
-	if !strings.Contains(string(lock2), `"fingerprint_version": 4`) {
-		t.Errorf("live lock must carry fingerprint_version 4:\n%s", lock2)
+	if !strings.Contains(string(lock2), `"fingerprint_version": 6`) {
+		t.Errorf("live lock must carry fingerprint_version 6:\n%s", lock2)
 	}
 	again, err := ParseLock(lock2)
 	if err != nil {
@@ -147,8 +147,8 @@ func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
 	if sealed.FingerprintVersion != FingerprintVersionCurrent {
 		t.Errorf("sealed version = %d, want %d", sealed.FingerprintVersion, FingerprintVersionCurrent)
 	}
-	if !strings.Contains(string(lock), `"fingerprint_version": 4`) {
-		t.Errorf("sealed lock must carry fingerprint_version 4:\n%s", lock)
+	if !strings.Contains(string(lock), `"fingerprint_version": 6`) {
+		t.Errorf("sealed lock must carry fingerprint_version 6:\n%s", lock)
 	}
 	back, err := ParseLock(lock)
 	if err != nil {
@@ -162,12 +162,15 @@ func TestSealStampsCurrentVersionOnHandBuiltSchema(t *testing.T) {
 // The fingerprint encoding is length-prefixed (octet_length(v) || ':' ||
 // v at every level), never chr(30)/chr(31)-separated, and it hashes the
 // ON UPDATE action, exclusion operators/opclasses, NULLS NOT DISTINCT, the
-// ON DELETE SET NULL column list, the PERIOD flag, column collations, the
-// view base-column facts and (version 4) enum labels in enumsortorder,
-// resolved through the whole type graph (base/element/range/composite).
-// It keeps exactly one $1::text[] parameter (Load substitutes the schema
-// array textually; pgxexec binds it) and the md5 32-hex output that
-// parseFingerprints depends on.
+// ON DELETE SET NULL column list (unnested directly, in array order), the
+// PERIOD flag ('false' where the catalog column is absent), column
+// collations, the view base-column facts, enum labels in enumsortorder
+// resolved through the whole type graph (base/element/range/composite),
+// composite type attributes (version 6) and INCLUDE index columns.
+// loadSQL's type closure follows composite fields exactly as the
+// fingerprint graph does. It keeps exactly one $1::text[] parameter (Load
+// substitutes the schema array textually; pgxexec binds it) and the md5
+// 32-hex output that parseFingerprints depends on.
 func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
 	for _, want := range []string{
 		"pg_catalog.octet_length",
@@ -193,18 +196,35 @@ func TestFingerprintSQLLengthPrefixedAndComplete(t *testing.T) {
 		"attcollation",
 		"viewdeps",
 		"jsonb_object_agg",
+		"co.confdelsetcols::pg_catalog.int2[]",
+		"->> 'conperiod', 'false'",
+		"t2.typrelid",
+		"ca.attname",
+		"ca.atttypmod",
+		"compattrs",
+		"ix.indkey::pg_catalog.int2[]",
+		"ix.indnkeyatts",
+		"u5.ord > ix.indnkeyatts",
 	} {
 		if !strings.Contains(FingerprintSQL, want) {
 			t.Errorf("FingerprintSQL missing %q", want)
 		}
 	}
-	for _, banned := range []string{"chr(30)", "chr(31)", "pg_catalog.chr"} {
+	for _, banned := range []string{"chr(30)", "chr(31)", "pg_catalog.chr", "jsonb_array_elements_text"} {
 		if strings.Contains(FingerprintSQL, banned) {
-			t.Errorf("FingerprintSQL still uses separator %q", banned)
+			t.Errorf("FingerprintSQL still uses %q", banned)
 		}
 	}
 	if n := strings.Count(FingerprintSQL, "$1::text[]"); n != 1 {
 		t.Errorf("FingerprintSQL has %d $1::text[] placeholders, want exactly 1", n)
+	}
+	// loadSQL's reachable-type closure follows composite fields (through
+	// typrelid) exactly as FingerprintSQL's type graph does, so a field
+	// type is loaded whenever the fingerprint hashes it.
+	for _, want := range []string{"a2.attrelid = t.typrelid", "a2.atttypid", "t.typtype = 'c'"} {
+		if !strings.Contains(loadSQL, want) {
+			t.Errorf("loadSQL type closure missing %q", want)
+		}
 	}
 }
 
@@ -257,5 +277,121 @@ func TestEnumDrift(t *testing.T) {
 	}
 	if drift := EnumDrift(mk("sad", "ok"), &Schema{}); len(drift) != 1 {
 		t.Errorf("missing enum drift = %v, want one entry", drift)
+	}
+	// A lock enum with no Types entry is reported, not silently skipped:
+	// its labels would otherwise drift unseen.
+	unnamed := &Schema{Enums: []Enum{{TypeOID: 99, Labels: []string{"sad"}}}}
+	if drift := EnumDrift(unnamed, mk("sad")); len(drift) != 1 || !strings.Contains(drift[0], "99") || !strings.Contains(drift[0], "no type entry") {
+		t.Errorf("unnamed lock enum drift = %v, want one oid/no-type-entry entry", drift)
+	}
+	// An empty lock enum (Types entry, no Enums row) gaining its first
+	// label is drift; staying empty is not.
+	emptyLock := &Schema{Types: []Type{{OID: 42, Schema: "app", Name: "mood", Kind: "e"}}}
+	if drift := EnumDrift(emptyLock, mk()); len(drift) != 0 {
+		t.Errorf("empty enum still empty drift = %v, want none", drift)
+	}
+	if drift := EnumDrift(emptyLock, mk("sad")); len(drift) != 1 || !strings.Contains(drift[0], "labels changed") {
+		t.Errorf("empty enum gained a label drift = %v, want one labels-changed entry", drift)
+	}
+	if drift := EnumDrift(emptyLock, &Schema{}); len(drift) != 1 {
+		t.Errorf("empty enum dropped drift = %v, want one entry", drift)
+	}
+}
+
+// FuncDrift compares lock vs live functions by schema, name and
+// argument type names (never OIDs), plus the signature facts the
+// generated wrappers are built from.
+func TestFuncDrift(t *testing.T) {
+	base := func() *Schema {
+		return &Schema{
+			Types: []Type{
+				{OID: 20, Schema: "pg_catalog", Name: "int4"},
+				{OID: 25, Schema: "pg_catalog", Name: "text"},
+			},
+			Funcs: []Func{{
+				Schema: "app", Name: "f", Kind: "f",
+				ArgTypes: []uint32{20}, ArgNames: []string{"x"},
+				ReturnType: 25, Strict: true, Volatility: "v",
+			}},
+		}
+	}
+	if drift := FuncDrift(base(), base()); len(drift) != 0 {
+		t.Errorf("identical funcs drift = %v, want none", drift)
+	}
+	// Same names under different type OIDs are not drift.
+	other := base()
+	other.Types[0].OID = 77
+	other.Funcs[0].ArgTypes = []uint32{77}
+	if drift := FuncDrift(base(), other); len(drift) != 0 {
+		t.Errorf("recreated type OID drift = %v, want none", drift)
+	}
+	changed := base()
+	changed.Funcs[0].Strict = false
+	if drift := FuncDrift(base(), changed); len(drift) != 1 || !strings.Contains(drift[0], "app.f") {
+		t.Errorf("strictness change drift = %v, want one app.f entry", drift)
+	}
+	if drift := FuncDrift(base(), &Schema{}); len(drift) != 1 {
+		t.Errorf("dropped function drift = %v, want one entry", drift)
+	}
+	if drift := FuncDrift(&Schema{}, base()); len(drift) != 1 {
+		t.Errorf("added function drift = %v, want one entry", drift)
+	}
+	resig := base()
+	resig.Funcs[0].ArgTypes = []uint32{25}
+	if drift := FuncDrift(base(), resig); len(drift) != 2 {
+		t.Errorf("resignatured function drift = %v, want missing+added entries", drift)
+	}
+}
+
+// parseEnumNames reads the hex-encoded (schema, typname) rows of
+// SchemaEnumNames back into fingerprint keys, hostile names included.
+func TestParseEnumNames(t *testing.T) {
+	hexOf := func(s string) string {
+		const digits = "0123456789abcdef"
+		var b strings.Builder
+		for i := 0; i < len(s); i++ {
+			b.WriteByte(digits[s[i]>>4])
+			b.WriteByte(digits[s[i]&0xf])
+		}
+		return b.String()
+	}
+	out := hexOf("app") + "|" + hexOf("mood") + "\n" + hexOf("a.b") + "|" + hexOf("c\nd") + "\n"
+	got, err := parseEnumNames([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"app.mood": true, FingerprintKey("a.b", "c\nd"): true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseEnumNames = %v, want %v", got, want)
+	}
+	if _, err := parseEnumNames([]byte("nothex|zz\n")); err == nil {
+		t.Error("parseEnumNames accepted undecodable rows, want an error")
+	}
+}
+
+// Normalize orders tables by the injective fingerprint key: ("a.b", "c")
+// and ("a", "b.c") have distinct keys and a deterministic order that does
+// not depend on input order (their concatenated names are equal).
+func TestNormalizeSortsTablesByFingerprintKey(t *testing.T) {
+	s := &Schema{Tables: []Table{
+		{Schema: "a.b", Name: "c"},
+		{Schema: "a", Name: "b.c"},
+		{Schema: "public", Name: "zzz"},
+	}}
+	s.Normalize()
+	var keys []string
+	for _, tb := range s.Tables {
+		keys = append(keys, FingerprintKey(tb.Schema, tb.Name))
+	}
+	if len(keys) != 3 || keys[0] >= keys[1] || keys[1] >= keys[2] {
+		t.Errorf("normalized table keys = %v, want strictly increasing distinct keys", keys)
+	}
+	rev := &Schema{Tables: []Table{s.Tables[2], s.Tables[1], s.Tables[0]}}
+	rev.Normalize()
+	for i := range rev.Tables {
+		if rev.Tables[i].Schema != s.Tables[i].Schema || rev.Tables[i].Name != s.Tables[i].Name {
+			t.Errorf("Normalize is input-order dependent: %v vs %v", rev.Tables, s.Tables)
+			break
+		}
 	}
 }

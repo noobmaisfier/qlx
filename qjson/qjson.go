@@ -205,10 +205,10 @@ func DecodeInto(dst any, r io.Reader, opts ...Option) (err error) {
 	// a choice of the caller's UnmarshalJSON) is re-thrown unchanged.
 	defer func() {
 		if p := recover(); p != nil {
-			msg, ok := panicMessage(p)
-			if !ok || !strings.HasPrefix(msg, "reflect:") {
+			if !isReflectPanic(p) {
 				panic(p)
 			}
+			msg, _ := panicMessage(p)
 			err = &Error{Code: CodeInvalidJSON, Msg: msg, Err: panicErr(p)}
 		}
 	}()
@@ -252,6 +252,15 @@ func DecodeInto(dst any, r io.Reader, opts ...Option) (err error) {
 	if cfg.strict {
 		dec.DisallowUnknownFields()
 	}
+	// encoding/json cannot allocate a nil *inner embed of an
+	// unexported type (the field is read-only to reflect), so a valid
+	// body naming its promoted fields failed as invalid_json. Allocate
+	// those embeds first, in both modes: AllowUnknownFields relaxes
+	// only the unknown-key policy, and a body of known fields must
+	// decode identically either way (the recover above stays the net
+	// for destinations this cannot reach, such as embeds inside
+	// decoder-created slice elements).
+	allocateUnexportedEmbedPointers(dst)
 	if err := dec.Decode(dst); err != nil {
 		return decodeError(err, data, dst)
 	}
@@ -269,6 +278,22 @@ func DecodeInto(dst any, r io.Reader, opts ...Option) (err error) {
 
 // panicMessage is the text of a recovered panic value when it is a string or
 // an error, the forms reflect and encoding/json use.
+// isReflectPanic reports whether p is a panic originating in reflect
+// (an unsettable destination), as opposed to a caller's own
+// UnmarshalJSON panic ("boom" propagates). reflect panics surface as
+// reflect.ValueError, as runtime errors, or as plain strings from
+// reflect's flag checks — the last are indistinguishable by value from
+// a caller's own panic("reflect: ..."), which is therefore also
+// converted; a caller's non-reflect panic always propagates.
+func isReflectPanic(p any) bool {
+	switch p.(type) {
+	case reflect.ValueError, *reflect.ValueError:
+		return true
+	}
+	msg, ok := panicMessage(p)
+	return ok && strings.HasPrefix(msg, "reflect:")
+}
+
 func panicMessage(p any) (string, bool) {
 	switch v := p.(type) {
 	case string:

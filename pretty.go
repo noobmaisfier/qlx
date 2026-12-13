@@ -143,7 +143,7 @@ func scanSQL(sql string, stdOff bool) (spans []span, closed bool) {
 			}
 			spans = append(spans, span{i, j})
 			i = j
-		case c == '\'' || ((c == 'E' || c == 'e') && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isWord(sql[i-1]))):
+		case c == '\'' || ((c == 'E' || c == 'e') && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isIdentContByte(sql[i-1]))):
 			escapes := stdOff || c == 'E' || c == 'e'
 			j := i
 			if c == 'E' || c == 'e' {
@@ -206,7 +206,16 @@ func scanSQL(sql string, stdOff bool) (spans []span, closed bool) {
 			// Dollar-quoted string: $tag$ ... $tag$ (the tag is empty or
 			// identifier-like, may not start with a digit, and follows
 			// PostgreSQL's dolq_start/dolq_cont byte sets, so $1 stays a
-			// parameter). Its content is copied verbatim.
+			// parameter). Its content is copied verbatim, and an opening
+			// with no closing tag protects everything to EOF, like the
+			// other unterminated constructs above. A '$' right after an
+			// identifier byte belongs to that identifier (PostgreSQL's
+			// ident_cont includes '$' and bytes >= 0x80), so it opens
+			// nothing: a$q$ is one identifier, not a dollar quote.
+			if i > 0 && isIdentContByte(sql[i-1]) {
+				i++
+				continue
+			}
 			j := i + 1
 			for j < n && isDollarTagByte(sql[j]) {
 				j++
@@ -220,6 +229,9 @@ func scanSQL(sql string, stdOff bool) (spans []span, closed bool) {
 					continue
 				}
 				closed = false
+				spans = append(spans, span{i, n})
+				i = n
+				continue
 			}
 			i++
 		default:
@@ -228,6 +240,11 @@ func scanSQL(sql string, stdOff bool) (spans []span, closed bool) {
 	}
 	return spans, closed
 }
+
+// isIdentContByte reports whether b can continue a PostgreSQL identifier
+// (ident_cont): a word byte, '$' or any byte >= 0x80. Used for the E'...'
+// guard, the dollar-quote guard and clause-word right boundaries alike.
+func isIdentContByte(b byte) bool { return isWord(b) || b == '$' || b >= 0x80 }
 
 func isWord(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
@@ -242,7 +259,7 @@ func clauseAt(s string, i int) string {
 	for _, k := range clauseWords {
 		if strings.HasPrefix(s[i:], k) {
 			end := i + len(k)
-			if end == len(s) || !isWord(s[end]) {
+			if end == len(s) || !isIdentContByte(s[end]) {
 				return k
 			}
 		}

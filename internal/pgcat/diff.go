@@ -52,16 +52,22 @@ func Diff(old, cur *Ledger) string {
 	section("Functions removed", removed)
 	section("Functions changed", changed)
 
-	oo := map[string]bool{}
+	oo := map[string]Op{}
 	for _, o := range old.Ops {
-		oo[o.Sig()] = true
+		oo[o.Sig()] = o
 	}
 	co := map[string]bool{}
-	var oadd, orem []string
+	var oadd, orem, ochanged []string
 	for _, o := range cur.Ops {
 		co[o.Sig()] = true
-		if !oo[o.Sig()] {
+		oldOp, ok := oo[o.Sig()]
+		switch {
+		case !ok:
 			oadd = append(oadd, strings.TrimSpace(o.Sig())+" → "+o.Ret)
+		default:
+			if d := opDelta(oldOp, o); d != "" {
+				ochanged = append(ochanged, strings.TrimSpace(o.Sig())+": "+d)
+			}
 		}
 	}
 	for _, o := range old.Ops {
@@ -71,6 +77,7 @@ func Diff(old, cur *Ledger) string {
 	}
 	section("Operators added", oadd)
 	section("Operators removed", orem)
+	section("Operators changed", ochanged)
 
 	oc := map[string]string{}
 	for _, c := range old.Casts {
@@ -103,9 +110,42 @@ func Diff(old, cur *Ledger) string {
 	return b.String()
 }
 
+// opDelta lists the attributes that changed between two forms of one
+// operator: its result type, implementing function and owning schema —
+// everything an operator wrapper is generated from besides its signature
+// (the version range excluded, as in fnDelta).
+func opDelta(o, cur Op) string {
+	var d []string
+	if o.Ret != cur.Ret {
+		d = append(d, fmt.Sprintf("result %s→%s", o.Ret, cur.Ret))
+	}
+	if o.Proc != cur.Proc {
+		d = append(d, fmt.Sprintf("proc %s→%s", o.Proc, cur.Proc))
+	}
+	if normSchema(o.Schema) != normSchema(cur.Schema) {
+		d = append(d, fmt.Sprintf("schema %q→%q", normSchema(o.Schema), normSchema(cur.Schema)))
+	}
+	return strings.Join(d, ", ")
+}
+
+// normSchema canonicalizes the empty schema spelling: Fn.Schema and
+// Op.Schema document "" as pg_catalog, so the two spellings of the same
+// schema are not a change.
+func normSchema(s string) string {
+	if s == "" {
+		return "pg_catalog"
+	}
+	return s
+}
+
 // fnDelta lists the attributes that changed between two forms of one
-// function: everything Generate reads when it builds a wrapper. OUT columns
-// are part of shapeKey already; kind, schema and variadic are not.
+// function: the attributes Generate reads when it builds a wrapper, other
+// than its identity. Name, argument types and OUT columns are part of
+// shapeKey already, and Since/Until — which Generate also reads, for its
+// version gates and naming tags — are the entry's version placement, not a
+// change of form: Diff compares single-server ledgers (see At, which
+// clears the ranges), so they are not reported here. Defaults is reported
+// too, as Merge splits on it, though Generate does not read it yet.
 func fnDelta(o, f Fn) string {
 	var d []string
 	if o.Kind != f.Kind {
@@ -123,8 +163,8 @@ func fnDelta(o, f Fn) string {
 	if o.RetSet != f.RetSet {
 		d = append(d, fmt.Sprintf("set %v→%v", o.RetSet, f.RetSet))
 	}
-	if o.Schema != f.Schema {
-		d = append(d, fmt.Sprintf("schema %q→%q", o.Schema, f.Schema))
+	if normSchema(o.Schema) != normSchema(f.Schema) {
+		d = append(d, fmt.Sprintf("schema %q→%q", normSchema(o.Schema), normSchema(f.Schema)))
 	}
 	if o.Variadic != f.Variadic {
 		d = append(d, fmt.Sprintf("variadic %v→%v", o.Variadic, f.Variadic))
@@ -134,6 +174,9 @@ func fnDelta(o, f Fn) string {
 	}
 	if !slices.Equal(o.ArgNames, f.ArgNames) {
 		d = append(d, fmt.Sprintf("argument names %v→%v", o.ArgNames, f.ArgNames))
+	}
+	if o.Defaults != f.Defaults {
+		d = append(d, fmt.Sprintf("defaults %d→%d", o.Defaults, f.Defaults))
 	}
 	return strings.Join(d, ", ")
 }

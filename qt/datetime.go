@@ -144,7 +144,11 @@ func (d Date) Time() time.Time {
 // time.Date returns the previous day 23:00), an ambiguous one is the second,
 // standard-time occurrence (Havana 2024-11-03 is 00:00 -05:00, where time.Date
 // returns the first -04:00), and a skipped dateline day resolves like the
-// following midnight (Apia 2011-12-30 is 2011-12-31 00:00 +14:00).
+// following midnight (Apia 2011-12-30 is 2011-12-31 00:00 +14:00). On's
+// candidate-offset selection covers transitions longer than 3 hours too —
+// a repeated dateline day (Apia 1892-07-04) resolves to its second
+// occurrence — subject to the residual limitation documented there
+// (offset regimes shorter than its 15-minute sampling step).
 // Infinite dates have no such instant; the zero Time is returned, as Time does.
 func (d Date) In(loc *time.Location) time.Time {
 	return TimeOfDay(0).On(d, loc)
@@ -377,14 +381,28 @@ func (t TimeOfDay) Duration() time.Duration { return time.Duration(t) * time.Mic
 // first -04:00). Infinite dates have no such instant; the zero Time is
 // returned, as Date.In does.
 //
-// The probing behind that handling looks at most 3 hours either side of the
-// wall time, in 15-minute steps. Transitions longer than 3 hours (dateline
-// skips, e.g. Pacific/Apia skipping 2011-12-30) and shifts that are not
-// multiples of 15 minutes (some historical offsets) are therefore not
-// specially handled: Go's time.Date normalisation applies instead. Apia's
-// skipped day is the sharp case — 24:00:00 on 2011-12-29 still resolves
-// correctly, as 00:00:00 on 2011-12-31 +14:00, but a midday time on
-// 2011-12-30 itself does not (a known limitation).
+// The handling is by candidate offsets, not by probing for a nearby
+// transition: every UTC offset observed in loc over ±48 hours around
+// the wall time (sampled every 15 minutes) gives a candidate instant
+// (naive − offset). Candidates showing the requested wall time are real
+// occurrences and the last one wins, so an ambiguous time created by a
+// transition of any size — a repeated dateline day such as Pacific/Apia
+// 1892-07-04 (+12:33 → −11:26, 24 hours) resolves to its second
+// occurrence. When no candidate matches, the wall time is nonexistent and
+// the transition whose gap contains it supplies the pre-transition offset
+// (naive − pre-transition offset), again for a gap of any size: Apia
+// 2011-12-30 midday (skipped day −10:00 → +14:00) resolves to the same
+// time on 2011-12-31. Shifts that are not multiples of 15 minutes are
+// exact, because offsets are taken from Zone() to the second; the
+// 15-minute sampling only bounds which offset regimes are discovered.
+// Residual limitation: an offset regime shorter than the sampling step
+// that contains a candidate instant, or two transitions inside one
+// sampling interval, can be missed; a crafted TZif zone with two
+// transitions inside the ±48h fast-path window that cancel out (net-zero
+// offset change) would also defeat the fast path — no real tzdb zone
+// changes offset twice within 96h (the minimum gap is ~6.9 days). The
+// older ≤3-hour probing and then Go's time.Date normalisation remain as
+// fallbacks for the missed-regime cases.
 func (t TimeOfDay) On(d Date, loc *time.Location) time.Time {
 	if d.IsInfinite() {
 		return time.Time{}
@@ -410,6 +428,17 @@ func (t TimeOfDay) On(d Date, loc *time.Location) time.Time {
 			x.Nanosecond() == nsec
 	}
 	instGo := time.Date(y, mo, day, hour, min, sec, nsec, loc)
+	// Candidate-offset resolution (see the doc above). Guarded to ordinary
+	// clock components: an out-of-domain TimeOfDay (only by raw conversion)
+	// decomposes into components time.Date normalises, and keeps the legacy
+	// handling below exactly as before.
+	if hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59 &&
+		nsec >= 0 && nsec <= 999_999_999 {
+		naive := time.Date(y, mo, day, hour, min, sec, nsec, time.UTC)
+		if resolved, ok := resolveWallTime(naive, loc, instGo, matches); ok {
+			return resolved
+		}
+	}
 	if !matches(instGo) {
 		// Nonexistent wall time. PostgreSQL prefers the "before"
 		// interpretation: the naive wall time minus the pre-transition
@@ -440,13 +469,99 @@ func (t TimeOfDay) On(d Date, loc *time.Location) time.Time {
 	return instGo
 }
 
+// resolveWallTime resolves naive (the requested wall time read as UTC) in
+// loc by candidate offsets: every offset observed in loc over ±48h of naive
+// (sampled every 15 minutes, plus instGo's) yields a candidate
+// naive−offset. The latest candidate whose wall components match wins —
+// PostgreSQL's last occurrence for an ambiguous time, of any shift size.
+// With no match the time is nonexistent, and the transition whose gap
+// contains naive (located by bisecting the sampling interval where the
+// offset changes) supplies the pre-transition offset. ok=false leaves the
+// caller to its legacy probing.
+func resolveWallTime(naive time.Time, loc *time.Location, instGo time.Time, matches func(time.Time) bool) (time.Time, bool) {
+	const (
+		window = 48 * time.Hour
+		step   = 15 * time.Minute
+	)
+	offsetAt := func(t time.Time) int {
+		_, off := t.In(loc).Zone()
+		return off
+	}
+	// Fast path: the wall time exists at Go's chosen instant and no
+	// transition falls in the window around it (same offset at both
+	// ends), so the occurrence is unique and already PostgreSQL's.
+	// Real zone regimes last days at minimum (the tzdb minimum is
+	// about a week), so an ordinary day never reaches the sampling.
+	if matches(instGo) {
+		if _, goOff := instGo.Zone(); offsetAt(naive.Add(-window)) == goOff && offsetAt(naive.Add(window)) == goOff {
+			return instGo, true
+		}
+	}
+	type sample struct {
+		at  time.Time
+		off int
+	}
+	steps := int(window / step)
+	samples := make([]sample, 0, 2*steps+1)
+	offsets := map[int]bool{}
+	start := naive.Add(-window)
+	for i := 0; i <= 2*steps; i++ {
+		at := start.Add(time.Duration(i) * step)
+		off := offsetAt(at)
+		samples = append(samples, sample{at, off})
+		offsets[off] = true
+	}
+	_, goOff := instGo.Zone()
+	offsets[goOff] = true
+	var best time.Time
+	found := false
+	for off := range offsets {
+		cand := naive.Add(-time.Duration(off) * time.Second).In(loc)
+		if matches(cand) && (!found || cand.After(best)) {
+			best, found = cand, true
+		}
+	}
+	if found {
+		return best, true
+	}
+	// Nonexistent: find the spring-forward transition whose gap
+	// [T+offBefore, T+offAfter) contains naive, and apply offBefore.
+	for i := 1; i < len(samples); i++ {
+		lo, hi := samples[i-1], samples[i]
+		if lo.off == hi.off {
+			continue
+		}
+		a, b := lo.at, hi.at
+		for b.Sub(a) > time.Nanosecond {
+			mid := a.Add(b.Sub(a) / 2)
+			if offsetAt(mid) == lo.off {
+				a = mid
+			} else {
+				b = mid
+			}
+		}
+		offAfter := offsetAt(b)
+		if offAfter <= lo.off {
+			continue // an overlap would have matched a candidate above
+		}
+		base := b.In(time.UTC)
+		wallBefore := base.Add(time.Duration(lo.off) * time.Second)
+		wallAfter := base.Add(time.Duration(offAfter) * time.Second)
+		if !naive.Before(wallBefore) && naive.Before(wallAfter) {
+			return naive.Add(-time.Duration(lo.off) * time.Second).In(loc), true
+		}
+	}
+	return time.Time{}, false
+}
+
 // String is HH:MM:SS with fractional seconds only when present. A value
 // outside the domain [0, 24:00:00] — only constructible by a raw conversion
 // such as TimeOfDay(-1), since the constructors saturate and the parsers
 // reject — displays clamped to the domain rather than as garbage like
-// "-01:00:00" or "2562047:47:16". Value and QLXArg are the boundaries that
-// reject such a value (QLXArg by sending the unclamped text, which the
-// server refuses, instead of a clamped valid time).
+// "-01:00:00" or "2562047:47:16". MarshalText and Value are the boundaries
+// that reject such a value with an error; QLXArg, which has no error
+// channel, sends the unclamped text instead, which the server refuses
+// rather than silently binding a clamped valid time.
 func (t TimeOfDay) String() string { return t.format(true) }
 
 // format renders the clock; with clamp=false an out-of-domain value renders
@@ -475,6 +590,45 @@ func ParseTimeOfDay(s string) (TimeOfDay, error) {
 		return 0, fmt.Errorf("qt: invalid time %q", s)
 	}
 	return v, nil
+}
+
+// fracMicrosRounded converts a fractional-second digit string to whole
+// microseconds, rounding digits past the sixth ties-to-even (PostgreSQL's
+// rint): a dropped part above half a microsecond rounds up, below half
+// rounds down, and an exact half rounds to the even microsecond. The
+// result may be 1_000_000 (e.g. ".9999995"); callers add it into a total,
+// which carries it into the next second. Pure digit arithmetic, so a
+// fraction of any length is handled exactly with no float error.
+func fracMicrosRounded(frac string) int {
+	head := frac
+	if len(head) > 6 {
+		head = head[:6]
+	}
+	head = (head + "000000")[:6]
+	us, err := strconv.Atoi(head)
+	if err != nil {
+		return 0 // unreachable: head is all digits, at most 6 of them
+	}
+	if len(frac) <= 6 {
+		return us
+	}
+	dropped := frac[6:]
+	switch {
+	case dropped[0] > '5':
+		us++
+	case dropped[0] == '5':
+		aboveHalf := false
+		for i := 1; i < len(dropped); i++ {
+			if dropped[i] != '0' {
+				aboveHalf = true
+				break
+			}
+		}
+		if aboveHalf || us%2 != 0 {
+			us++
+		}
+	}
+	return us
 }
 
 func parseTwoDigits(p string) (int, bool) {
@@ -511,14 +665,13 @@ func parseClockOfDay(s string) (TimeOfDay, string, error) {
 				i++
 			}
 			frac := rest[1:i]
-			if frac == "" || len(frac) > 6 {
+			if frac == "" {
 				return 0, "", bad
 			}
-			frac = (frac + "000000")[:6]
-			var err error
-			if us, err = strconv.Atoi(frac); err != nil {
-				return 0, "", bad
-			}
+			// Fractions longer than 6 digits are rounded to microseconds
+			// ties-to-even (PostgreSQL's rint on the dropped digits), as
+			// PostgreSQL parses them, rather than rejected.
+			us = fracMicrosRounded(frac)
 			rest = rest[i:]
 		}
 	}
@@ -528,8 +681,11 @@ func parseClockOfDay(s string) (TimeOfDay, string, error) {
 	// when it does (23:59:60.000001). TimeOfDayOf saturates, so it must not
 	// be allowed to mask an over-large total as 24:00:00; compute the total
 	// here instead. The components are parser-bounded (h and m are two
-	// digits, sec two digits capped at 60 above, us at most six digits), so
-	// this int64 total cannot overflow: at most 99h + 59m + 60s + 999999us.
+	// digits, sec two digits capped at 60 above, us at most 1_000_000 after
+	// rounding), so this int64 total cannot overflow: at most
+	// 99h + 59m + 60s + 1000000us. Note TimeOfDayOf below is fed the rounded
+	// us, which may be 1_000_000; it saturates only past the day, and the
+	// total check above has already rejected any total past 24:00:00.
 	total := int64(h)*3600_000_000 + int64(m)*60_000_000 + int64(sec)*1_000_000 + int64(us)
 	if total > microsPerDay {
 		return 0, "", bad
@@ -541,8 +697,18 @@ func parseClockOfDay(s string) (TimeOfDay, string, error) {
 	return v, rest, nil
 }
 
-// MarshalText and UnmarshalText make TimeOfDay a JSON string.
-func (t TimeOfDay) MarshalText() ([]byte, error) { return []byte(t.String()), nil }
+// MarshalText and UnmarshalText make TimeOfDay a JSON string. MarshalText
+// fails for a value outside the domain [0, 24:00:00] (only constructible by
+// raw conversion) instead of emitting the clamped display String:
+// encoding/json, YAML and other text protocols then report the error
+// locally rather than silently writing a different time.
+func (t TimeOfDay) MarshalText() ([]byte, error) {
+	v, err := t.Value()
+	if err != nil {
+		return nil, err
+	}
+	return []byte(v.(string)), nil
+}
 
 // UnmarshalText parses HH:MM:SS[.ffffff].
 func (t *TimeOfDay) UnmarshalText(b []byte) error {
@@ -569,7 +735,9 @@ func (t TimeOfDay) Value() (driver.Value, error) {
 // conversion) goes out unclamped, so the server refuses it instead of
 // silently binding a different, valid time.
 func (t TimeOfDay) QLXArg() any {
-	if _, err := t.Value(); err != nil {
+	// Domain check inline rather than via Value: Value would format the
+	// text once just to discard it here.
+	if t < 0 || t > microsPerDay {
 		return t.format(false)
 	}
 	return t.String()
@@ -625,8 +793,9 @@ const maxTimeTZOffset = 15*3600 + 59*60 + 59
 // String is HH:MM:SS[.ffffff]±HH:MM. The offset is negated in int64 so a
 // raw Offset of math.MinInt32 negates to 2147483648 instead of overflowing
 // int32 and staying negative (which printed a second minus sign). Like
-// TimeOfDay.String the clock part displays clamped; QLXArg sends the
-// unclamped form for an out-of-domain value so the server refuses it.
+// TimeOfDay.String the clock part displays clamped; MarshalText and Value
+// reject an out-of-domain value, while QLXArg sends the unclamped form so
+// the server refuses it.
 func (t TimeTZ) String() string { return t.format(true) }
 
 // format renders the value; with clamp=false the clock part renders
@@ -688,8 +857,18 @@ func ParseTimeTZ(s string) (TimeTZ, error) {
 	return TimeTZ{Time: clock, Offset: sign * int32(secs)}, nil
 }
 
-// MarshalText and UnmarshalText make TimeTZ a JSON string.
-func (t TimeTZ) MarshalText() ([]byte, error) { return []byte(t.String()), nil }
+// MarshalText and UnmarshalText make TimeTZ a JSON string. MarshalText
+// fails when the clock or the offset is outside the parsers' domain (only
+// constructible by raw conversion), instead of emitting the clamped
+// display String, so encoding/json and other text protocols report the
+// error locally.
+func (t TimeTZ) MarshalText() ([]byte, error) {
+	v, err := t.Value()
+	if err != nil {
+		return nil, err
+	}
+	return []byte(v.(string)), nil
+}
 
 // UnmarshalText parses the text form.
 func (t *TimeTZ) UnmarshalText(b []byte) error {
@@ -719,7 +898,10 @@ func (t TimeTZ) Value() (driver.Value, error) {
 // (only by raw conversion) goes out unclamped, so the server refuses it
 // instead of silently binding a different, valid time.
 func (t TimeTZ) QLXArg() any {
-	if _, err := t.Value(); err != nil {
+	// Domain check inline rather than via Value: Value would format the
+	// text once just to discard it here.
+	off := int64(t.Offset)
+	if t.Time < 0 || t.Time > microsPerDay || off < -maxTimeTZOffset || off > maxTimeTZOffset {
 		return t.format(false)
 	}
 	return t.String()

@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/noobmaisfier/qlx/internal/catalog"
+	"github.com/noobmaisfier/qlx/internal/fpkey"
 )
 
 // emitFuncs writes a typed wrapper for each function and procedure it can type
@@ -89,7 +90,11 @@ func emitFuncs(f *file, m *mapper, nm *namer, s *catalog.Schema, res *Result) {
 		// suffix the second overload takes is by design, not a rename.
 		// Only a name held by another object (a table, an enum, another
 		// function) is a rename worth warning about.
-		goName, renamed := nm.takeOwned(base, suffix, "func:"+qual)
+		// The group key is the injective fpkey of (schema, name), not
+		// "schema.name": ("a.b", "c") and ("a", "b.c") concatenate to the
+		// same string but are different functions, and must not share an
+		// overload group (their shared Go name is a rename, not a suffix).
+		goName, renamed := nm.takeOwned(base, suffix, "func:"+fpkey.Key(fn.Schema, fn.Name))
 		if renamed {
 			m.warn(fmt.Sprintf("function %s is called %s in Go, not %s: that name is taken by another object. "+
 				"The name changes again if the other object goes away: rename one of them to settle it", qual, goName, base))
@@ -150,9 +155,28 @@ func funcArgs(fn catalog.Func) (ins, outs []fnArg, ok bool) {
 }
 
 // scalarType reports whether a set of this type is a set of single values.
+// It follows domain bases and array elements (SETOF of a domain over a
+// composite, or of an array of composites, is still a set of composites)
+// and refuses when a composite (Kind "c") or pseudo-type (Kind "p") is
+// reached. The seen set only guards a hand-built catalog with a domain or
+// array cycle, which PostgreSQL cannot produce.
 func scalarType(s *catalog.Schema, oid uint32) bool {
-	t, ok := s.TypeByOID(oid)
-	return ok && t.Kind != "c" && t.Kind != "p"
+	seen := map[uint32]bool{}
+	for {
+		t, ok := s.TypeByOID(oid)
+		if !ok || seen[oid] {
+			return false
+		}
+		seen[oid] = true
+		switch {
+		case t.Kind == "d" && t.Base != 0:
+			oid = t.Base
+		case t.Category == "A" && t.Elem != 0:
+			oid = t.Elem
+		default:
+			return t.Kind != "c" && t.Kind != "p"
+		}
+	}
 }
 
 type fnWriter struct {

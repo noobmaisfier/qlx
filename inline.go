@@ -151,6 +151,12 @@ func inlineLiteral(v any) (string, error) {
 		}
 		return "'" + s + "'", nil
 	case reflect.Slice, reflect.Array:
+		if rv.Kind() == reflect.Slice && rv.IsNil() {
+			// A nil slice of any element type is SQL NULL, as a nil
+			// []byte already is above; only a non-nil empty slice is
+			// the empty array (refused below).
+			return "NULL", nil
+		}
 		if rv.Len() == 0 {
 			return "", fmt.Errorf("%w: an empty array cannot be written as a literal", ErrParams)
 		}

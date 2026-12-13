@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/noobmaisfier/qlx"
@@ -46,25 +47,72 @@ type rowScanner[R any] struct {
 	buf  []any
 }
 
+// guardTypeMap is the shared fallback type map for checkByteSliceGuard:
+// built once (RegisterRangeTypes mutates it during construction only),
+// read-only afterwards.
+var guardTypeMap = sync.OnceValue(func() *pgtype.Map {
+	m := pgtype.NewMap()
+	RegisterRangeTypes(m)
+	return m
+})
+
+// checkByteSliceGuard is checkArrayIntoByteSlice over a live rows: the
+// guard only needs the rows' type map when a destination actually is a
+// byte slice, so fakes and drivers whose TypeMap is unavailable keep the
+// old path for every other destination type.
+func checkByteSliceGuard(rows pgx.Rows, fds []pgconn.FieldDescription, dstTypes []reflect.Type) error {
+	if !hasByteSliceDest(dstTypes) {
+		return nil
+	}
+	// pgx.Rows.TypeMap exists only in newer pgx (the CI "min" job builds
+	// against v5.7.0). Reach it through an interface when present; else
+	// the connection's map when the rows expose Conn() (real pgx rows do
+	// in both versions, and it knows LoadTypes-registered array OIDs);
+	// else one shared freshly registered map for the standard array OIDs.
+	var m *pgtype.Map
+	if tm, ok := rows.(interface{ TypeMap() *pgtype.Map }); ok {
+		m = tm.TypeMap()
+	}
+	if m == nil {
+		if cr, ok := rows.(interface{ Conn() *pgx.Conn }); ok && cr.Conn() != nil {
+			m = cr.Conn().TypeMap()
+		}
+	}
+	if m == nil {
+		m = guardTypeMap()
+	}
+	return checkArrayIntoByteSlice(m, fds, dstTypes)
+}
+
 func newRowScanner[R any](rows pgx.Rows) (*rowScanner[R], error) {
 	var zero R
-	if _, ok := any(&zero).(targeter); ok {
+	fds := rows.FieldDescriptions()
+	if t, ok := any(&zero).(targeter); ok {
+		// Positional destinations are only known from a zero value's
+		// ScanTargets, but that is enough for the []byte guard: derive
+		// the destination types exactly as VerifyRow does.
+		if err := checkByteSliceGuard(rows, fds, dstTypesFromTargets(t.ScanTargets())); err != nil {
+			return nil, err
+		}
 		return &rowScanner[R]{mode: modePositional}, nil
 	}
 	rt := reflect.TypeFor[R]()
-	fds := rows.FieldDescriptions()
 	if rt.Kind() != reflect.Struct {
 		if len(fds) != 1 {
 			return nil, errors.New("pgxexec: result type " + rt.String() + " is not a struct, so the query must select exactly one column")
 		}
-		if rt == byteSliceType {
-			if err := checkArrayIntoByteSlice(rows.TypeMap(), fds, []reflect.Type{rt}); err != nil {
-				return nil, err
-			}
+		if err := checkByteSliceGuard(rows, fds, []reflect.Type{rt}); err != nil {
+			return nil, err
 		}
 		return &rowScanner[R]{mode: modeScalar}, nil
 	}
 	if len(fds) == 1 && implementsValueCodec(&zero) {
+		// One value carried by a struct (qt.Null[T], a range, ...): the
+		// destination is R itself, so a Null[[]byte] is checked through
+		// its V like any other byte-slice destination.
+		if err := checkByteSliceGuard(rows, fds, []reflect.Type{rt}); err != nil {
+			return nil, err
+		}
 		return &rowScanner[R]{mode: modeScalar}, nil
 	}
 	cols := make([]string, len(fds))
@@ -76,12 +124,15 @@ func newRowScanner[R any](rows pgx.Rows) (*rowScanner[R], error) {
 		if len(cols) == 1 && !errors.Is(err, errAmbiguousField) && isSingleValueStruct(&zero, rt) {
 			// A struct that is really one value (time.Time, qt.Null[T],
 			// netip.Addr): scan the single column into it directly.
+			if err := checkByteSliceGuard(rows, fds, []reflect.Type{rt}); err != nil {
+				return nil, err
+			}
 			return &rowScanner[R]{mode: modeScalar}, nil
 		}
 		return nil, err
 	}
-	if hasByteSlice(plan.ft) {
-		if err := checkArrayIntoByteSlice(rows.TypeMap(), fds, plan.ft); err != nil {
+	if hasByteSliceDest(plan.ft) {
+		if err := checkByteSliceGuard(rows, fds, plan.ft); err != nil {
 			return nil, err
 		}
 	}
@@ -315,6 +366,15 @@ func allR[R any](ctx context.Context, db Querier, r resolver, binds []qlx.Bindin
 		return nil, err
 	}
 	defer rows.Close()
+	return scanAllRows[R](rows)
+}
+
+// scanAllRows collects every row of rows into an R slice: the shared
+// rows -> (scanner, collect) step behind All and the batch readers. The
+// caller owns rows (and closes it); the []byte guard and scanner setup run
+// here via newRowScanner, and Stats.rows grows by the rows scanned, as All
+// has always counted them.
+func scanAllRows[R any](rows pgx.Rows) ([]R, error) {
 	sc, err := newRowScanner[R](rows)
 	if err != nil {
 		return nil, realErr(rows, err)
@@ -339,6 +399,13 @@ func first[R any](ctx context.Context, db Querier, rs resolver, binds []qlx.Bind
 		return r, 0, err
 	}
 	defer rows.Close()
+	return firstRows[R](rows)
+}
+
+// firstRows is first over an already-obtained rows (the batch readers):
+// at most two rows are read, only the first is scanned, and Stats.rows
+// grows by that one row. The caller owns (and closes) rows.
+func firstRows[R any](rows pgx.Rows) (r R, n int, err error) {
 	sc, err := newRowScanner[R](rows)
 	if err != nil {
 		return r, 0, realErr(rows, err)
@@ -356,6 +423,22 @@ func first[R any](ctx context.Context, db Querier, rs resolver, binds []qlx.Bind
 	}
 	Stats.rows.Add(int64(min(n, 1)))
 	return r, n, nil
+}
+
+// scanOneRows collects exactly one row from rows, or pgx.ErrNoRows /
+// pgx.ErrTooManyRows: One over batch rows, via firstRows.
+func scanOneRows[R any](rows pgx.Rows) (R, error) {
+	r, n, err := firstRows[R](rows)
+	var zero R
+	switch {
+	case err != nil:
+		return zero, err
+	case n == 0:
+		return zero, pgx.ErrNoRows
+	case n > 1:
+		return zero, pgx.ErrTooManyRows
+	}
+	return r, nil
 }
 
 // One runs a statement that must return exactly one row. It reads at most two

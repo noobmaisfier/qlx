@@ -124,6 +124,17 @@ func TestWindowsRefusedInAggregatesAndSpecs(t *testing.T) {
 	if !strings.Contains(sql, "DISTINCT ON (row_number() OVER ())") {
 		t.Errorf("window in distinct on: %q", sql)
 	}
+	// Below PG18 the renderer itself refuses it (the analyzer gates
+	// written source; built queries rely on this).
+	if _, err := q.Render(q.Dialect{Version: q.PG17}, q.Select(Users.ID).From(Users).
+		DistinctOn(q.RowNumber().Over(q.Window()))); !errors.Is(err, q.ErrUnsupportedByServer) {
+		t.Errorf("window in distinct on at PG17: want ErrUnsupportedByServer, got %v", err)
+	}
+	// A plain DISTINCT ON column stays legal at PG17.
+	if _, err := q.Render(q.Dialect{Version: q.PG17}, q.Select(Users.ID).From(Users).
+		DistinctOn(Users.Email)); err != nil {
+		t.Errorf("plain distinct on at PG17: %v", err)
+	}
 
 	// An aggregate *over* a grouped column stays legal, and an aggregate
 	// inside a window spec is left to the server (not widened here).
@@ -229,6 +240,27 @@ func TestJSONAggRefusedOutsideAggClauses(t *testing.T) {
 	agg := q.JSONObjectAgg(q.JSONKV(q.Val("k"), Orders.Total)).Expr()
 	_ = wantOK(t, "select list", q.Select(agg).From(Orders))
 	wantErrShape(t, "group by", q.Select(Orders.ID).From(Orders).GroupBy(agg))
+}
+
+// The FILTER of a JSON aggregate forbids aggregates and window functions
+// exactly like an aggNode FILTER (withoutWindowAgg, not just
+// withoutWindow): a smuggled aggregate or a window call there is ErrShape.
+func TestJSONAggFilterForbidsAggAndWindow(t *testing.T) {
+	wantErrShape(t, "objectagg filter aggregate",
+		q.Select(q.JSONObjectAgg(q.JSONKV(q.Val("k"), Orders.Total)).Filter(aggViaFunc().Eq(1)).Expr()).From(Orders))
+	wantErrShape(t, "arrayagg filter aggregate",
+		q.Select(q.JSONArrayAgg(Orders.ID).Filter(aggViaFunc().Eq(1)).Expr()).From(Orders))
+	wantErrShape(t, "arrayagg filter window",
+		q.Select(q.JSONArrayAgg(Orders.ID).Filter(q.RowNumber().Over(q.Window()).Eq(1)).Expr()).From(Orders))
+	wantErrShape(t, "objectagg filter window",
+		q.Select(q.JSONObjectAgg(q.JSONKV(q.Val("k"), Orders.Total)).Filter(q.RowNumber().Over(q.Window()).Eq(1)).Expr()).From(Orders))
+
+	// An ordinary predicate in FILTER still renders.
+	sql := wantOK(t, "arrayagg filter plain predicate",
+		q.Select(q.JSONArrayAgg(Orders.ID).Filter(Orders.Total.Gt(0)).Expr()).From(Orders))
+	if !strings.Contains(sql, "FILTER (WHERE") {
+		t.Errorf("plain filter lost: %q", sql)
+	}
 }
 
 // A Ref on a base-table column is functionally dependent like the plain

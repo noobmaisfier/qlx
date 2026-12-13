@@ -517,15 +517,10 @@ func (n unaryNode) render(b *builder) {
 		return
 	}
 	b.write(n.op)
-	inner := n.n
-	for {
-		if nn, ok := inner.(notNullNode); ok && b.version < PG19 {
-			inner = nn.n
-			continue
-		}
-		break
-	}
-	if _, neg := inner.(unaryNode); neg {
+	// Classify through the transparent wrappers: a nested unary under a
+	// pin/version gate (or NOT NULL below PG19) still renders bare, and
+	// "--" would turn the rest of the statement into a comment.
+	if _, neg := unwrapTransparentWrapper(b.version, n.n).(unaryNode); neg {
 		// Parenthesise nested unary "-" so "--" never turns into an SQL comment.
 		b.write("(")
 		n.n.render(b)
@@ -864,18 +859,7 @@ type subscriptNode struct {
 }
 
 func (n subscriptNode) render(b *builder) {
-	if n.lo == nil {
-		b.fail(fmt.Errorf("%w: empty array subscript", ErrShape))
-		return
-	}
-	b.ident(n.col.name)
-	b.write("[")
-	n.lo.render(b)
-	if n.hi != nil {
-		b.write(":")
-		n.hi.render(b)
-	}
-	b.write("]")
+	renderSubscript(b, n.col, n.lo, n.hi, false)
 }
 
 // readSubscriptNode is a subscript read in value position: the qualified
@@ -887,16 +871,29 @@ type readSubscriptNode struct {
 }
 
 func (n readSubscriptNode) render(b *builder) {
-	if n.lo == nil {
+	renderSubscript(b, n.col, n.lo, n.hi, true)
+}
+
+// renderSubscript writes a subscripted column: the unqualified name for an
+// assignment target, the qualified column for a read - qualified selects
+// scope checking and the grouping probe, exactly as a plain column does -
+// then the shared "[lo]" or "[lo:hi]" suffix. The empty-subscript check
+// comes first, before either form of the column is written.
+func renderSubscript(b *builder, col colRef, lo, hi node, qualified bool) {
+	if lo == nil {
 		b.fail(fmt.Errorf("%w: empty array subscript", ErrShape))
 		return
 	}
-	n.col.render(b)
+	if qualified {
+		col.render(b)
+	} else {
+		b.ident(col.name)
+	}
 	b.write("[")
-	n.lo.render(b)
-	if n.hi != nil {
+	lo.render(b)
+	if hi != nil {
 		b.write(":")
-		n.hi.render(b)
+		hi.render(b)
 	}
 	b.write("]")
 }

@@ -38,6 +38,40 @@ func TestInlineLiteralEdges(t *testing.T) {
 	}
 }
 
+// A nil slice of any element type is SQL NULL (as a nil []byte already
+// is); only a non-nil empty slice is an empty array, which is refused.
+func TestInlineLiteralNilSlice(t *testing.T) {
+	type names []string
+	ok := map[string]any{
+		"[]string nil":       []string(nil),
+		"[]int64 nil":        []int64(nil),
+		"named slice nil":    names(nil),
+		"qt.Some nil slice":  qt.Some([]string(nil)),
+		"qt.Null valid nil":  qt.Null[[]int]{Valid: true, V: nil},
+		"nested nil element": [][]string{nil, {"a"}},
+	}
+	want := map[string]string{
+		"nested nil element": `ARRAY[NULL, ARRAY['a']]`,
+	}
+	for name, v := range ok {
+		w := "NULL"
+		if s, nested := want[name]; nested {
+			w = s
+		}
+		if got, err := inlineLiteral(v); err != nil || got != w {
+			t.Errorf("%s: got %q, %v; want %q", name, got, err, w)
+		}
+	}
+	for name, v := range map[string]any{
+		"[]string empty": []string{},
+		"[]int64 empty":  []int64{},
+	} {
+		if got, err := inlineLiteral(v); !errors.Is(err, ErrParams) {
+			t.Errorf("%s: got %q, %v; want ErrParams", name, got, err)
+		}
+	}
+}
+
 // A nil []byte is SQL NULL (as it is when bound as a parameter); only a
 // non-nil empty slice is the empty bytea.
 func TestInlineLiteralByteSlice(t *testing.T) {

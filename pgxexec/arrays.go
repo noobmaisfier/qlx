@@ -17,33 +17,71 @@ import (
 	"github.com/noobmaisfier/qlx/qt"
 )
 
-var byteSliceType = reflect.TypeFor[[]byte]()
+// isByteSliceDest reports whether a scan destination type is a byte slice
+// that pgx would feed the raw wire bytes of an array column: any slice type
+// whose element kind is uint8 — []byte itself, a named []byte, a slice of a
+// named uint8 — after unwrapping value wrappers a destination can hide
+// behind, *T and qt.Null[T].V (so *[]byte, *namedBytes and Null[[]byte] all
+// count). pgx's underlying-type plan converts every slice-of-uint8 target to
+// *[]byte, so named spellings are not exempt. A [][]T destination is a slice
+// of slices, not a slice of uint8, and is not refused.
+func isByteSliceDest(t reflect.Type) bool {
+	for t != nil {
+		switch t.Kind() {
+		case reflect.Slice:
+			return t.Elem().Kind() == reflect.Uint8
+		case reflect.Pointer:
+			t = t.Elem()
+			continue
+		}
+		if inner, ok := nullVType(t); ok {
+			t = inner
+			continue
+		}
+		return false
+	}
+	return false
+}
 
-// hasByteSlice reports whether one of ts is an exact []byte, the only case
-// checkArrayIntoByteSlice can refuse.
-func hasByteSlice(ts []reflect.Type) bool {
+func hasByteSliceDest(ts []reflect.Type) bool {
 	for _, t := range ts {
-		if t == byteSliceType {
+		if isByteSliceDest(t) {
 			return true
 		}
 	}
 	return false
 }
 
-// checkArrayIntoByteSlice refuses an exact []byte destination for a column
-// whose type is a PostgreSQL array. pgx has an early plan for *[]byte that
-// bypasses the array codec: in text format it receives the whole array
-// literal ("{1,2}"), in binary format the elements' bytes ([1 2]), both
-// without an error. bytea and text are not arrays and keep working, and a
-// [][]T or pgtype.Array[T] destination is not an exact []byte, so it is not
-// checked here.
+// dstTypesFromTargets derives each scan target's destination type (the elem
+// of a pointer target) for checkArrayIntoByteSlice. Non-pointer and nil
+// targets yield nil, which the check skips. Shared by the positional mode
+// (ScanTargets of a zero value), VerifyRow and the Batch*Scan readers, which
+// all meet destinations as target pointers rather than field types.
+func dstTypesFromTargets(targets []any) []reflect.Type {
+	ts := make([]reflect.Type, len(targets))
+	for i, t := range targets {
+		if rt := reflect.TypeOf(t); rt != nil && rt.Kind() == reflect.Pointer {
+			ts[i] = rt.Elem()
+		}
+	}
+	return ts
+}
+
+// checkArrayIntoByteSlice refuses a byte-slice destination (see
+// isByteSliceDest) for a column whose type is a PostgreSQL array. pgx has an
+// early plan for *[]byte that bypasses the array codec: in text format it
+// receives the whole array literal ("{1,2}"), in binary format the elements'
+// bytes ([1 2]), both without an error; named slices of uint8 reach the same
+// plan through pgx's underlying-type conversion. bytea and text are not
+// arrays and keep working, and a [][]T or pgtype.Array[T] destination is not
+// a byte slice, so it is not checked here.
 func checkArrayIntoByteSlice(m *pgtype.Map, fds []pgconn.FieldDescription, dstTypes []reflect.Type) error {
 	if m == nil {
 		return nil
 	}
 	var errs []error
 	for i, fd := range fds {
-		if i >= len(dstTypes) || dstTypes[i] != byteSliceType {
+		if i >= len(dstTypes) || !isByteSliceDest(dstTypes[i]) {
 			continue
 		}
 		dt, ok := m.TypeForOID(fd.DataTypeOID)
@@ -53,7 +91,7 @@ func checkArrayIntoByteSlice(m *pgtype.Map, fds []pgconn.FieldDescription, dstTy
 		if _, isArray := dt.Codec.(*pgtype.ArrayCodec); !isArray {
 			continue
 		}
-		errs = append(errs, fmt.Errorf("pgxexec: column %q has array type OID %d and cannot be read into []byte (text format would give it the array literal, binary format the elements' bytes): read it into []T, [][]T or pgtype.Array[T]", fd.Name, fd.DataTypeOID))
+		errs = append(errs, fmt.Errorf("pgxexec: column %q has array type OID %d and cannot be read into []byte (destination %s; text format would give it the array literal, binary format the elements' bytes): read it into []T, [][]T or pgtype.Array[T]", fd.Name, fd.DataTypeOID, dstTypes[i]))
 	}
 	return errors.Join(errs...)
 }
@@ -105,7 +143,11 @@ type arrayGuardPlan struct{ next pgtype.ScanPlan }
 func (p *arrayGuardPlan) SetNext(n pgtype.ScanPlan) { p.next = n }
 func (p *arrayGuardPlan) nextPlan() pgtype.ScanPlan { return p.next }
 func (p *arrayGuardPlan) Scan(src []byte, target any) error {
-	return p.next.Scan(src, sliceArrayGuard{reflect.ValueOf(target).Elem()})
+	rv := reflect.ValueOf(target)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return fmt.Errorf("pgxexec: cannot scan an array into %T", target)
+	}
+	return p.next.Scan(src, sliceArrayGuard{rv.Elem()})
 }
 
 // multiDimArrayGuard wraps pgx's multi-dimensional slice setter and refuses
@@ -127,6 +169,22 @@ func (g multiDimArrayGuard) SetDimensions(dims []pgtype.ArrayDimension) error {
 func (g multiDimArrayGuard) ScanIndex(i int) any { return g.next.ScanIndex(i) }
 func (g multiDimArrayGuard) ScanIndexType() any  { return g.next.ScanIndexType() }
 
+// multiDimArraySetter is the one place that asks pgx for its multi-dimensional
+// slice setter: both tryWrapArrayGuard (plan time, to build the guard) and
+// multiDimGuardPlan.Scan (scan time, for the concrete target) need it, and
+// the setter pgx builds is checked, not asserted blindly.
+func multiDimArraySetter(target any) (pgtype.ArraySetter, reflect.Type, bool) {
+	_, nextValue, ok := pgtype.TryWrapPtrMultiDimSliceScanPlan(target)
+	if !ok {
+		return nil, nil, false
+	}
+	setter, ok := nextValue.(pgtype.ArraySetter)
+	if !ok {
+		return nil, nil, false
+	}
+	return setter, reflect.TypeOf(target).Elem(), true
+}
+
 // multiDimGuardPlan is the [][]T counterpart of arrayGuardPlan: it keeps the
 // multi-dimensional shape pgx builds but checks the bounds first.
 type multiDimGuardPlan struct{ next pgtype.ScanPlan }
@@ -134,11 +192,11 @@ type multiDimGuardPlan struct{ next pgtype.ScanPlan }
 func (p *multiDimGuardPlan) SetNext(n pgtype.ScanPlan) { p.next = n }
 func (p *multiDimGuardPlan) nextPlan() pgtype.ScanPlan { return p.next }
 func (p *multiDimGuardPlan) Scan(src []byte, target any) error {
-	_, nextValue, ok := pgtype.TryWrapPtrMultiDimSliceScanPlan(target)
+	setter, typ, ok := multiDimArraySetter(target)
 	if !ok {
 		return fmt.Errorf("pgxexec: cannot scan a multidimensional array into %T", target)
 	}
-	return p.next.Scan(src, multiDimArrayGuard{next: nextValue.(pgtype.ArraySetter), typ: reflect.TypeOf(target).Elem()})
+	return p.next.Scan(src, multiDimArrayGuard{next: setter, typ: typ})
 }
 
 var (
@@ -189,11 +247,11 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 	if el := st.Elem(); el.Kind() == reflect.Slice && !sliceElemIsScalar(el) {
 		// pgx's multi-dim setter silently rewrites the lower bounds and
 		// flattens unusual shapes; keep its shape building, check bounds.
-		_, setter, ok := pgtype.TryWrapPtrMultiDimSliceScanPlan(target)
+		setter, _, ok := multiDimArraySetter(target)
 		if !ok {
 			return nil, nil, false
 		}
-		return &multiDimGuardPlan{}, multiDimArrayGuard{next: setter.(pgtype.ArraySetter), typ: st}, true
+		return &multiDimGuardPlan{}, multiDimArrayGuard{next: setter, typ: st}, true
 	}
 	return &arrayGuardPlan{}, sliceArrayGuard{rv.Elem()}, true
 }
@@ -249,6 +307,12 @@ func tryWrapArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bo
 		// []byte, multi-dimensional shapes, and slice elements without a
 		// text form are not ours. A slice element with its own Value form
 		// (qt.Multirange, qt.Vector) is one array element, not a dimension.
+		// This is deliberately not sliceElemIsScalar (the scan-side twin):
+		// here the value is in hand, so only its own method set counts
+		// (driver.Valuer on the value), while the scan side sees a *T and
+		// asks about sql.Scanner/TextUnmarshaler on the pointer. Merging
+		// them would also let []net.IP-style elements (byte slices with a
+		// pointer text form but no Value) into the literal fallback.
 		return nil, nil, false
 	}
 	if elementHasRegisteredPgType(rv.Type().Elem()) {

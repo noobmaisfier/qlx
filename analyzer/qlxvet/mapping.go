@@ -340,13 +340,7 @@ func (c *checker) resolveColsExpr(e ast.Expr, depth int) ([]ast.Expr, bool) {
 
 // anyFunc resolves the function or method a call names, in any package.
 func (c *checker) anyFunc(call *ast.CallExpr) *types.Func {
-	var id *ast.Ident
-	switch f := ast.Unparen(call.Fun).(type) {
-	case *ast.Ident:
-		id = f
-	case *ast.SelectorExpr:
-		id = f.Sel
-	}
+	id := callIdent(call)
 	if id == nil {
 		return nil
 	}
@@ -494,13 +488,7 @@ func (c *checker) indexSelectVars() {
 // localFunc resolves the function or method a call names when it is declared
 // in the package being analysed.
 func (c *checker) localFunc(call *ast.CallExpr) *types.Func {
-	var id *ast.Ident
-	switch f := ast.Unparen(call.Fun).(type) {
-	case *ast.Ident:
-		id = f
-	case *ast.SelectorExpr:
-		id = f.Sel
-	}
+	id := callIdent(call)
 	if id == nil {
 		return nil
 	}

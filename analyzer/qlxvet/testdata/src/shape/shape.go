@@ -244,11 +244,13 @@ func bulkAndErgonomics(cl *pgxexec.Client, tx *pgxexec.Tx, rows []q.RowAssigner)
 	_ = cl.InsertMany(nil, q.InsertInto(Users).OnConflict(Users.Email).DoUpdate(), rows) // want `V012 DoUpdate needs at least one assignment`
 
 	// RowValues checks: V012, V013, V008.
-	use(q.RowValues())                                                                // want `V012 RowValues needs at least one assignment`
-	use(q.RowValues(Users.Email.To("a"), Users.Email.To("b")))                        // want `V013 column Users.Email is assigned twice in this row`
-	use(q.RowValues(Users.Email.To("a"), Users.Tier.ToIf(qt.Of("pro"))))              // want `V013 ToIf can leave a column out`
+	use(q.RowValues())                                         // want `V012 RowValues needs at least one assignment`
+	use(q.RowValues(Users.Email.To("a"), Users.Email.To("b"))) // want `V013 column Users.Email is assigned twice in this row`
+	var tierOpt qt.Opt[string]
+	use(q.RowValues(Users.Email.To("a"), Users.Tier.ToIf(qt.Of("pro"))))              // fine: qt.Of is certainly set
+	use(q.RowValues(Users.Email.To("a"), Users.Tier.ToIf(tierOpt)))                   // want `V013 ToIf can leave a column out`
 	use(q.RowValues(Users.Tier.To("pro")))                                            // want `V008 INSERT INTO users does not set required column\(s\) email`
-	use(q.RowValues(Users.Email.ToOrDefault(qt.Of("a"))))                             // want `V008 INSERT INTO users sets required column email with ToOrDefault`
+	use(q.RowValues(Users.Email.ToOrDefault(qt.Of("a"))))                             // fine: qt.Of is certainly set
 	use(q.RowValues(Users.Email.To("a"), Users.Tier.ToOrDefault(qt.Unset[string]()))) // fine
 
 	// SelectExists & pgxexec.Exists V006 scope checks and V013 width checks.

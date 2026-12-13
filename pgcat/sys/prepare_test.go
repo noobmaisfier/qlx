@@ -1523,11 +1523,17 @@ var wrapperCases = []wrapperCase{
 	{"PgReadBinaryFileTextBool", 0, 0, func() qlx.Statement {
 		return qlx.Select(PgReadBinaryFileTextBool(qlx.NewParam[string](), qlx.NewParam[bool]()))
 	}},
+	{"PgReadBinaryFileTextBoolN", 0, 0, func() qlx.Statement {
+		return qlx.Select(PgReadBinaryFileTextBoolN(qlx.NewParam[qt.Null[string]](), qlx.NewParam[qt.Null[bool]]()))
+	}},
 	{"PgReadBinaryFileTextInt8Int8", 0, 0, func() qlx.Statement {
 		return qlx.Select(PgReadBinaryFileTextInt8Int8(qlx.NewParam[string](), qlx.NewParam[int64](), qlx.NewParam[int64]()))
 	}},
 	{"PgReadBinaryFileTextInt8Int8Bool", 0, 0, func() qlx.Statement {
 		return qlx.Select(PgReadBinaryFileTextInt8Int8Bool(qlx.NewParam[string](), qlx.NewParam[int64](), qlx.NewParam[int64](), qlx.NewParam[bool]()))
+	}},
+	{"PgReadBinaryFileTextInt8Int8BoolN", 0, 0, func() qlx.Statement {
+		return qlx.Select(PgReadBinaryFileTextInt8Int8BoolN(qlx.NewParam[qt.Null[string]](), qlx.NewParam[qt.Null[int64]](), qlx.NewParam[qt.Null[int64]](), qlx.NewParam[qt.Null[bool]]()))
 	}},
 	{"PgReadFileOld", 0, 17, func() qlx.Statement {
 		return qlx.Select(PgReadFileOld(qlx.NewParam[string](), qlx.NewParam[int64](), qlx.NewParam[int64]()))

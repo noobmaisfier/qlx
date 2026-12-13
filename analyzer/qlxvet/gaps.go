@@ -203,6 +203,21 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 		}
 	case fn.Name() == "SearchOrder" && recvName(fn) == "CTE", fn.Name() == "CycleMark" && recvName(fn) == "CTE":
 		c.cteClause(call, fn.Name())
+	case fn.Name() == "DistinctOn" && recvName(fn) == "SelectQuery":
+		// PostgreSQL 18 allows window functions in DISTINCT ON, so they are
+		// not in noWindowMethods; below 18 the server rejects them, which
+		// needsVersion reports against -targets (V009), silent at 18+.
+		for _, a := range call.Args {
+			c.walkOuter(a, func(n ast.Node) {
+				ce, ok := n.(*ast.CallExpr)
+				if !ok {
+					return
+				}
+				if f := c.callee(ce); f != nil && f.Name() == "Over" && recvName(f) != "" {
+					c.needsVersion(ce, "window functions in DISTINCT ON", 18)
+				}
+			})
+		}
 	case recvName(fn) != "" && noWindowMethods[fn.Name()]:
 		clause := strings.ToUpper(fn.Name())
 		for _, a := range call.Args {
@@ -565,6 +580,16 @@ func (c *checker) comparable(target, other types.Object) bool {
 
 // foreignTargets: a conflict column or an assignment that names a column of
 // a table other than the one written to.
+// chunkElems lists the elements of a Chunks slice argument when it is
+// a composite literal; any other spelling (a variable slice) is opaque
+// and yields the argument itself, which assigns nothing.
+func chunkElems(a ast.Expr) []ast.Expr {
+	if lit, ok := ast.Unparen(a).(*ast.CompositeLit); ok {
+		return lit.Elts
+	}
+	return []ast.Expr{a}
+}
+
 func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 	if len(root.Args) != 1 || spread(root) {
 		return
@@ -623,13 +648,26 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 			assigns(l.name, l.call.Args)
 		case "Values":
 			// Values takes RowAssigners; RowValues(...) carries the column
-			// assignments, a generated insert type is opaque here.
+			// assignments (also through a variable assigned once), a
+			// generated insert type is opaque here.
 			for _, a := range l.call.Args {
-				if ac, ok := ast.Unparen(a).(*ast.CallExpr); ok && isFunc(c.callee(ac), "RowValues") {
-					assigns(l.name, ac.Args)
+				if rv, ok := c.rowValuesCall(a, 0); ok {
+					assigns(l.name, rv.Args)
 					continue
 				}
 				assigns(l.name, []ast.Expr{a})
+			}
+		case "Chunks":
+			// Chunks takes a slice of RowAssigners plus a chunk size:
+			// judge the literal slice's elements like Values rows.
+			if len(l.call.Args) > 0 {
+				for _, a := range chunkElems(l.call.Args[0]) {
+					if rv, ok := c.rowValuesCall(a, 0); ok {
+						assigns(l.name, rv.Args)
+						continue
+					}
+					assigns(l.name, []ast.Expr{a})
+				}
 			}
 		case "DoUpdateWhere":
 			if len(l.call.Args) > 1 {

@@ -284,8 +284,8 @@ func (q SelectQuery) render(b *builder) {
 	// query, and probe below is how that check sees it; PostgreSQL exempts
 	// what is inside an aggregate, so nothing is propagated then.
 	outerDepth, outerAgg := len(b.scopes)-1, b.aggDepth > 0
-	savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg := b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg
-	b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg = nil, nil, 0, false, 0, 0 // a nested SELECT is checked on its own
+	savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg, savedDistinctOn := b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg, b.distinctOn
+	b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg, b.distinctOn = nil, nil, 0, false, 0, 0, 0 // a nested SELECT is checked on its own
 	if savedHook != nil && !outerAgg {
 		// Keep the hook for references to outer scopes only: this SELECT's own
 		// columns are judged by its own checkGrouping.
@@ -303,7 +303,7 @@ func (q SelectQuery) render(b *builder) {
 		}
 	}
 	defer func() {
-		b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg = savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg
+		b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.noWindow, b.noAgg, b.distinctOn = savedHook, savedQualHook, savedDepth, savedAgg, savedNoWin, savedNoAgg, savedDistinctOn
 	}()
 	savedWin := b.windows
 	b.windows = nil
@@ -319,8 +319,11 @@ func (q SelectQuery) render(b *builder) {
 	if len(q.distinctOn) > 0 {
 		b.write("DISTINCT ON (")
 		// PostgreSQL 18 accepts a window function here, like in ORDER BY
-		// (SELECT DISTINCT ON (row_number() OVER ()) 1).
+		// (SELECT DISTINCT ON (row_number() OVER ()) 1); winNode gates
+		// the version while b.distinctOn is set.
+		b.distinctOn++
 		joinParts(b, len(q.distinctOn), func(i int) { valNode(q.distinctOn[i]).render(b) })
+		b.distinctOn--
 		b.write(") ")
 	}
 	joinParts(b, len(q.items), func(i int) {
@@ -464,10 +467,16 @@ func probe(b *builder, n node) (cols []colRef, quals []qualNode, sawAgg bool) {
 // dependent on a grouped primary key. It is deliberately conservative: it
 // only judges columns of tables whose primary key is known (generated code
 // sets TableRef.PK), and it stands down when GROUP BY holds anything but plain
-// columns (grouping sets, expressions), where a text comparison would guess.
+// columns — through the transparent wrappers that render them bare —
+// (grouping sets, expressions), where a text comparison would guess.
 func (q SelectQuery) checkGrouping(b *builder) {
 	if b.hash {
-		return // a shape that rendered once already passed this check
+		// Skipped in hash mode: a shape that rendered once already passed
+		// this check, and the hash mixes in everything the verdict depends
+		// on beyond the SQL text (TableRef.PK in colRef.render, qualNode
+		// pk/col in qualNode.render; see mixPK), so no shape with a
+		// different verdict can share the entry.
+		return
 	}
 	var exprs []node
 	for _, it := range q.items {
@@ -507,7 +516,12 @@ func (q SelectQuery) checkGrouping(b *builder) {
 	}
 	grouped := map[string]bool{}
 	for _, g := range q.group {
-		switch c := valNode(g).(type) {
+		// Classify through the transparent wrappers (ArgT pins, version
+		// gates, NOT NULL below PG19): they render the bare column, so a
+		// wrapped GROUP BY column groups exactly like the plain one —
+		// standing down here would also poison the ShapeCache, whose
+		// hash cannot tell the wrapped form from the plain one.
+		switch c := unwrapTransparentWrapper(b.version, valNode(g)).(type) {
 		case colRef:
 			grouped[c.t.key()+"\x00"+c.name] = true
 		case qualNode:

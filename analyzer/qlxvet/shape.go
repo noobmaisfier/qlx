@@ -454,20 +454,7 @@ func (c *checker) shapeSelect(root *ast.CallExpr, links []link, complete bool, s
 	if noArgs(root) {
 		c.report(root, "V012", "Select with no item: SELECT needs at least one column or expression")
 	}
-	if hasLink(links, "Distinct") {
-		for _, l := range findLinks(links, "DistinctOn") {
-			if spread(l.call) {
-				continue // DistinctOn(vs...) may expand to nothing: unknown
-			}
-			if !noArgs(l.call) {
-				c.report(l.call, "V013", "Distinct and DistinctOn cannot be combined: DistinctOn already deduplicates")
-				break
-			}
-		}
-	}
-	if lim, fetch := findLinks(links, "Limit"), findLinks(links, "FetchFirst"); len(lim) > 0 && len(fetch) > 0 {
-		c.report(fetch[0].call, "V013", "Limit and FetchFirst cannot be combined: use one of them")
-	}
+	c.shapeSelectLinksOnly(links)
 	if complete && hasLink(links, "WithTies") && !(hasLink(links, "FetchFirst") && hasLink(links, "OrderBy")) {
 		c.report(findLinks(links, "WithTies")[0].call, "V013", "WithTies needs FetchFirst and OrderBy in the same query")
 	}
@@ -758,11 +745,15 @@ func (c *checker) shapeUpdate(root *ast.CallExpr, links []link, complete bool) {
 }
 
 // hasAssign reports whether any argument is a call of the named assignment
-// method (ToIf, ToOrDefault) on a column.
+// method (ToIf) on a column, conditionally: a ToIf over qt.Of(...) is
+// certainly present, so it never counts here.
 func (c *checker) hasAssign(args []ast.Expr, method string) bool {
 	for _, a := range args {
 		if ac, ok := ast.Unparen(a).(*ast.CallExpr); ok {
 			if sel, ok := ast.Unparen(ac.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == method && c.callee(ac) != nil {
+				if method == "ToIf" && len(ac.Args) > 0 && c.isQtOfCall(ac.Args[0]) {
+					continue // qt.Of is certainly set: unconditional
+				}
 				return true
 			}
 		}

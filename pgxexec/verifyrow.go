@@ -100,16 +100,10 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 		}
 	}
 	var errs []error
-	// An exact []byte destination silently receives an array's text literal or
+	// A byte-slice destination silently receives an array's text literal or
 	// its elements' bytes from pgx's early plan: refuse it here too, with the
 	// type map loaded so database-defined array OIDs are known.
-	dstTypes := make([]reflect.Type, len(targets))
-	for i, t := range targets {
-		if rt := reflect.TypeOf(t); rt != nil && rt.Kind() == reflect.Pointer {
-			dstTypes[i] = rt.Elem()
-		}
-	}
-	if err := checkArrayIntoByteSlice(m, sd.Fields, dstTypes); err != nil {
+	if err := checkArrayIntoByteSlice(m, sd.Fields, dstTypesFromTargets(targets)); err != nil {
 		errs = append(errs, err)
 	}
 	type planUnwrapper interface{ nextPlan() pgtype.ScanPlan }
@@ -126,6 +120,15 @@ func VerifyRow[R any](ctx context.Context, db Describer, st qlx.Stmt, opts ...Ve
 				break
 			}
 			plan = u.nextPlan()
+		}
+		if unwrappedRangeSQLScannerPlan(plan, targets[i]) || unwrappedRangeArrayTarget(m, f.DataTypeOID, targets[i]) {
+			// An unwrapped codec hands a Null[Range] to the sql.Scanner
+			// plan pgx consults before the trywrap functions, instead of
+			// the wrapped codec's RangeWriter plan: the scan would fail
+			// (or misread) at run time, so refuse it here rather than
+			// pass a destination that cannot be read.
+			errs = append(errs, fmt.Errorf("column %q (type OID %d) cannot be scanned into %T: its range codec is not qt-wrapped (register the type through pgxexec.LoadTypes / AfterConnect, which wraps range codecs, instead of a plain pgx RangeCodec)", f.Name, f.DataTypeOID, targets[i]))
+			continue
 		}
 		if plan == nil || reflect.TypeOf(plan).String() == "*pgtype.scanPlanFail" {
 			errs = append(errs, fmt.Errorf("column %q (type OID %d) cannot be scanned into %T", f.Name, f.DataTypeOID, targets[i]))

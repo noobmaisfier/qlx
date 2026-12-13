@@ -1271,8 +1271,9 @@ func TestCaseExprEmission(t *testing.T) {
 	}
 }
 
-// CAST to a pg_catalog builtin converts to q.Cast/q.CastN; typmods,
-// user-schema types, literals and aggregates are refused.
+// CAST to a pg_catalog builtin converts to q.Cast/q.CastN, a non-NULL
+// literal operand via q.Val; typmods, user-schema types, a NULL literal
+// and aggregates are refused.
 func TestCastEmission(t *testing.T) {
 	// The real parser emits TypeName flat (an embedded struct).
 	tname := func(parts ...string) m {
@@ -1311,11 +1312,33 @@ func TestCastEmission(t *testing.T) {
 	if w := `q.Cast(Users.Balance, q.ArrayOf(q.PgInt8))`; !strings.Contains(norm(r.Code), w) {
 		t.Errorf("array cast:\n%s\nlacks %s", r.Code, w)
 	}
+	// A non-NULL literal operand goes through q.Val.
+	for _, tc := range []struct {
+		e    m
+		want string
+	}{
+		{cast(ival(5), tname("int8")), `q.Cast(q.Val(5), q.PgInt8)`},
+		{cast(sval("x"), tname("text")), `q.Cast(q.Val("x"), q.PgText)`},
+		{cast(m{"A_Const": m{"boolval": m{"boolval": true}}}, tname("bool")), `q.Cast(q.Val(true), q.PgBool)`},
+		// A decimal literal bound for numeric keeps its exact text: Val(0.1)
+		// would bind a float64 approximation and lose the scale.
+		{cast(fval("0.1"), tname("numeric")), `q.Cast(q.Val(qt.Numeric("0.1")), q.PgNumeric)`},
+		{cast(fval("1.50"), tname("numeric")), `q.Cast(q.Val(qt.Numeric("1.50")), q.PgNumeric)`},
+	} {
+		r, err := conv1(t, sel(tc.e))
+		if err != nil {
+			t.Fatalf("literal cast: %v", err)
+		}
+		if !strings.Contains(norm(r.Code), tc.want) {
+			t.Errorf("literal cast:\n%s\nlacks %s", r.Code, tc.want)
+		}
+	}
 	for name, e := range map[string]m{
-		"typmod":      {"TypeCast": m{"arg": col("email"), "typeName": m{"names": []any{m{"String": m{"sval": "pg_catalog"}}, m{"String": m{"sval": "varchar"}}}, "typmods": []any{m{"A_Const": m{"ival": m{"ival": 10}}}}}}},
-		"user schema": cast(col("balance"), tname("app", "mood")),
-		"literal arg": cast(ival(5), tname("int8")),
-		"unknownpg":   cast(col("balance"), tname("money")),
+		"typmod":       {"TypeCast": m{"arg": col("email"), "typeName": m{"names": []any{m{"String": m{"sval": "pg_catalog"}}, m{"String": m{"sval": "varchar"}}}, "typmods": []any{m{"A_Const": m{"ival": m{"ival": 10}}}}}}},
+		"user schema":  cast(col("balance"), tname("app", "mood")),
+		"null literal": cast(m{"A_Const": m{"isnull": true}}, tname("text")),
+		"unknownpg":    cast(col("balance"), tname("money")),
+		"float range":  cast(fval("1e400"), tname("float8")),
 	} {
 		if _, err := conv1(t, sel(e)); err == nil {
 			t.Errorf("%s cast was converted", name)
@@ -1359,5 +1382,376 @@ func TestSubscriptReadEmission(t *testing.T) {
 	}
 	if _, err := Convert(tree(sel(field)), sch, Options{}); err == nil {
 		t.Error("composite field indirection was converted")
+	}
+}
+
+// B1: a subscript read on EXCLUDED is refused with a precise message:
+// Excluded() is a bare Expr[T] with no At/Slice method.
+func TestExcludedSubscriptRefused(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true})
+	ind := m{"A_Indirection": m{"arg": col("excluded", "tags"),
+		"indirection": []any{m{"A_Indices": m{"uidx": ival(1)}}}}}
+	stmt := m{"InsertStmt": m{
+		"relation":   flat(rv("users", "")),
+		"cols":       []any{m{"ResTarget": m{"name": "email"}}},
+		"selectStmt": m{"SelectStmt": m{"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}}}},
+		"onConflictClause": m{"action": "ONCONFLICT_UPDATE",
+			"infer":       m{"indexElems": []any{m{"IndexElem": m{"name": "email"}}}},
+			"targetList":  []any{m{"ResTarget": m{"name": "tier", "val": sval("pro")}}},
+			"whereClause": op("=", ind, sval("x"))},
+	}}
+	_, err := Convert(tree(stmt), sch, Options{})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "EXCLUDED") || !strings.Contains(err.Error(), "Excluded()") {
+		t.Fatalf("excluded.tags[1]: got %v, want an EXCLUDED Unsupported naming Excluded()", err)
+	}
+}
+
+// B5: a bare subscript read is an Operand/Expr like its family column for
+// the forms Expr[T] supports: COALESCE first argument, IN left side and
+// a bare boolean condition.
+func TestBareSubscriptAcceptedForms(t *testing.T) {
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "tags", Field: "Tags", Family: "array", GoType: "[]string", Nullable: true},
+		codegen.ColumnName{SQL: "flags", Field: "Flags", Family: "array", GoType: "[]bool", Nullable: true})
+	conv := func(stmt m) (*Result, error) { return Convert(tree(stmt), sch, Options{}) }
+	elem := func(name string, i int) m {
+		return m{"A_Indirection": m{"arg": col(name), "indirection": []any{m{"A_Indices": m{"uidx": ival(i)}}}}}
+	}
+	sel := func(e any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(e, "")}, "fromClause": []any{rv("users", "")}}}
+	}
+	selWhere := func(pred any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(col("id"), "")},
+			"fromClause": []any{rv("users", "")}, "whereClause": pred}}
+	}
+	// COALESCE(tags[1], 'x')
+	r, err := conv(sel(coalesce2(elem("tags", 1), sval("x"))))
+	if err != nil {
+		t.Fatalf("coalesce(tags[1]): %v", err)
+	}
+	if w := `q.Coalesce(Users.Tags.At(1).Expr(), "x")`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("coalesce(tags[1]):\n%s\nlacks %s", r.Code, w)
+	}
+	// tags[1] IN ('x', 'y')
+	in := m{"A_Expr": m{"kind": "AEXPR_IN", "name": []any{s("=")}, "lexpr": elem("tags", 1),
+		"rexpr": m{"List": m{"items": []any{sval("x"), sval("y")}}}}}
+	r, err = conv(selWhere(in))
+	if err != nil {
+		t.Fatalf("tags[1] IN: %v", err)
+	}
+	if w := `Users.Tags.At(1).Expr().In(qt.Some[string]("x"), qt.Some[string]("y"))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("tags[1] IN:\n%s\nlacks %s", r.Code, w)
+	}
+	// WHERE flags[1], also under NOT.
+	r, err = conv(selWhere(elem("flags", 1)))
+	if err != nil {
+		t.Fatalf("flags[1] condition: %v", err)
+	}
+	if w := `Where(Users.Flags.At(1).Expr().Eq(qt.Some[bool](true)))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("flags[1] condition:\n%s\nlacks %s", r.Code, w)
+	}
+	r, err = conv(selWhere(not(elem("flags", 1))))
+	if err != nil {
+		t.Fatalf("NOT flags[1]: %v", err)
+	}
+	if w := `q.Not(Users.Flags.At(1).Expr().Eq(qt.Some[bool](true)))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("NOT flags[1]:\n%s\nlacks %s", r.Code, w)
+	}
+}
+
+// caseTree helpers shared by the CASE tests below.
+func caseHelpers() (cw func(cond, res any) m, cs func(args []any, def any) m, sel func(e any) m) {
+	cw = func(cond, res any) m { return m{"CaseWhen": m{"expr": cond, "result": res}} }
+	cs = func(args []any, def any) m {
+		f := m{"args": args}
+		if def != nil {
+			f["defresult"] = def
+		}
+		return m{"CaseExpr": f}
+	}
+	sel = func(e any) m {
+		return m{"SelectStmt": m{"targetList": []any{target(e, "x")}, "fromClause": []any{rv("users", "")}}}
+	}
+	return cw, cs, sel
+}
+
+// B2: a NULL branch is wrapped as q.Val(qt.None[T]()), an Operand for
+// WhenX/ElseX — a bare qt.None[T]() value is not one.
+func TestCaseNullBranchesWrapped(t *testing.T) {
+	cw, cs, sel := caseHelpers()
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "external_id", Field: "ExternalID", Family: "col", GoType: "qt.Null[uuid.UUID]", Nullable: true})
+	cond := op("=", col("tier"), sval("pro"))
+	nullLit := m{"A_Const": m{"isnull": true}}
+	// THEN NULL ELSE nickname
+	r, err := Convert(tree(sel(cs([]any{cw(cond, nullLit)}, col("nickname")))), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[qt.Null[string]]().WhenX(Users.Tier.Eq("pro"), q.Val(qt.None[string]())).ElseX(Users.Nickname)`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("THEN NULL:\n%s\nlacks %s", r.Code, w)
+	}
+	// THEN nickname ELSE NULL
+	r, err = Convert(tree(sel(cs([]any{cw(cond, col("nickname"))}, nullLit))), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[qt.Null[string]]().WhenX(Users.Tier.Eq("pro"), Users.Nickname).ElseX(q.Val(qt.None[string]()))`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("ELSE NULL:\n%s\nlacks %s", r.Code, w)
+	}
+	// The NULL operand's element type goes through emitType too.
+	r, err = Convert(tree(sel(cs([]any{cw(cond, nullLit)}, col("external_id")))), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Val(qt.None[uuid.UUID]())`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("THEN NULL uuid:\n%s\nlacks %s", r.Code, w)
+	}
+	if !slices.Contains(r.Imports, "uuid") || !slices.Contains(r.Imports, "github.com/noobmaisfier/qlx/qt") {
+		t.Errorf("THEN NULL uuid imports = %v, want uuid and qt present", r.Imports)
+	}
+}
+
+// B3: the CASE type argument (and a NULL branch's element type) pass
+// through emitType: generated-package types take Options.Pkg, qualified
+// types register their import, unknown qualifiers are refused.
+func TestCaseTypeEmissionThroughEmitType(t *testing.T) {
+	cw, cs, sel := caseHelpers()
+	sch := schema()
+	sch[0].Columns = append(sch[0].Columns,
+		codegen.ColumnName{SQL: "mood", Field: "Mood", Family: "col", GoType: "Mood"},
+		codegen.ColumnName{SQL: "weird", Field: "Weird", Family: "col", GoType: "model.Mood"},
+		codegen.ColumnName{SQL: "external_id", Field: "ExternalID", Family: "col", GoType: "uuid.UUID"})
+	cond := op("=", col("tier"), sval("pro"))
+	both := func(name string) m { return cs([]any{cw(cond, col(name))}, col(name)) }
+
+	r, err := Convert(tree(sel(both("mood"))), sch, Options{Pkg: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[db.Mood]()`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("enum CASE:\n%s\nlacks %s", r.Code, w)
+	}
+
+	r, err = Convert(tree(sel(both("external_id"))), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[uuid.UUID]()`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("uuid CASE:\n%s\nlacks %s", r.Code, w)
+	}
+	if !slices.Contains(r.Imports, "uuid") {
+		t.Errorf("uuid CASE imports = %v, want uuid present", r.Imports)
+	}
+
+	r, err = Convert(tree(sel(both("created_at"))), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[time.Time]()`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("time CASE:\n%s\nlacks %s", r.Code, w)
+	}
+	if !slices.Contains(r.Imports, "time") {
+		t.Errorf("time CASE imports = %v, want time present", r.Imports)
+	}
+
+	r, err = Convert(tree(sel(both("nickname"))), sch, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := `q.Case[qt.Null[string]]()`; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("nullable CASE:\n%s\nlacks %s", r.Code, w)
+	}
+	if !slices.Contains(r.Imports, "github.com/noobmaisfier/qlx/qt") {
+		t.Errorf("nullable CASE imports = %v, want qt present", r.Imports)
+	}
+
+	_, err = Convert(tree(sel(both("weird"))), sch, Options{})
+	var u *Unsupported
+	if !errors.As(err, &u) || !strings.Contains(err.Error(), "model") {
+		t.Fatalf("unknown CASE type qualifier: got %v, want an Unsupported naming model", err)
+	}
+}
+
+// B6 (CASE): branches that are all literals of one string or boolean
+// kind infer the result type; numeric-only and NULL-only cases cannot.
+func TestCaseAllLiteralBranches(t *testing.T) {
+	cw, cs, sel := caseHelpers()
+	cond := op("=", col("tier"), sval("pro"))
+	boolLit := func(b bool) m { return m{"A_Const": m{"boolval": m{"boolval": b}}} }
+	nullLit := m{"A_Const": m{"isnull": true}}
+	for _, tc := range []struct {
+		e    m
+		want string
+	}{
+		{cs([]any{cw(cond, sval("pro"))}, sval("standard")),
+			`q.Case[string]().When(Users.Tier.Eq("pro"), "pro").Else("standard")`},
+		{cs([]any{cw(cond, boolLit(true))}, boolLit(false)),
+			`q.Case[bool]().When(Users.Tier.Eq("pro"), true).Else(false)`},
+		{cs([]any{cw(cond, sval("pro"))}, nullLit),
+			`q.Case[qt.Null[string]]().When(Users.Tier.Eq("pro"), qt.Some[string]("pro")).ElseX(q.Val(qt.None[string]()))`},
+		{cs([]any{cw(cond, sval("pro"))}, nil),
+			`q.Case[string]().When(Users.Tier.Eq("pro"), "pro").End()`},
+	} {
+		r, err := conv1(t, sel(tc.e))
+		if err != nil {
+			t.Fatalf("all-literal CASE: %v", err)
+		}
+		if !strings.Contains(norm(r.Code), tc.want) {
+			t.Errorf("all-literal CASE:\n%s\nlacks %s", r.Code, tc.want)
+		}
+	}
+	for name, e := range map[string]m{
+		"numeric only": cs([]any{cw(cond, ival(1))}, ival(2)),
+		"null only":    cs([]any{cw(cond, nullLit)}, nullLit),
+	} {
+		_, err := conv1(t, sel(e))
+		var u *Unsupported
+		if !errors.As(err, &u) || !strings.Contains(err.Error(), "only literal branches") {
+			t.Errorf("%s: got %v, want an only-literal-branches Unsupported", name, err)
+		}
+	}
+}
+
+// B4: EXISTS ... DISTINCT refuses only the combination that changes
+// meaning — a replaced literal select item plus a non-zero OFFSET. A
+// real column list (or OFFSET 0) keeps the select list irrelevant.
+func TestExistsDistinctOffsetRealColumnAccepted(t *testing.T) {
+	sub := func(tgt any, extra m) m {
+		f := m{"targetList": []any{target(tgt, "")}, "fromClause": []any{rv("orders", "")}}
+		for k, v := range extra {
+			f[k] = v
+		}
+		return m{"SelectStmt": f}
+	}
+	exists := func(s m) m {
+		return m{"SelectStmt": m{"targetList": []any{target(col("id"), "")}, "fromClause": []any{rv("users", "")},
+			"whereClause": m{"SubLink": m{"subLinkType": "EXISTS_SUBLINK", "subselect": s}}}}
+	}
+	distinct := []any{m{}}
+	r, err := conv1(t, exists(sub(col("id"), m{"distinctClause": distinct, "limitOffset": ival(1)})))
+	if err != nil {
+		t.Fatalf("real column + DISTINCT + OFFSET 1: %v", err)
+	}
+	if n := norm(r.Code); !strings.Contains(n, "Distinct()") || !strings.Contains(n, "Offset(1)") || !strings.Contains(n, "q.Select(Orders.ID)") {
+		t.Errorf("real column + DISTINCT + OFFSET 1:\n%s", r.Code)
+	}
+	r, err = conv1(t, exists(sub(ival(1), m{"distinctClause": distinct, "limitOffset": ival(0)})))
+	if err != nil {
+		t.Fatalf("replaced literal + DISTINCT + OFFSET 0: %v", err)
+	}
+	if n := norm(r.Code); !strings.Contains(n, "Distinct()") || !strings.Contains(n, "Offset(0)") {
+		t.Errorf("replaced literal + DISTINCT + OFFSET 0:\n%s", r.Code)
+	}
+}
+
+// B7: IndexElem ordering/nulls_ordering (libpg_query proto JSON keys,
+// verified in pg_query.pb.go). The real parser always emits both fields
+// with DEFAULT values for a plain target, so only a non-default value
+// (a different index) is refused.
+func TestOnConflictOrderingRefused(t *testing.T) {
+	mk := func(elem m) m {
+		return m{"InsertStmt": m{
+			"relation":   flat(rv("users", "")),
+			"cols":       []any{m{"ResTarget": m{"name": "email"}}},
+			"selectStmt": m{"SelectStmt": m{"valuesLists": []any{m{"List": m{"items": []any{sval("a")}}}}}},
+			"onConflictClause": m{"action": "ONCONFLICT_NOTHING",
+				"infer": m{"indexElems": []any{m{"IndexElem": elem}}}},
+		}}
+	}
+	for field, val := range map[string]string{
+		"ordering":       "SORTBY_DESC",
+		"nulls_ordering": "SORTBY_NULLS_FIRST",
+	} {
+		_, err := conv1(t, mk(m{"name": "email", field: val}))
+		var u *Unsupported
+		if !errors.As(err, &u) || !strings.Contains(err.Error(), field) {
+			t.Errorf("%s=%s: got %v, want an Unsupported naming %s", field, val, err, field)
+		}
+	}
+	// The defaults the real parser emits for a plain target convert.
+	r, err := conv1(t, mk(m{"name": "email", "ordering": "SORTBY_DEFAULT", "nulls_ordering": "SORTBY_NULLS_DEFAULT"}))
+	if err != nil {
+		t.Fatalf("default ordering/nulls_ordering: %v", err)
+	}
+	if w := "OnConflict(Users.Email)"; !strings.Contains(norm(r.Code), w) {
+		t.Errorf("default ordering/nulls_ordering:\n%s\nlacks %s", r.Code, w)
+	}
+}
+
+// Float32 slots range-check at 32 bits (1e39 is a fine float64 but an
+// uncompilable Go constant for float32); leading zeros on a beyond-int64
+// integer token are canonicalised out of Go octal; a string literal for
+// a map-typed json column refuses; and a table alias never shadows an
+// import qualifier.
+func TestLitCodeRangesAndAliasShadowing(t *testing.T) {
+	names := schema()
+	names[0].Columns = append(names[0].Columns,
+		codegen.ColumnName{SQL: "score4", Field: "Score4", Family: "num", GoType: "float32"},
+		codegen.ColumnName{SQL: "ratio", Field: "Ratio", Family: "num", GoType: "float64"},
+		codegen.ColumnName{SQL: "attrs", Field: "Attrs", Family: "json", GoType: "map[string]string"},
+	)
+	where := func(pred any) m {
+		return m{"SelectStmt": m{
+			"targetList":  []any{target(col("id"), "")},
+			"fromClause":  []any{rv("users", "")},
+			"whereClause": pred,
+		}}
+	}
+	for _, tc := range []struct {
+		name string
+		pred any
+		want string // substring of emitted code; "" means want an error
+	}{
+		{"float32 in range", op("=", col("score4"), fval("1.5")), "Score4.Eq(1.5)"},
+		{"float32 overflow exp", op("=", col("score4"), fval("1e39")), ""},
+		{"float32 overflow digits", op("=", col("score4"), fval("340282366920938463463374607431768211457")), ""},
+		{"float64 leading zeros", op("=", col("ratio"), fval("0007777777777777777777777")), "Ratio.Eq(7777777777777777777777)"},
+		{"string for map column", op("=", col("attrs"), sval(`{"a":"b"}`)), ""},
+	} {
+		r, err := Convert(tree(where(tc.pred)), names, Options{})
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("%s: emitted %q, want refusal", tc.name, r.Code)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if !strings.Contains(r.Code, tc.want) {
+			t.Errorf("%s:\n%s\nlacks %s", tc.name, r.Code, tc.want)
+		}
+	}
+
+	c := &conv{used: map[string]bool{}}
+	for _, alias := range []string{"uuid", "time", "netip", "json"} {
+		if got := c.varName(alias); got == alias {
+			t.Errorf("varName(%q) = %q, shadows an import qualifier", alias, got)
+		}
+	}
+	if got := c.varName("users"); got != "users" {
+		t.Errorf("varName(users) = %q, want users", got)
+	}
+}
+
+func TestElemFamExtended(t *testing.T) {
+	for goT, want := range map[string]string{
+		"uint32": "num", "uint64": "num", "int": "num", "byte": "num",
+		"qt.TimeOfDay": "time", "qt.TimeTZ": "time",
+		"uuid.UUID": "col", "Mood": "col", "model.Mood": "col", "db.Mood": "col",
+		"qt.Null[uint32]": "num", "qt.Null[Mood]": "col",
+		"string": "text", "bool": "bool", "qt.Date": "date",
+		"[]string": "", "map[string]string": "",
+	} {
+		if got := elemFam(goT); got != want {
+			t.Errorf("elemFam(%q) = %q, want %q", goT, got, want)
+		}
 	}
 }

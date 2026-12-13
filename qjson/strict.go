@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unsafe"
 )
 
 // Strict decoding of values wrapped by a type with its own UnmarshalJSON.
@@ -140,6 +141,103 @@ func checkNested(data []byte, dst any) error {
 		return &Error{Code: CodeUnknownField, Field: path, Msg: "unknown field"}
 	}
 	return nil
+}
+
+// allocateUnexportedEmbedPointers allocates every nil anonymous embedded
+// pointer to a struct of an unexported type reachable from dst without
+// allocating a named pointer or following a slice, map or interface (the
+// decoder creates those elements itself, beyond reach here). encoding/json
+// must set such a field to decode the embed's promoted fields, but the
+// field is read-only to reflect ("cannot set embedded pointer to
+// unexported struct type", and a panic on the error path's re-decode), so
+// a valid body failed as invalid_json. The allocation is the same
+// unsafe-alias technique queryFieldValue uses for DecodeQuery: dst is a
+// pointer to a struct, so the field's storage is addressable even though
+// the field itself cannot be set. Exported embeds are left alone (the
+// decoder allocates them, and only when a promoted field is present);
+// an embed the body never mentions ends up allocated-but-zero instead
+// of nil. A type already on the path stops the walk, so a recursive
+// embed allocates once, not forever.
+func allocateUnexportedEmbedPointers(dst any) {
+	rv := reflect.ValueOf(dst)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return
+	}
+	if opaque(rv.Type().Elem()) {
+		return // a custom UnmarshalJSON owns the destination's fields
+	}
+	allocateEmbedPointersSeen(rv.Elem(), map[reflect.Type]bool{})
+}
+
+func allocateEmbedPointersSeen(v reflect.Value, seen map[reflect.Type]bool) {
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct || !v.CanAddr() {
+		return
+	}
+	t := v.Type()
+	if seen[t] {
+		return
+	}
+	seen[t] = true
+	defer delete(seen, t)
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Tag.Get("json") == "-" {
+			continue
+		}
+		fv := v.Field(i)
+		if f.Anonymous {
+			et := f.Type
+			for et.Kind() == reflect.Pointer {
+				et = et.Elem()
+			}
+			if et.Kind() != reflect.Struct {
+				continue
+			}
+			if f.Type.Kind() == reflect.Pointer {
+				if fv.IsNil() {
+					if f.IsExported() {
+						continue
+					}
+					nv := reflect.New(et)
+					switch {
+					case fv.CanSet():
+						fv.Set(nv)
+					case fv.CanAddr():
+						reflect.NewAt(f.Type, unsafe.Pointer(fv.UnsafeAddr())).Elem().Set(nv)
+					default:
+						continue
+					}
+				}
+				if !opaque(et) {
+					allocateEmbedPointersSeen(fv, seen)
+				}
+				continue
+			}
+			if !opaque(et) {
+				allocateEmbedPointersSeen(fv, seen)
+			}
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		switch f.Type.Kind() {
+		case reflect.Struct:
+			if !opaque(f.Type) {
+				allocateEmbedPointersSeen(fv, seen)
+			}
+		case reflect.Pointer:
+			if f.Type.Elem().Kind() == reflect.Struct && !fv.IsNil() && !opaque(f.Type.Elem()) {
+				allocateEmbedPointersSeen(fv, seen)
+			}
+		}
+	}
 }
 
 // walk returns the path of the first unknown key under raw, if any.

@@ -23,15 +23,18 @@ func (o Opt[T]) IsSet() bool { return o.Set }
 // `omitzero`, so an unset field leaves no key behind.
 func (o Opt[T]) IsZero() bool { return !o.Set }
 
-// ErrUnsetOptNull is returned when an unset Opt[Null[T]] is marshaled. Its JSON
-// form would be null, which reads back as an explicit NULL, so a patch that
-// meant "leave it alone" would become "set it to NULL". Tag the field
-// `json:"name,omitzero"`: the key is then left out.
+// ErrUnsetOptNull is returned when an unset Opt of a nullable type is
+// marshaled: Opt[Null[T]], Opt[Range[T]] or Opt[Multirange[T]]. Its JSON
+// form would be null (a Null, a Null range, or a nil Multirange), which
+// reads back as an explicit NULL, so a patch that meant "leave it alone"
+// would become "set it to NULL". Tag the field `json:"name,omitzero"`: the
+// key is then left out. (The error text names Opt[Null[T]] for brevity; it
+// is returned for all three.)
 var ErrUnsetOptNull = errors.New("qt: unset Opt[Null[T]] marshaled without omitzero: add ,omitzero to its json tag")
 
 // MarshalJSON writes null for an unset option and the value otherwise. An
-// unset Opt[Null[T]] is an error (ErrUnsetOptNull): null would be read back as
-// a set NULL.
+// unset Opt[Null[T]], Opt[Range[T]] or Opt[Multirange[T]] is an error
+// (ErrUnsetOptNull): null would be read back as a set NULL.
 func (o Opt[T]) MarshalJSON() ([]byte, error) {
 	if !o.Set {
 		var v T
@@ -152,25 +155,20 @@ func (i *Interval) UnmarshalText(b []byte) error {
 
 // MarshalJSON writes {"empty":true}, null for an SQL NULL, or the bounds. The
 // field names are part of the public contract (snake_case, unlike the Go
-// fields of Range). An inclusive bound on an unbounded side is an error, as
-// UnmarshalJSON rejects it: marshaling must not produce unreadable output.
+// fields of Range). An impossible state (checkRange: an inclusive bound on
+// an unbounded side, bounds on a Null/Empty range, or Null&&Empty) is an
+// error, as UnmarshalJSON rejects it: marshaling must not produce unreadable
+// output. A bound its own driver.Valuer rejects (an out-of-domain
+// TimeOfDay, say) is likewise an error here rather than only on the wire.
 func (r Range[T]) MarshalJSON() ([]byte, error) {
 	// Checked for every state, including Null and Empty, whose early
 	// returns below would otherwise silently drop the flags while
 	// UnmarshalJSON rejects the same combination.
-	if r.Lower == nil && r.LowerInc {
-		return nil, fmt.Errorf("qt: range lower bound is inclusive but unbounded")
+	if err := checkRange(r); err != nil {
+		return nil, err
 	}
-	if r.Upper == nil && r.UpperInc {
-		return nil, fmt.Errorf("qt: range upper bound is inclusive but unbounded")
-	}
-	// A Null or Empty range must not carry bounds: the forms below would drop
-	// them silently, while UnmarshalJSON rejects bounds on an empty range.
-	if (r.Null || r.Empty) && (r.Lower != nil || r.Upper != nil) {
-		if r.Null {
-			return nil, fmt.Errorf("qt: range is null but has bounds")
-		}
-		return nil, fmt.Errorf("qt: range is empty but has bounds")
+	if err := validateRangeBounds(r); err != nil {
+		return nil, err
 	}
 	switch {
 	case r.Null:
@@ -206,29 +204,36 @@ func (r *Range[T]) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
-	// Checked before the empty case: {"empty":true,"lower_inc":true} with no
-	// lower bound is still the contradictory state UnmarshalJSON rejects.
-	if v.Lower == nil && v.LowerInc {
-		return fmt.Errorf("qt: range lower bound is inclusive but unbounded")
-	}
-	if v.Upper == nil && v.UpperInc {
-		return fmt.Errorf("qt: range upper bound is inclusive but unbounded")
+	// One candidate checked by the shared checkRange, before the empty
+	// case below: {"empty":true,"lower_inc":true} with no lower bound is
+	// still the contradictory state MarshalJSON rejects.
+	candidate := Range[T]{Lower: v.Lower, Upper: v.Upper, LowerInc: v.LowerInc, UpperInc: v.UpperInc, Empty: v.Empty}
+	if err := checkRange(candidate); err != nil {
+		return err
 	}
 	if v.Empty {
-		if v.Lower != nil || v.Upper != nil {
-			return fmt.Errorf("qt: range is empty but has bounds")
-		}
 		*r = Range[T]{Empty: true}
 		return nil
 	}
-	*r = Range[T]{Lower: v.Lower, Upper: v.Upper, LowerInc: v.LowerInc, UpperInc: v.UpperInc}
+	*r = candidate
 	return nil
 }
 
 // MarshalJSON writes an array of ranges, or null for the SQL NULL multirange.
+// A NULL or empty element is refused, as Multirange.Value refuses it: the
+// JSON form must not represent a multirange PostgreSQL cannot hold.
 func (m Multirange[T]) MarshalJSON() ([]byte, error) {
 	if m == nil {
 		return []byte("null"), nil
+	}
+	for i, r := range m {
+		if r.Null || r.Empty {
+			what := "empty"
+			if r.Null {
+				what = "NULL"
+			}
+			return nil, fmt.Errorf("qt: multirange element %d is %s", i, what)
+		}
 	}
 	return json.Marshal([]Range[T](m))
 }
@@ -242,6 +247,11 @@ func (m *Multirange[T]) UnmarshalJSON(b []byte) error {
 	var rs []Range[T]
 	if err := json.Unmarshal(b, &rs); err != nil {
 		return err
+	}
+	for i, r := range rs {
+		if r.Null || r.Empty {
+			return fmt.Errorf("qt: multirange element %d is NULL or empty", i)
+		}
 	}
 	*m = rs
 	return nil

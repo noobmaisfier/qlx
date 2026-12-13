@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	q "github.com/noobmaisfier/qlx"
 	"github.com/noobmaisfier/qlx/qt"
@@ -68,7 +69,11 @@ func newKey[T any](kc q.KeyCol[T], desc bool) Key {
 			// back; strconv.ParseFloat would also accept "Infinity",
 			// "1_000.5", "0x1p4" and finite numbers as strings, none of
 			// which sealCursor ever produces.
-			if isFloatKind(reflect.TypeFor[T]().Kind()) && len(raw) > 0 && raw[0] == '"' {
+			// A float type with its own JSON/Text pair mints its own
+			// string form ("pct:1.5"), which the sentinel branch must
+			// not intercept: the pair round-trips through
+			// json.Unmarshal below, sentinels only for plain floats.
+			if isFloatKind(reflect.TypeFor[T]().Kind()) && !hasMarshaler(reflect.TypeFor[T](), reflect.PointerTo(reflect.TypeFor[T]())) && len(raw) > 0 && raw[0] == '"' {
 				var s string
 				if err := json.Unmarshal(raw, &s); err != nil {
 					return q.Key{}, err
@@ -87,6 +92,12 @@ func newKey[T any](kc q.KeyCol[T], desc bool) Key {
 				reflect.ValueOf(&v).Elem().SetFloat(f)
 				return kc.After(v), nil
 			}
+			// A nil *inner embed of an unexported type cannot be set by
+			// encoding/json ("cannot set embedded pointer to unexported
+			// struct type"); keyRoundTrips accepts such embeds by their
+			// exported subtree, so allocate them here (unsafe alias, as
+			// in qjson.DecodeQuery) before decoding.
+			allocateEmbeddedPointers(reflect.ValueOf(&v).Elem())
 			if err := json.Unmarshal(raw, &v); err != nil {
 				return q.Key{}, err
 			}
@@ -283,7 +294,7 @@ func newSorts[R any](opts []Option) (*SortSet[R], error) {
 				return fmt.Errorf("qpage: sort %q: %s is nullable (%s); a key must be NOT NULL", ns.name, k.col, k.typ)
 			}
 			if !keyRoundTrips(k.typ) {
-				return fmt.Errorf("qpage: sort %q: %s does not survive the cursor: JSON cannot carry all of it (an unexported struct field, an interface...); use a scalar key or a type with MarshalJSON/UnmarshalJSON", ns.name, k.typ)
+				return fmt.Errorf("qpage: sort %q: %s does not survive the cursor round-trip as declared (an unexported or `json:\"-\"` struct field, a map key encoding/json cannot use, an interface, or a Marshal/Unmarshal method without its usable pair); use a scalar key or a type with a complete MarshalJSON/UnmarshalJSON or MarshalText/UnmarshalText pair", ns.name, k.typ)
 			}
 			if cols != nil {
 				sd.keys = append(sd.keys, k) // the position is known once the SELECT is
@@ -372,13 +383,82 @@ var (
 
 // keyRoundTrips reports whether a value of t survives the cursor: Page stores
 // each key value with json.Marshal (marshalKeyValue) and Window decodes it with
-// json.Unmarshal into the same type. A struct with an unexported field would
-// come back with that field zeroed, and the keyset predicate would then page
-// from a value that is not the last row's. Types with their own JSON or text
-// methods are trusted (they define the round trip), scalars and containers of
-// round-tripping types are fine, anything else (an interface, a func...) is not.
+// json.Unmarshal into the same type. A struct field encoding/json does not
+// carry — an unexported non-embedded field, or an exported field tagged
+// `json:"-"` (embedded fields included) — would come back zeroed, and the
+// keyset predicate would then page from a value that is not the last row's.
+// A type with its own JSON or text methods is trusted only when the pair
+// encoding/json will actually use in this type's context is complete and
+// usable: Marshal on the value as encountered (a *T field can use a
+// pointer-receiver Marshal, a T field cannot — the cursor stores values
+// in an any) with a pointer-receiver Unmarshal on the terminal base type
+// (a value-receiver Unmarshal mutates only a copy). Half a pair —
+// MarshalJSON alone, MarshalText alone, an Unmarshal with no usable
+// Marshal, or a JSON half paired with a text half — refuses the type here
+// instead of falling through to its underlying fields, whose default form
+// is not the custom form. An unexported *struct embed is judged only
+// where the cursor's pre-allocation walk can reach it (along value
+// structs and value embeds from the root); anywhere the decoder creates
+// the container (a slice/map element, behind a named or exported
+// pointer) it would be accepted at declaration and then fail every
+// reopen, so it is refused here instead. Scalars and containers of
+// round-tripping types are fine; anything else (an interface, a func...)
+// is not. Map keys follow encoding/json's own rule in map-key context
+// (see validMapKeyType).
 func keyRoundTrips(t reflect.Type) bool {
-	return keyRoundTripsSeen(t, map[reflect.Type]bool{})
+	return keyRoundTripsSeen(t, map[roundTripSeen]bool{}, true)
+}
+
+// validMapKeyType reports whether kt survives as a JSON map key. Keys are
+// copied out of the map, so a pointer-receiver MarshalText cannot be used
+// to mint the cursor: the marshal side is kt's value method set (or the
+// builtin string/integer form), while the decode side allocates the key
+// and can use a pointer TextUnmarshaler — which also means a pointer
+// TextUnmarshaler hijacks the decode of an otherwise builtin key.
+func validMapKeyType(kt reflect.Type) bool {
+	textPair := kt.Implements(textMarshaler) &&
+		reflect.PointerTo(kt).Implements(textUnmarshaler) && !kt.Implements(textUnmarshaler)
+	switch kt.Kind() {
+	case reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if kt.Implements(textMarshaler) {
+			return textPair
+		}
+		return !reflect.PointerTo(kt).Implements(textUnmarshaler)
+	default:
+		return textPair
+	}
+}
+
+// jsonInnerShaper is qt's transparent-wrapper hint (see qjson's strict
+// walker): JSONInner() names the type the wrapper's UnmarshalJSON
+// decodes into a fresh variable.
+type jsonInnerShaper interface{ JSONInner() reflect.Type }
+
+// jsonInnerOf returns the JSONInner type of t (value or pointer
+// receiver), if t declares one.
+func jsonInnerOf(t reflect.Type) (reflect.Type, bool) {
+	if s, ok := reflect.Zero(t).Interface().(jsonInnerShaper); ok {
+		if in := s.JSONInner(); in != nil {
+			return in, true
+		}
+	}
+	if s, ok := reflect.New(t).Interface().(jsonInnerShaper); ok {
+		if in := s.JSONInner(); in != nil {
+			return in, true
+		}
+	}
+	return nil, false
+}
+
+// hasMarshaler reports whether t or *t implements any of the four
+// Marshal/Unmarshal (JSON or text) interfaces.
+func hasMarshaler(t, pt reflect.Type) bool {
+	return pt.Implements(jsonMarshaler) || pt.Implements(jsonUnmarshaler) ||
+		pt.Implements(textMarshaler) || pt.Implements(textUnmarshaler) ||
+		t.Implements(jsonMarshaler) || t.Implements(jsonUnmarshaler) ||
+		t.Implements(textMarshaler) || t.Implements(textUnmarshaler)
 }
 
 // keyRoundTripsSeen is keyRoundTrips with the set of types on the current
@@ -389,14 +469,53 @@ func keyRoundTrips(t reflect.Type) bool {
 // infinitely, so the cycle can only be closed by a finite value whose other
 // fields are checked on the way down — an unexported or unround-trippable
 // sibling field still makes the whole type fail.
-func keyRoundTripsSeen(t reflect.Type, seen map[reflect.Type]bool) bool {
-	if seen[t] {
+type roundTripSeen struct {
+	t     reflect.Type
+	alloc bool
+}
+
+func keyRoundTripsSeen(t reflect.Type, seen map[roundTripSeen]bool, allocOK bool) bool {
+	keySeen := roundTripSeen{t: t, alloc: allocOK}
+	if seen[keySeen] {
 		return true
 	}
-	pt := reflect.PointerTo(t)
-	if t.Implements(jsonMarshaler) && pt.Implements(jsonUnmarshaler) ||
-		t.Implements(textMarshaler) && pt.Implements(textUnmarshaler) {
+	// The pair encoding/json will use in this type's context. Marshal is
+	// called on the value as encountered (a *T field's *T method set, a
+	// plain T field's value method set). Decode always ends at *base —
+	// the decoder allocates through any pointer chain and calls the
+	// pointer-receiver Unmarshal there — so unmarshal is usable exactly
+	// when *base has it and base does not (a value-receiver Unmarshal
+	// mutates only a copy). JSON takes precedence over text per side.
+	base := t
+	for base.Kind() == reflect.Pointer {
+		base = base.Elem()
+	}
+	ptBase := reflect.PointerTo(base)
+	marshalJSON := t.Implements(jsonMarshaler)
+	marshalText := !marshalJSON && t.Implements(textMarshaler)
+	unmarshalJSON := ptBase.Implements(jsonUnmarshaler) && !base.Implements(jsonUnmarshaler)
+	unmarshalText := !unmarshalJSON &&
+		ptBase.Implements(textUnmarshaler) && !base.Implements(textUnmarshaler)
+	if marshalJSON && unmarshalJSON || marshalText && unmarshalText {
+		// A transparent wrapper (qt.JSONB/Opt/Null/Range/Multirange, and
+		// embeds promoting them) decodes its inner type into a fresh
+		// variable inside its own UnmarshalJSON, beyond the reach of
+		// the cursor's pre-allocation walk — which also stops at any
+		// marshaler. Judge the inner type with allocOK=false instead
+		// of trusting the pair, exactly as a plain field's contents
+		// are judged. A custom pair with no JSONInner keeps the trust.
+		if inner, ok := jsonInnerOf(base); ok {
+			seen[keySeen] = true
+			defer delete(seen, keySeen)
+			return keyRoundTripsSeen(inner, seen, false)
+		}
 		return true
+	}
+	// Half a pair (any of the four methods in either method set, including
+	// a JSON half facing a text half) must not fall through to the
+	// structural check below — the default form is not the custom form.
+	if hasMarshaler(t, reflect.PointerTo(t)) {
+		return false
 	}
 	switch t.Kind() {
 	case reflect.Bool, reflect.String,
@@ -405,24 +524,150 @@ func keyRoundTripsSeen(t reflect.Type, seen map[reflect.Type]bool) bool {
 		reflect.Float32, reflect.Float64:
 		return true
 	case reflect.Slice, reflect.Array, reflect.Pointer:
-		seen[t] = true
-		defer delete(seen, t)
-		return keyRoundTripsSeen(t.Elem(), seen)
+		seen[keySeen] = true
+		defer delete(seen, keySeen)
+		// Only a pointer preserves pre-allocation reachability (the
+		// parent context already decided whether this pointer may be
+		// followed); slice/array elements are created by the decoder.
+		return keyRoundTripsSeen(t.Elem(), seen, allocOK && t.Kind() == reflect.Pointer)
 	case reflect.Map:
-		seen[t] = true
-		defer delete(seen, t)
-		return t.Key().Kind() == reflect.String && keyRoundTripsSeen(t.Elem(), seen)
+		seen[keySeen] = true
+		defer delete(seen, keySeen)
+		if !validMapKeyType(t.Key()) {
+			return false
+		}
+		return keyRoundTripsSeen(t.Elem(), seen, false)
 	case reflect.Struct:
-		seen[t] = true
-		defer delete(seen, t)
+		seen[keySeen] = true
+		defer delete(seen, keySeen)
 		for i := 0; i < t.NumField(); i++ {
-			if f := t.Field(i); !f.IsExported() || !keyRoundTripsSeen(f.Type, seen) {
+			f := t.Field(i)
+			if f.Anonymous {
+				if f.Tag.Get("json") == "-" {
+					// encoding/json discards the field (and, for an
+					// embed, everything it would have promoted).
+					return false
+				}
+				if !f.IsExported() {
+					// An anonymous field of an unexported struct type
+					// is flattened by encoding/json: its exported
+					// fields carry. Judge the exported subtree
+					// (deref a *inner embed) instead of refusing
+					// the embed itself; an unexported non-struct
+					// embed carries nothing and is lost. A *inner
+					// embed is only settable when this context is
+					// reachable by the cursor's pre-allocation walk.
+					ft := f.Type
+					for ft.Kind() == reflect.Pointer {
+						ft = ft.Elem()
+					}
+					if ft.Kind() != reflect.Struct || (f.Type.Kind() == reflect.Pointer && !allocOK) || !keyRoundTripsSeen(ft, seen, allocOK) {
+						return false
+					}
+					continue
+				}
+				// An exported value embed keeps reachability; a
+				// pointer embed breaks it for anything nested inside
+				// (the decoder allocates the embed, then cannot set
+				// an unexported *inner inside it).
+				if !keyRoundTripsSeen(f.Type, seen, allocOK && f.Type.Kind() != reflect.Pointer) {
+					return false
+				}
+				continue
+			}
+			// A named value struct field keeps reachability (the
+			// pre-allocation walk follows it); every other field kind
+			// (pointer, slice, map, array) breaks it.
+			if !f.IsExported() || f.Tag.Get("json") == "-" || !keyRoundTripsSeen(f.Type, seen, allocOK && f.Type.Kind() == reflect.Struct) {
 				return false
 			}
 		}
 		return true
 	}
 	return false
+}
+
+// allocateEmbeddedPointers allocates nil anonymous embedded pointers to
+// structs under v (an addressable struct value) that encoding/json cannot
+// set itself: a *inner embed of an unexported type. It walks anonymous
+// embeds (value or pointer) and exported named struct fields, never follows
+// a nil named pointer (the decoder allocates those itself when the field is
+// present), and stops at a type already on the path so a recursive embed
+// does not allocate forever. Same unsafe-alias allocation as
+// qjson.queryFieldValue for DecodeQuery.
+func allocateEmbeddedPointers(v reflect.Value) {
+	allocateEmbeddedPointersSeen(v, map[reflect.Type]bool{})
+}
+
+func allocateEmbeddedPointersSeen(v reflect.Value, seen map[reflect.Type]bool) {
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct || !v.CanAddr() {
+		return
+	}
+	t := v.Type()
+	if hasMarshaler(t, reflect.PointerTo(t)) {
+		return // a custom Marshal/Unmarshal pair owns this value's form
+	}
+	if seen[t] {
+		return
+	}
+	seen[t] = true
+	defer delete(seen, t)
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Tag.Get("json") == "-" {
+			continue
+		}
+		fv := v.Field(i)
+		if f.Anonymous {
+			ft := f.Type
+			if fv.Kind() == reflect.Pointer {
+				et := ft
+				for et.Kind() == reflect.Pointer {
+					et = et.Elem()
+				}
+				if et.Kind() != reflect.Struct {
+					continue
+				}
+				if fv.IsNil() {
+					if f.IsExported() {
+						continue // the decoder allocates exported embeds itself
+					}
+					nv := reflect.New(et)
+					switch {
+					case fv.CanSet():
+						fv.Set(nv)
+					case fv.CanAddr():
+						reflect.NewAt(ft, unsafe.Pointer(fv.UnsafeAddr())).Elem().Set(nv)
+					default:
+						continue
+					}
+				}
+				allocateEmbeddedPointersSeen(fv, seen)
+				continue
+			}
+			if ft.Kind() == reflect.Struct {
+				allocateEmbeddedPointersSeen(fv, seen)
+			}
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		switch f.Type.Kind() {
+		case reflect.Struct:
+			allocateEmbeddedPointersSeen(fv, seen)
+		case reflect.Pointer:
+			if f.Type.Elem().Kind() == reflect.Struct && !fv.IsNil() {
+				allocateEmbeddedPointersSeen(fv, seen)
+			}
+		}
+	}
 }
 
 // rowFields maps a lower-cased column name to the index path of its field, the

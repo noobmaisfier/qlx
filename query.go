@@ -70,6 +70,9 @@ func (n qualNode) render(b *builder) {
 	b.ident(n.key)
 	b.write(".")
 	b.ident(n.name)
+	// As in colRef.render: pk/col decide checkGrouping but are not in the
+	// SQL text, so hash mode mixes them into the shape (see mixPK).
+	b.mixQualMeta(n.pk, n.col)
 }
 
 func refNode[T any](src FromItem, n typedName[T]) node {

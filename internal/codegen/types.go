@@ -262,9 +262,8 @@ func familyOf(name string) family {
 // except for a trailing version segment, where the previous segment is the
 // qualifier.
 //
-// It is the fallback for resolveTypeRef: used for a whole string by
-// splitImport (kept for existing tests and single-leaf refs) and per leaf
-// by the parser when no resolver is configured or none resolves a leaf.
+// It is the fallback for resolveTypeRefQ: used per leaf by the parser
+// when no resolver is configured or none resolves a leaf.
 //
 // Known limits of this heuristic, by design (it never inspects the imported
 // package, so it cannot do better):
@@ -347,16 +346,10 @@ func heuristicSplitLeaf(s string) (path, expr string) {
 	return path, prefix + pkg + "." + typ
 }
 
-// splitImport is the historical single-import heuristic, kept for existing
-// tests: it returns at most one import path. New call sites use
-// resolveTypeRef, which understands every leaf of a compound type.
-func splitImport(s string) (path, expr string) {
-	return heuristicSplitLeaf(s)
-}
-
-// resolveTypeRef parses a type reference from an override or json_types
+// resolveTypeRefQ parses a type reference from an override or json_types
 // entry and renders it as a Go type expression plus every import path it
-// needs.
+// needs and, per import path, the qualifier the rendered expression uses
+// for that package.
 //
 // Grammar (whitespace tolerated around tokens):
 //
@@ -370,13 +363,6 @@ func splitImport(s string) (path, expr string) {
 // qualified map key or generic argument at least gets its heuristic
 // import instead of none. ok is false only when the string does not parse
 // as a type at all; callers then fall back to the raw string.
-func (m *mapper) resolveTypeRef(s string) (expr string, imports []string, ok bool) {
-	expr, imports, _, ok = m.resolveTypeRefQ(s)
-	return expr, imports, ok
-}
-
-// resolveTypeRefQ is resolveTypeRef plus, per import path, the qualifier
-// the rendered expression uses for that package.
 func (m *mapper) resolveTypeRefQ(s string) (expr string, imports []string, quals map[string]string, ok bool) {
 	var resolve func(string) (string, map[string]bool, bool)
 	if m != nil {

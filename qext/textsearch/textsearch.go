@@ -176,8 +176,9 @@ func RankCover(doc qlx.Operand[qt.TSVector], query qlx.Operand[qt.TSQuery]) qlx.
 // Highlight describes how Headline marks the matches. The zero value is
 // PostgreSQL's default (<b>...</b>, 35 words at most). MaxWords must be 0
 // or at least 2: PostgreSQL requires a positive MinWords below MaxWords,
-// so MaxWords=1 is inexprimable — it is emitted verbatim and the server
-// rejects the options, rather than being silently widened to the default.
+// so MaxWords=1 (and any negative MaxWords) is inexprimable — it is
+// emitted verbatim and the server rejects the options, rather than being
+// silently widened to the default.
 type Highlight struct {
 	StartSel, StopSel       string // markers around a match
 	MaxWords, MinWords      int    // length of the excerpt
@@ -199,16 +200,20 @@ func (h Highlight) options() string {
 			parts = append(parts, k+`="`+strings.ReplaceAll(v, `"`, `""`)+`"`)
 		}
 	}
+	// v != 0, not v > 0: a negative value the caller set is emitted
+	// verbatim (like MaxWords=1) for the server to refuse, instead of
+	// being dropped to PostgreSQL's default.
 	num := func(k string, v int) {
-		if v > 0 {
+		if v != 0 {
 			parts = append(parts, k+"="+strconv.Itoa(v))
 		}
 	}
 	str("StartSel", h.StartSel)
 	str("StopSel", h.StopSel)
-	// MaxWords=1 is emitted verbatim: no positive MinWords sits below it,
-	// so PostgreSQL rejects the options (see the Highlight doc). Silently
-	// dropping it would widen the excerpt to the 35-word default.
+	// MaxWords=1 (and a negative MaxWords) is emitted verbatim: no
+	// positive MinWords sits below it, so PostgreSQL rejects the options
+	// (see the Highlight doc). Silently dropping it would widen the
+	// excerpt to the 35-word default.
 	num("MaxWords", h.MaxWords)
 	min := h.MinWords
 	if min == 0 && h.MaxWords > 1 && h.MaxWords <= defaultMinWords {

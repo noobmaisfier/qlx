@@ -808,8 +808,9 @@ func cmdCheck(f File, base string, out io.Writer) error {
 // checkFingerprintVersion refuses a lock whose fingerprints were not
 // computed with the current FingerprintSQL: any older format (v1
 // pre-versioning, v2 before enum labels, v3 before the full type graph,
-// collations, view-inferred facts and the remaining constraint fields), an
-// invalid negative version, or a
+// collations, view-inferred facts and the remaining constraint fields, v4
+// before composite attributes, INCLUDE columns and the PostgreSQL <18
+// conperiod alignment), an invalid negative version, or a
 // version newer than this binary. Comparing such a lock against a live
 // current-version schema would report every table as changed, which is
 // noise, not drift — so verify fails fast, before any database work.
@@ -879,8 +880,20 @@ func cmdVerify(f File, base string, out io.Writer) error {
 	// Enums reachable only from function signatures move no table
 	// fingerprint; compare their labels directly.
 	bad = append(bad, catalog.EnumDrift(s, live)...)
-	lockEnums, liveEnums := enumNames(s), enumNames(live)
-	for name := range liveEnums {
+	// Functions move no table fingerprint either; compare their
+	// identities and generated-relevant signature facts directly.
+	bad = append(bad, catalog.FuncDrift(s, live)...)
+	// Reverse presence for enums cannot rely on the loaded live schema:
+	// Load only reaches types used by a relation or a function signature,
+	// so an orphan enum in a requested schema (used by nothing) is absent
+	// from it. List every enum in those schemas directly and report the
+	// ones the lock does not know.
+	lockEnums := enumNames(s)
+	dbEnums, err := catalog.SchemaEnumNames(conn, schemas)
+	if err != nil {
+		return err
+	}
+	for name := range dbEnums {
 		if !lockEnums[name] {
 			bad = append(bad, name+": not in schema.lock")
 		}
@@ -901,7 +914,16 @@ func enumNames(s *catalog.Schema) map[string]bool {
 	for _, t := range s.Types {
 		names[t.OID] = fpkey.Key(t.Schema, t.Name)
 	}
-	out := make(map[string]bool, len(s.Enums))
+	out := make(map[string]bool, len(s.Enums)+len(s.Types))
+	// An empty enum has no pg_enum rows, so it never reaches Enums (which
+	// loadSQL builds by grouping pg_enum): its type entry is the only
+	// evidence, and the live side lists it through pg_type. Union the
+	// enum types in so a used empty enum is not reported missing here.
+	for _, t := range s.Types {
+		if t.Kind == "e" {
+			out[fpkey.Key(t.Schema, t.Name)] = true
+		}
+	}
 	for _, e := range s.Enums {
 		if n, ok := names[e.TypeOID]; ok {
 			out[n] = true

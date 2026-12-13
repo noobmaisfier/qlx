@@ -45,7 +45,8 @@ func (c *checker) optOmitZero(st *ast.StructType) {
 			continue
 		}
 		// Every exported name of the declaration is its own JSON
-		// member: A, B Opt[Null[T]] needs the tag on both.
+		// member, under the declaration's one shared tag: A, B
+		// Opt[Null[T]] omitzero in that tag covers both names.
 		for _, n := range f.Names {
 			if !n.IsExported() {
 				continue

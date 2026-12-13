@@ -106,7 +106,7 @@ func (n jsonCtor) render(b *builder) {
 	b.write(")")
 	if n.filter != nil {
 		b.write(" FILTER (WHERE ")
-		b.withoutWindow(func() { n.filter.render(b) })
+		b.withoutWindowAgg(func() { n.filter.render(b) })
 		b.write(")")
 	}
 }

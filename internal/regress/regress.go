@@ -161,9 +161,13 @@ func Split(file, src string) []Stmt {
 			cur.WriteByte(c)
 			i++
 		case c == ';':
+			before := len(out)
 			emit()
 			i++
-			if len(out) > 0 && copyFromStdin(out[len(out)-1].SQL) {
+			if len(out) > before && copyFromStdin(out[len(out)-1].SQL) {
+				// Only when emit actually added this COPY (a stray ';'
+				// after the data block emits nothing and must not skip
+				// the following statements as if they were data).
 				// psql reads the data of COPY ... FROM stdin verbatim:
 				// semicolons in it do not end a statement, and the data
 				// runs to a line holding only \. (the terminator psql
@@ -190,7 +194,9 @@ func Split(file, src string) []Stmt {
 // FROM/TO at depth 0 as the COPY's direction. So a FROM STDIN inside a
 // parenthesised query, a string or a comment is not the COPY's source, and
 // COPY ... TO stdout, COPY ... FROM PROGRAM '...' and COPY ... FROM 'file'
-// are not stdin either.
+// are not stdin either. Likewise STDIN/STDOUT are the source or target
+// only after that FROM/TO: before it they are a table name, so
+// COPY stdin FROM stdin and COPY stdout FROM stdin are stdin copies.
 func copyFromStdin(sql string) bool {
 	i, n := 0, len(sql)
 	isIdent := func(c byte) bool {
@@ -344,10 +350,15 @@ func copyFromStdin(sql string) bool {
 			switch w {
 			case "FROM", "TO":
 				dir = w
-			case "STDIN":
-				return dir == "FROM"
-			case "STDOUT":
-				return false
+			case "STDIN", "STDOUT":
+				// stdin/stdout name the COPY's source only once a
+				// FROM/TO has been seen at depth 0 before them.
+				// Before that they are the table name (COPY stdin
+				// FROM stdin, COPY stdout FROM stdin, COPY stdin
+				// TO stdout) and scanning must go on.
+				if dir != "" {
+					return dir == "FROM" && w == "STDIN"
+				}
 			case "PROGRAM":
 				if dir != "" {
 					return false

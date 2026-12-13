@@ -284,7 +284,8 @@ func (b *Batch) Send(ctx context.Context, db BatchSender) (pgx.BatchResults, err
 // row through ScanTargets (generated row types and qlx.Tuple1..8). Columns
 // are matched by position, so a projection such as count(*) works with a
 // tuple; BatchAll matches by column name and suits structs whose fields are
-// named like the columns.
+// named like the columns. Like BatchAll it returns the rows scanned so far
+// alongside a rows error instead of discarding them.
 func BatchAllScan[T any, PT Scannable[T]](res pgx.BatchResults) ([]T, error) {
 	rows, err := res.Query()
 	if err != nil {
@@ -293,14 +294,18 @@ func BatchAllScan[T any, PT Scannable[T]](res pgx.BatchResults) ([]T, error) {
 		}
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) {
-		var t T
-		err := row.Scan(PT(&t).ScanTargets()...)
-		return t, err
-	})
+	defer rows.Close()
+	// Through scanAllRows like BatchAll: the positional scanner runs the
+	// []byte guard on the zero value's ScanTargets and counts Stats.rows.
+	out, err := scanAllRows[T](rows)
+	if err == nil && out == nil {
+		out = []T{} // CollectRows (the previous reader) returned a non-nil empty slice
+	}
+	return out, err
 }
 
 // BatchOneScan reads the next result of a batch as exactly one T, by position.
+// A rows error takes priority over the too-many-rows check, as in One.
 func BatchOneScan[T any, PT Scannable[T]](res pgx.BatchResults) (T, error) {
 	var zero T
 	rows, err := res.Query()
@@ -310,11 +315,8 @@ func BatchOneScan[T any, PT Scannable[T]](res pgx.BatchResults) (T, error) {
 		}
 		return zero, err
 	}
-	return pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (T, error) {
-		var t T
-		err := row.Scan(PT(&t).ScanTargets()...)
-		return t, err
-	})
+	defer rows.Close()
+	return scanOneRows[T](rows)
 }
 
 // BatchAll reads the next result of a batch as a list of R, through the same
@@ -331,19 +333,7 @@ func BatchAll[R any](res pgx.BatchResults) ([]R, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	sc, err := newRowScanner[R](rows)
-	if err != nil {
-		return nil, realErr(rows, err)
-	}
-	var out []R
-	for rows.Next() {
-		var r R
-		if err := sc.scan(rows, &r); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanAllRows[R](rows)
 }
 
 // BatchOne reads the next result of a batch as exactly one R, through the
@@ -359,31 +349,7 @@ func BatchOne[R any](res pgx.BatchResults) (R, error) {
 		return zero, err
 	}
 	defer rows.Close()
-	sc, err := newRowScanner[R](rows)
-	if err != nil {
-		return zero, realErr(rows, err)
-	}
-	var r R
-	n := 0
-	for n < 2 && rows.Next() {
-		if n == 0 {
-			if err := sc.scan(rows, &r); err != nil {
-				return zero, err
-			}
-		}
-		n++
-	}
-	if err := rows.Err(); err != nil {
-		return zero, err
-	}
-	switch n {
-	case 0:
-		return zero, pgx.ErrNoRows
-	case 1:
-		return r, nil
-	default:
-		return zero, pgx.ErrTooManyRows
-	}
+	return scanOneRows[R](rows)
 }
 
 // ---------------------------------------------------------------------------

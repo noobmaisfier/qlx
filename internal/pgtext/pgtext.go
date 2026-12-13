@@ -28,6 +28,18 @@ func Elem(v any) (text string, null bool, err error) {
 			if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
 				return "", true, nil
 			}
+			// Array elements and range bounds are validated locally,
+			// never by the server: QLXArg deliberately sends scalars
+			// unclamped so the server refuses them, but an array text
+			// literal built here would smuggle an out-of-domain element
+			// (a TimeOfDay past 24:00, an ID past 2^48) into a column
+			// PostgreSQL accepts silently. Run the Valuer check for its
+			// error only; the QLXArg form is still what gets encoded.
+			if valuer, ok := v.(driver.Valuer); ok {
+				if _, err := valuer.Value(); err != nil {
+					return "", false, err
+				}
+			}
 			v = x.QLXArg()
 			continue
 		case driver.Valuer:

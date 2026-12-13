@@ -63,7 +63,7 @@ func TestTimeOfDay(t *testing.T) {
 	for _, in := range []string{
 		"", "24:00:01", "12:60", "ab:cd", "12:00:00x",
 		"12:-1", "12:00:-1", "-1:00", "12:+1",
-		"12:00:00.", "12:00:00.1234567",
+		"12:00:00.",
 	} {
 		if _, err := ParseTimeOfDay(in); err == nil {
 			t.Fatalf("%q accepted", in)

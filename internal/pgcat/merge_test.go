@@ -500,9 +500,113 @@ func TestMergeSplitsOnAttributeChanges(t *testing.T) {
 	}
 }
 
-// The committed pgcat.json merges to itself: its same-signature entries
-// differ only in OUT columns, so the stricter merge identity must not
-// split or reorder it (no regeneration of the real ledger).
+// Argument names and argument defaults are part of a function's identity
+// for Merge: a signature whose parameter name (which Generate emits) or
+// default count changes between majors splits into one entry per form.
+func TestMergeSplitsOnArgNamesAndDefaults(t *testing.T) {
+	v16 := &pgcat.Ledger{Versions: []int{16}, Funcs: []pgcat.Fn{
+		{Name: "f", Kind: "f", Args: []string{"int4"}, ArgNames: []string{"x"}, Ret: "int4", Strict: true, Volatility: "i"},
+		{Name: "g", Kind: "f", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i"},
+	}}
+	v18 := &pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{
+		{Name: "f", Kind: "f", Args: []string{"int4"}, ArgNames: []string{"y"}, Ret: "int4", Strict: true, Volatility: "i"},
+		{Name: "g", Kind: "f", Args: []string{"int4"}, Ret: "int4", Strict: true, Volatility: "i", Defaults: 1},
+	}}
+	m := pgcat.Merge(v16, v18)
+	if len(m.Funcs) != 4 {
+		t.Fatalf("want 2 entries per function, got %d: %+v", len(m.Funcs), m.Funcs)
+	}
+	byName := map[string][]pgcat.Fn{}
+	for _, f := range m.Funcs {
+		byName[f.Name] = append(byName[f.Name], f)
+	}
+	// Normalize orders same-signature entries by mergeKey; ranges tell them apart.
+	fRange := map[[2]int]string{}
+	for _, f := range byName["f"] {
+		fRange[[2]int{f.Since, f.Until}] = f.ArgNames[0]
+	}
+	if fRange[[2]int{0, 18}] != "x" || fRange[[2]int{18, 0}] != "y" {
+		t.Errorf("f split by argument name = %v, want x in {0 18} and y in {18 0}", fRange)
+	}
+	gRange := map[[2]int]int{}
+	for _, f := range byName["g"] {
+		gRange[[2]int{f.Since, f.Until}] = f.Defaults
+	}
+	if gRange[[2]int{0, 18}] != 0 || gRange[[2]int{18, 0}] != 1 {
+		t.Errorf("g split by defaults = %v, want 0 in {0 18} and 1 in {18 0}", gRange)
+	}
+}
+
+// mergeKey encodes name, arguments and operator/cast parts separately, not
+// via the joined Sig() string: parts containing the Sig() separator must
+// not collide with a different splitting of the same joined string.
+func TestMergeKeysEncodePartsSeparately(t *testing.T) {
+	fnA := pgcat.Fn{Name: "f", Kind: "f", Args: []string{"a,b"}, Ret: "text", Volatility: "i"}
+	fnB := pgcat.Fn{Name: "f", Kind: "f", Args: []string{"a", "b"}, Ret: "text", Volatility: "i"}
+	if fnA.Sig() != fnB.Sig() {
+		t.Fatalf("test premise: %q != %q", fnA.Sig(), fnB.Sig())
+	}
+	m := pgcat.Merge(
+		&pgcat.Ledger{Versions: []int{16}, Funcs: []pgcat.Fn{fnA}},
+		&pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{fnB}},
+	)
+	if len(m.Funcs) != 2 {
+		t.Fatalf("fn (%q) and (%q) merged into %d entries: %+v", fnA.Sig(), fnB.Sig(), len(m.Funcs), m.Funcs)
+	}
+
+	opA := pgcat.Op{Name: "c", Left: "a b", Right: "d", Ret: "text", Proc: "p"}
+	opB := pgcat.Op{Name: "b c", Left: "a", Right: "d", Ret: "text", Proc: "p"}
+	if opA.Sig() != opB.Sig() {
+		t.Fatalf("test premise: %q != %q", opA.Sig(), opB.Sig())
+	}
+	mo := pgcat.Merge(
+		&pgcat.Ledger{Versions: []int{16}, Ops: []pgcat.Op{opA}},
+		&pgcat.Ledger{Versions: []int{18}, Ops: []pgcat.Op{opB}},
+	)
+	if len(mo.Ops) != 2 {
+		t.Fatalf("operators %q merged into %d entries: %+v", opA.Sig(), len(mo.Ops), mo.Ops)
+	}
+
+	castA := pgcat.Cast{From: "a->b", To: "c", Context: "e"}
+	castB := pgcat.Cast{From: "a", To: "b->c", Context: "e"}
+	if castA.Sig() != castB.Sig() {
+		t.Fatalf("test premise: %q != %q", castA.Sig(), castB.Sig())
+	}
+	mc := pgcat.Merge(
+		&pgcat.Ledger{Versions: []int{16}, Casts: []pgcat.Cast{castA}},
+		&pgcat.Ledger{Versions: []int{18}, Casts: []pgcat.Cast{castB}},
+	)
+	if len(mc.Casts) != 2 {
+		t.Fatalf("casts %q merged into %d entries: %+v", castA.Sig(), len(mc.Casts), mc.Casts)
+	}
+}
+
+// shapeKey encodes its list counts as length-prefixed fields, so a count
+// cannot merge into the next field's length: one argument of length 23 and
+// twelve arguments (the first of length 3) stay different shapes in Diff.
+func TestDiffShapeKeyCountsArePrefixedFields(t *testing.T) {
+	a := pgcat.Fn{Name: "f", Kind: "f", Args: []string{strings.Repeat("x", 23)}, Ret: "int4", Volatility: "i"}
+	argsB := []string{"xxx"}
+	for len(argsB) < 12 {
+		argsB = append(argsB, "")
+	}
+	b := pgcat.Fn{Name: "f", Kind: "f", Args: argsB, Ret: "int4", Volatility: "i"}
+	got := pgcat.Diff(&pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{a}},
+		&pgcat.Ledger{Versions: []int{18}, Funcs: []pgcat.Fn{b}})
+	for _, want := range []string{"Functions added (1)", "Functions removed (1)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("different argument counts collided, missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// The committed pgcat.json merges to itself: the stricter merge identity
+// (now including ArgNames and Defaults) must not split it — on the real
+// ledger the entries whose ArgNames differ already differ in OUT columns,
+// so they were already separate entries. (Normalize may order
+// same-signature entries differently than an older mergeKey did; both
+// sides here are marshaled with the current code, and the ledger on disk
+// is kept in that normalized order.)
 func TestMergeCurrentLedgerIsIdempotent(t *testing.T) {
 	data, err := os.ReadFile("../../pgcat.json")
 	if err != nil {

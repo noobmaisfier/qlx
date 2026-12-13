@@ -35,3 +35,16 @@ func TestHighlightMaxWordsOneIsEmittedVerbatim(t *testing.T) {
 		t.Errorf("options = %q: MaxWords=2 keeps its valid pair", got)
 	}
 }
+
+// A negative MaxWords is emitted verbatim, like MaxWords=1: dropping it
+// would silently widen the excerpt to the 35-word default, while the
+// server refuses the negative value the caller asked for.
+func TestHighlightNegativeMaxWordsEmittedVerbatim(t *testing.T) {
+	if got := (Highlight{MaxWords: -1}).options(); !strings.Contains(got, "MaxWords=-1") || strings.Contains(got, "MinWords") {
+		t.Errorf("options = %q: MaxWords=-1 must be emitted verbatim, with no auto MinWords", got)
+	}
+	got := Highlight{MaxWords: -5, MinWords: 2}.options()
+	if !strings.Contains(got, "MaxWords=-5") || !strings.Contains(got, "MinWords=2") {
+		t.Errorf("options = %q: a negative MaxWords with an explicit pair is emitted as-is (and refused by the server)", got)
+	}
+}

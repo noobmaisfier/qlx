@@ -3270,8 +3270,13 @@ func PgReadBinaryFileText(a1 qlx.Operand[string]) qlx.Expr[[]byte] {
 }
 
 // PgReadBinaryFileTextBool calls pg_catalog.pg_read_binary_file(text, bool). VOLATILE.
-func PgReadBinaryFileTextBool(a1 qlx.Operand[string], a2 qlx.Operand[bool]) qlx.Expr[[]byte] {
-	return qlx.FuncCall[[]byte]("pg_catalog", "pg_read_binary_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgBool))
+func PgReadBinaryFileTextBool(a1 qlx.Operand[string], a2 qlx.Operand[bool]) qlx.Expr[qt.Null[[]byte]] {
+	return qlx.FuncCall[qt.Null[[]byte]]("pg_catalog", "pg_read_binary_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgBool))
+}
+
+// PgReadBinaryFileTextBoolN calls pg_catalog.pg_read_binary_file(text, bool). VOLATILE. Arguments may be NULL; the result is NULL if any is.
+func PgReadBinaryFileTextBoolN(a1 qlx.Operand[qt.Null[string]], a2 qlx.Operand[qt.Null[bool]]) qlx.Expr[qt.Null[[]byte]] {
+	return qlx.FuncCall[qt.Null[[]byte]]("pg_catalog", "pg_read_binary_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgBool))
 }
 
 // PgReadBinaryFileTextInt8Int8 calls pg_catalog.pg_read_binary_file(text, int8, int8). VOLATILE.
@@ -3280,8 +3285,13 @@ func PgReadBinaryFileTextInt8Int8(a1 qlx.Operand[string], a2 qlx.Operand[int64],
 }
 
 // PgReadBinaryFileTextInt8Int8Bool calls pg_catalog.pg_read_binary_file(text, int8, int8, bool). VOLATILE.
-func PgReadBinaryFileTextInt8Int8Bool(a1 qlx.Operand[string], a2 qlx.Operand[int64], a3 qlx.Operand[int64], a4 qlx.Operand[bool]) qlx.Expr[[]byte] {
-	return qlx.FuncCall[[]byte]("pg_catalog", "pg_read_binary_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgInt8), qlx.ArgT(a3, pgInt8), qlx.ArgT(a4, pgBool))
+func PgReadBinaryFileTextInt8Int8Bool(a1 qlx.Operand[string], a2 qlx.Operand[int64], a3 qlx.Operand[int64], a4 qlx.Operand[bool]) qlx.Expr[qt.Null[[]byte]] {
+	return qlx.FuncCall[qt.Null[[]byte]]("pg_catalog", "pg_read_binary_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgInt8), qlx.ArgT(a3, pgInt8), qlx.ArgT(a4, pgBool))
+}
+
+// PgReadBinaryFileTextInt8Int8BoolN calls pg_catalog.pg_read_binary_file(text, int8, int8, bool). VOLATILE. Arguments may be NULL; the result is NULL if any is.
+func PgReadBinaryFileTextInt8Int8BoolN(a1 qlx.Operand[qt.Null[string]], a2 qlx.Operand[qt.Null[int64]], a3 qlx.Operand[qt.Null[int64]], a4 qlx.Operand[qt.Null[bool]]) qlx.Expr[qt.Null[[]byte]] {
+	return qlx.FuncCall[qt.Null[[]byte]]("pg_catalog", "pg_read_binary_file", qlx.ArgT(a1, pgText), qlx.ArgT(a2, pgInt8), qlx.ArgT(a3, pgInt8), qlx.ArgT(a4, pgBool))
 }
 
 // PgReadFileOld calls pg_catalog.pg_read_file_old(text, int8, int8). Removed in PostgreSQL 17. VOLATILE.

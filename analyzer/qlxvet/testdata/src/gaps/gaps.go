@@ -4,6 +4,7 @@ import (
 	q "github.com/noobmaisfier/qlx"
 	. "github.com/noobmaisfier/qlx/fixture"
 	"github.com/noobmaisfier/qlx/qt"
+	"testdata/src/repo"
 )
 
 func use(...any) {}
@@ -102,7 +103,7 @@ func windows() {
 	use(q.DeleteFrom(Users).Where(Users.ID.Eq(1)).Returning(q.RowNumber().Over(w.Spec())))                                                      // want `V019 window function in RETURNING`
 	use(q.Select(q.CountAll().Filter(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc())).Eq(1))).From(Users))                                // want `V019 window function in FILTER`
 	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.ToX(q.RowNumber().Over(w.Spec())))) // want `V019 window function in THENUPDATE`
-	use(q.Select(Users.ID).From(Users).DistinctOn(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))))                                      // fine
+	use(q.Select(Users.ID).From(Users).DistinctOn(q.RowNumber().Over(q.Window().OrderBy(Users.ID.Asc()))))                                      // fine at the default targets (18,19): PG18 allows windows in DISTINCT ON; below 18, V009 (see distinctwin)
 	use(q.Select(Users.ID).From(Users).DistinctOn(Users.ID))                                                                                    // fine
 }
 
@@ -112,7 +113,7 @@ func targets() {
 	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Orders.ID).DoNothing())                    // want `V026 conflict column Orders.ID belongs to Orders` `V006 column Orders.ID`
 	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoUpdate(Orders.Total.To(1))) // want `V026 DoUpdate assigns Orders.Total` `V006 column Orders.Total`
 	use(q.Update(Users).Set(Orders.Total.To(1)).Where(Users.ID.Eq(1)))                                     // want `V026 Set assigns Orders.Total` `V006`
-	use(q.InsertInto(Users).Row(Orders.Status.To("x")))                                                    // want `V026 Row assigns Orders.Status` `V006 column Orders.Status`
+	use(q.InsertInto(Users).Row(Orders.Status.To("x")))                                                    // want `V026 Row assigns Orders.Status`
 	u := Users.As("u")
 	use(q.Update(u).Set(u.Email.To("x")).Where(u.ID.Eq(1)))                     // fine: the alias is the target
 	use(q.Update(Users.As("u")).Set(u.Email.To("x")).Where(u.ID.Eq(1)))         // fine: the same alias spelled inline
@@ -123,18 +124,59 @@ func targets() {
 	// Values rows are assignments for the INSERT target: a RowValues naming
 	// another table's column is a foreign target (V026), not an INSERT into
 	// that other table (the old V008 message named orders).
-	use(q.InsertInto(Users).Values(q.RowValues(Orders.Total.To(1))))  // want `V026 Values assigns Orders.Total` `V006 column Orders.Total`
+	use(q.InsertInto(Users).Values(q.RowValues(Orders.Total.To(1))))  // want `V026 Values assigns Orders.Total`
 	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a")))) // fine
+	// A RowValues held in a variable and used in Values is followed for
+	// V026/V008 against the INSERT target, and never guessed standalone.
+	foreignRow := q.RowValues(Orders.Total.To(1)) // want `V026 Values assigns Orders.Total`
+	use(q.InsertInto(Users).Values(foreignRow))
+	missingRow := q.RowValues(Users.Tier.To("x")) // want `V008 INSERT INTO users does not set required column\(s\) email`
+	use(q.InsertInto(Users).Values(missingRow))
+	okRow := q.RowValues(Users.Email.To("a"))
+	use(q.InsertInto(Users).Values(okRow)) // fine
 }
 
 // The scope of INSERT and MERGE clauses: the target table (and MERGE's USING
 // source), not whatever table a clause happens to name.
 func scopes() {
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).Returning(Users.ID))                                              // fine
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).Returning(Orders.ID))                                             // want `V006 column Orders.ID`
-	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.To(1)))    // fine
-	use(q.Merge(Users).Using(Orders).On(Accounts.ID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.To(1)))      // want `V006 column Accounts.ID`
-	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Accounts.Balance.To(1))) // want `V006 column Accounts.Balance` `V026 ThenUpdate assigns Accounts.Balance`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).Returning(Users.ID))  // fine
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).Returning(Orders.ID)) // want `V006 column Orders.ID`
+	// A subquery in DoUpdate may correlate with the INSERT target: it is
+	// judged in the target's scope, not again with the outer scope alone.
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoUpdateWhere(q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID))), Users.Tier.To("x"))) // fine
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.To(1)))                                                                            // fine
+	use(q.Merge(Users).Using(Orders).On(Accounts.ID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.To(1)))                                                                              // want `V006 column Accounts.ID`
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Accounts.Balance.To(1)))                                                                         // want `V026 ThenUpdate assigns Accounts.Balance`
+	// Each WHEN sees only its own side(s): conditions and assignment
+	// values are judged there, receivers by V026.
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatched(Users.ID.Eq(1)).ThenInsert(Users.Email.To("a"), Users.Tier.ToX(Orders.Status))) // want `V006 column Users.ID`
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatched().ThenInsert(Users.Balance.ToX(Users.Balance)))                                 // want `V006 column Users.Balance`
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatched().ThenInsert(Users.Email.ToX(Orders.Status)))                                   // fine: source value, target receiver
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatchedBySource().ThenUpdate(Users.Balance.ToX(Orders.Total)))                          // want `V006 column Orders.Total`
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.ToX(Orders.Total)))                                     // fine: MATCHED sees both sides
+	// INSERT row values cannot see the target table.
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Balance.ToX(Users.Balance))) // want `V006 column Users.Balance`
+	// A MERGE handed straight to a caller is still one chain: correlated
+	// subqueries in On see target and source, as the renderer renders them.
+	use(q.Merge(Users).Using(Orders).On(q.Exists(q.Select(Accounts.ID).From(Accounts).Where(Accounts.ID.EqX(Orders.UserID)))).WhenMatched().ThenUpdate(Users.Balance.To(1))) // fine
+	// Without Using the statement is already invalid (V012), but its
+	// ThenInsert values are still judged: no source is in scope.
+	use(q.Merge(Users).On(Users.ID.Eq(1)).WhenNotMatched().ThenInsert(Users.Email.To("a"), Users.Balance.ToX(Accounts.Balance))) // want `V012 MERGE needs Using` `V006 column Accounts.Balance`
+	// A RowValues variable's values are judged at the Values site too
+	// (the diagnostic lands on the offending selector at its definition).
+	rv := q.RowValues(Users.Email.To("a"), Users.Balance.ToX(Users.Balance)) // want `V006 column Users.Balance`
+	use(q.InsertInto(Users).Values(rv))                                      // fine
+	// A typedName argument is name-only, never a scope reference: the
+	// Users.Email handle in ArrayFromQuery names the subquery's output.
+	use(q.Select(Orders.ID, q.ArrayFromQuery(q.Select(Users.Email).From(Users), Users.Email)).From(Orders)) // fine
+	// A CTE body sees only the outer scope, not the host FROM.
+	use(q.Select(Accounts.ID).With(q.NewCTE("c", q.Select(Accounts.ID).From(Accounts).Where(Accounts.ID.EqX(Orders.ID)))).From(Accounts)) // want `V006 column Orders.ID`
+	// A second Using replaces the source (the renderer keeps the last).
+	use(q.Merge(Users).Using(Orders).Using(Accounts).On(Accounts.ID.EqX(Users.ID)).WhenNotMatched().ThenInsert(Users.Email.ToX(Orders.Status))) // want `V006 column Orders.Status`
+	// Chunks rows are INSERT row values: judged in the outer scope, and
+	// their assignment receivers by V026 like Row/Values.
+	use(q.InsertInto(Users).Chunks([]q.RowAssigner{q.RowValues(Users.Email.To("a"), Users.Balance.ToX(Users.Balance))}, 10)) // want `V006 column Users.Balance`
+	use(q.InsertInto(Users).Chunks([]q.RowAssigner{q.RowValues(Users.Email.To("a"), Orders.Total.To(1))}, 10))               // want `V026 Chunks assigns Orders.Total`
 }
 
 // A table passed in as a parameter, or copied into a local, may be the
@@ -178,15 +220,30 @@ func helperFuncLit() func() q.Statement {
 
 func helperSelectBase() q.SelectQuery { return q.Select(Users.ID).From(Users) }
 
+func genericSelect[T any](v T) q.SelectQuery { return q.Select(Users.ID).From(Users) }
+
+func genericPair[A, B any](a A, b B) q.SelectQuery { return q.Select(Users.Email).From(Users) }
+
 func helperRooted() {
 	use(helperSelectBase().Where(Orders.ID.Eq(1))) // want `V006 column Orders.ID`
 	use(helperSelectBase().Where(Users.ID.Eq(1)))  // fine
 	use(helperSelectBase().Limit(1).FetchFirst(1)) // want `V013 Limit and FetchFirst cannot be combined`
 	use(helperUpdate())                            // want `V002 UPDATE chain has neither Where nor All`
+	// A generic helper is followed through its explicit instantiation.
+	use(genericSelect[int](1).Where(Orders.ID.Eq(1)))            // want `V006 column Orders.ID`
+	use(genericSelect[int](1).Where(Users.ID.Eq(1)))             // fine
+	use(genericPair[int, string](1, "x").Where(Orders.ID.Eq(1))) // want `V006 column Orders.ID`
 
 	sel := q.Select(Users.ID).From(Users)
 	use(sel.Where(Orders.ID.Eq(1))) // want `V006 column Orders.ID`
 	use(sel.Where(Users.ID.Eq(1)))  // fine
+}
+
+// A chain whose head is a parameter or another package's helper: the head's
+// tables are invisible, so a subquery correlating with them is not judged.
+func paramRooted(sel q.SelectQuery) {
+	use(sel.Where(q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID)))))                // fine: Users may be the invisible head's table
+	use(repo.ActiveUsers().Where(q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID))))) // fine: same, through a cross-package helper
 }
 
 // ---- ToIf and ToOrDefault ----
@@ -194,15 +251,19 @@ func helperRooted() {
 func optionalAssignments() {
 	var tier qt.Opt[string]
 	var nick qt.Opt[qt.Null[string]]
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier), Users.Nickname.ToIf(nick)))                                    // fine
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToOrDefault(tier)))                                                        // fine
-	use(q.InsertInto(Users).Row(Users.Email.ToIf(qt.Of("a")), Users.Tier.To("x")))                                                         // want `V008 INSERT INTO users sets required column email with ToIf`
-	use(q.InsertInto(Users).Row(Users.Email.ToOrDefault(qt.Of("a"))))                                                                      // want `V008 INSERT INTO users sets required column email with ToOrDefault`
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier), Users.Tier.To("y")))                                           // fine: the ToIf may be dropped at run time, so no duplicate is certain
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier)).Row(Users.Email.To("b"), Users.Tier.ToIf(tier)))               // want `V013 ToIf can leave a column out of one row`
-	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToOrDefault(tier)).Row(Users.Email.To("b"), Users.Tier.ToOrDefault(tier))) // fine
-	use(q.Update(Users).Set(Users.Tier.ToIf(tier), Users.Nickname.ToIf(nick)).Where(Users.ID.Eq(1)))                                       // fine
-	use(q.Update(Users).Set(Users.Tier.ToIf(tier), Users.Tier.To("z")).Where(Users.ID.Eq(1)))                                              // fine: conditional, see above
-	use(q.Update(Users).Set(Orders.Status.ToIf(qt.Of("x"))).Where(Users.ID.Eq(1)))                                                         // want `V026 Set assigns Orders.Status` `V006`
-	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoUpdate(Users.Tier.ToIf(tier)))                              // fine
+	var emailOpt qt.Opt[string]
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier), Users.Nickname.ToIf(nick)))                                       // fine
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToOrDefault(tier)))                                                           // fine
+	use(q.InsertInto(Users).Row(Users.Email.ToIf(qt.Of("a")), Users.Tier.To("x")))                                                            // fine: qt.Of is certainly set, so the assignment is unconditional
+	use(q.InsertInto(Users).Row(Users.Email.ToOrDefault(qt.Of("a"))))                                                                         // fine: qt.Of is certainly set, so no DEFAULT is written
+	use(q.InsertInto(Users).Row(Users.Email.ToIf(emailOpt)))                                                                                  // want `V008 INSERT INTO users sets required column email with ToIf`
+	use(q.InsertInto(Users).Row(Users.Email.ToOrDefault(emailOpt)))                                                                           // want `V008 INSERT INTO users sets required column email with ToOrDefault`
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier), Users.Tier.To("y")))                                              // fine: the ToIf may be dropped at run time, so no duplicate is certain
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(tier)).Row(Users.Email.To("b"), Users.Tier.ToIf(tier)))                  // want `V013 ToIf can leave a column out of one row`
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToIf(qt.Of("pro"))).Row(Users.Email.To("b"), Users.Tier.ToIf(qt.Of("gold")))) // fine: qt.Of is certainly set in every row
+	use(q.InsertInto(Users).Row(Users.Email.To("a"), Users.Tier.ToOrDefault(tier)).Row(Users.Email.To("b"), Users.Tier.ToOrDefault(tier)))    // fine
+	use(q.Update(Users).Set(Users.Tier.ToIf(tier), Users.Nickname.ToIf(nick)).Where(Users.ID.Eq(1)))                                          // fine
+	use(q.Update(Users).Set(Users.Tier.ToIf(tier), Users.Tier.To("z")).Where(Users.ID.Eq(1)))                                                 // fine: conditional, see above
+	use(q.Update(Users).Set(Orders.Status.ToIf(qt.Of("x"))).Where(Users.ID.Eq(1)))                                                            // want `V026 Set assigns Orders.Status` `V006`
+	use(q.InsertInto(Users).Row(Users.Email.To("a")).OnConflict(Users.Email).DoUpdate(Users.Tier.ToIf(tier)))                                 // fine
 }

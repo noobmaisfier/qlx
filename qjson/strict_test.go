@@ -336,3 +336,51 @@ func TestStrictAnonymousUnexportedWithTag(t *testing.T) {
 		t.Fatalf("untagged embedded unexported struct is flattened: %v", err)
 	}
 }
+
+// A nil *inner embed of an unexported type cannot be set by encoding/json,
+// so a valid body naming its promoted fields used to fail as
+// invalid_json. Strict DecodeInto allocates the embed first: the valid
+// body decodes, and an unknown key nested inside a wrapper in the embed
+// is still unknown_field (from the nested check), not invalid_json.
+func TestStrictUnexportedPointerEmbed(t *testing.T) {
+	type inner struct {
+		A int                `json:"a"`
+		S qt.JSONB[settings] `json:"s"`
+	}
+	type DTO struct {
+		*inner
+		B int `json:"b"`
+	}
+	v, err := qjson.Decode[DTO](strings.NewReader(`{"a":1,"s":{"theme":"x"},"b":2}`))
+	if err != nil {
+		t.Fatalf("a valid body for a *unexported embed DTO must decode: %v", err)
+	}
+	if v.inner == nil || v.A != 1 || v.B != 2 || v.S.V.Theme != "x" {
+		t.Errorf("decoded wrongly: %+v (inner %+v)", v, v.inner)
+	}
+	_, err = qjson.Decode[DTO](strings.NewReader(`{"a":1,"s":{"typo":1}}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "s.typo" {
+		t.Fatalf("an unknown nested key must stay unknown_field at s.typo, got %v", err)
+	}
+	// A plain nested struct inside the embed: valid decodes, unknown
+	// keys are refused by the decoder as unknown_field.
+	type plainInner struct {
+		A int      `json:"a"`
+		N settings `json:"n"`
+	}
+	type plainDTO struct {
+		*plainInner
+	}
+	pv, err := qjson.Decode[plainDTO](strings.NewReader(`{"a":3,"n":{"theme":"y"}}`))
+	if err != nil {
+		t.Fatalf("a valid plain *unexported embed body must decode: %v", err)
+	}
+	if pv.plainInner == nil || pv.A != 3 || pv.N.Theme != "y" {
+		t.Errorf("decoded wrongly: %+v (inner %+v)", pv, pv.plainInner)
+	}
+	_, err = qjson.Decode[plainDTO](strings.NewReader(`{"a":3,"n":{"bad":1}}`))
+	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField {
+		t.Fatalf("an unknown key in a plain nested struct must be unknown_field, got %v", err)
+	}
+}

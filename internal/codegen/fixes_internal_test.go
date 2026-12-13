@@ -9,8 +9,8 @@ import (
 	"github.com/noobmaisfier/qlx/internal/catalog"
 )
 
-// splitImport: versioned paths, version segments, and []/map prefixes.
-func TestSplitImportFixes(t *testing.T) {
+// heuristicSplitLeaf: versioned paths, version segments, and []/map prefixes.
+func TestHeuristicSplitLeafFixes(t *testing.T) {
 	for in, want := range map[string][2]string{
 		"gopkg.in/yaml.v3.Node":                      {"gopkg.in/yaml.v3", "yaml.Node"},
 		"github.com/google/uuid/v2.UUID":             {"github.com/google/uuid/v2", "uuid.UUID"},
@@ -34,9 +34,9 @@ func TestSplitImportFixes(t *testing.T) {
 		"gopkg.in/yaml.v3":      {"", "gopkg.in/yaml.v3"},
 		"example.com/app/v2":    {"", "example.com/app/v2"},
 	} {
-		path, expr := splitImport(in)
+		path, expr := heuristicSplitLeaf(in)
 		if path != want[0] || expr != want[1] {
-			t.Errorf("splitImport(%q) = (%q, %q), want (%q, %q)", in, path, expr, want[0], want[1])
+			t.Errorf("heuristicSplitLeaf(%q) = (%q, %q), want (%q, %q)", in, path, expr, want[0], want[1])
 		}
 	}
 }
@@ -170,11 +170,13 @@ func TestFKMethodNameCollisionWithField(t *testing.T) {
 }
 
 // Fingerprint version gate: older lock formats (v1, a pre-versioning lock
-// marked by ParseLock, and v2, which predates enum labels in the hash) are
-// refused with a regenerate message — generating with the current SQL would
-// emit an unverifiable Spec — a newer version is refused as too new, and
-// versions 0 (hand-built schemas, as in existing tests) and the current
-// version proceed with the current FingerprintSQL.
+// marked by ParseLock; v2, which predates enum labels; v3, which predates
+// the full type graph; v4, which predates composite attributes, INCLUDE
+// columns and the conperiod alignment) are refused with a regenerate
+// message — generating with the current SQL would emit an unverifiable
+// Spec — a newer version is refused as too new, and versions 0 (hand-built
+// schemas, as in existing tests) and the current version proceed with the
+// current FingerprintSQL.
 func TestGenerateFingerprintVersioning(t *testing.T) {
 	mk := func(v int) *catalog.Schema {
 		s := fkSchema(nil, catalog.Column{})
@@ -192,7 +194,7 @@ func TestGenerateFingerprintVersioning(t *testing.T) {
 			t.Errorf("version %d: register.go does not embed the current fingerprint SQL", v)
 		}
 	}
-	for _, v := range []int{1, 2} {
+	for _, v := range []int{1, 2, 3, 4} {
 		_, err := Generate(mk(v), cfg)
 		if err == nil || !strings.Contains(err.Error(), "fingerprint format v"+strconv.Itoa(v)) || !strings.Contains(err.Error(), "regenerate") {
 			t.Errorf("version %d: Generate error = %v, want a v%d/regenerate refusal", v, err, v)
@@ -210,7 +212,7 @@ func TestGenerateFingerprintVersioning(t *testing.T) {
 }
 
 // Names applies the same fingerprint version gate as Generate: older
-// formats (v1, v2), negative and too-new schemas are refused, while
+// formats (v1–v4), negative and too-new schemas are refused, while
 // hand-built v0 and the current version replay the naming decisions.
 func TestNamesFingerprintVersioning(t *testing.T) {
 	mk := func(v int) *catalog.Schema {
@@ -234,6 +236,8 @@ func TestNamesFingerprintVersioning(t *testing.T) {
 	}{
 		{1, []string{"fingerprint format v1", "regenerate"}},
 		{2, []string{"fingerprint format v2", "regenerate"}},
+		{3, []string{"fingerprint format v3", "regenerate"}},
+		{4, []string{"fingerprint format v4", "regenerate"}},
 		{catalog.FingerprintVersionCurrent + 1, []string{"v" + strconv.Itoa(catalog.FingerprintVersionCurrent+1), "newer than this generator"}},
 		{-1, []string{"v-1", "invalid", "regenerate"}},
 	} {
@@ -383,7 +387,7 @@ func setOf(names ...string) map[string]bool {
 	return out
 }
 
-// resolveTypeRef with a resolver: versioned paths use the resolver's
+// resolveTypeRefQ with a resolver: versioned paths use the resolver's
 // actual package name, a type literally named v2 resolves in its real
 // package (the longer "example.com/pkg.v2" import does not exist), a
 // package literally named v2 keeps its name, and every leaf of a map or
@@ -513,9 +517,9 @@ func TestResolveTypeRefWithResolver(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &mapper{resolvePkg: fakeResolver(tc.entries)}
-			expr, imports, ok := m.resolveTypeRef(tc.in)
+			expr, imports, _, ok := m.resolveTypeRefQ(tc.in)
 			if !ok || expr != tc.wantExpr || !slices.Equal(imports, tc.wantImports) {
-				t.Errorf("resolveTypeRef(%q) = (%q, %v, %v), want (%q, %v, true)", tc.in, expr, imports, ok, tc.wantExpr, tc.wantImports)
+				t.Errorf("resolveTypeRefQ(%q) = (%q, %v, %v), want (%q, %v, true)", tc.in, expr, imports, ok, tc.wantExpr, tc.wantImports)
 			}
 		})
 	}
@@ -542,15 +546,15 @@ func TestResolveTypeRefHeuristicMultiLeaf(t *testing.T) {
 		"[16]byte":                          {"[16]byte", nil},
 		"string":                            {"string", nil},
 	} {
-		expr, imports, ok := m.resolveTypeRef(in)
+		expr, imports, _, ok := m.resolveTypeRefQ(in)
 		if !ok || expr != want.expr || !slices.Equal(imports, want.imports) {
-			t.Errorf("resolveTypeRef(%q) = (%q, %v, %v), want (%q, %v, true)", in, expr, imports, ok, want.expr, want.imports)
+			t.Errorf("resolveTypeRefQ(%q) = (%q, %v, %v), want (%q, %v, true)", in, expr, imports, ok, want.expr, want.imports)
 		}
 	}
 	// A malformed ref does not parse: callers fall back to the raw string.
 	for _, in := range []string{"map[", "[]", "example.com/bar.Pair[", ""} {
-		if _, _, ok := m.resolveTypeRef(in); ok {
-			t.Errorf("resolveTypeRef(%q) ok = true, want false", in)
+		if _, _, _, ok := m.resolveTypeRefQ(in); ok {
+			t.Errorf("resolveTypeRefQ(%q) ok = true, want false", in)
 		}
 	}
 }
@@ -1000,5 +1004,57 @@ func TestNamesRefusesFKMethodCollisions(t *testing.T) {
 	}
 	if _, err := Names(ok, cfg); err != nil {
 		t.Errorf("Names on a plain FK: %v", err)
+	}
+}
+
+// scalarType follows domain bases and array elements: a function returning
+// a domain over a composite, or a set of an array of composites, has no
+// scalar wrapper and is skipped, while a domain over int and a set of
+// int[] still wrap.
+func TestFuncDomainAndArrayOfCompositeReturnIsSkipped(t *testing.T) {
+	s := &catalog.Schema{
+		Version: 180000,
+		Types: []catalog.Type{
+			{OID: 23, Schema: "pg_catalog", Name: "int4", Kind: "b"},
+			{OID: 9001, Schema: "public", Name: "pair", Kind: "c"},
+			{OID: 9002, Schema: "public", Name: "pairdom", Kind: "d", Base: 9001},
+			{OID: 9003, Schema: "public", Name: "_pair", Kind: "b", Category: "A", Elem: 9001},
+			{OID: 9004, Schema: "public", Name: "intdom", Kind: "d", Base: 23},
+			{OID: 9005, Schema: "pg_catalog", Name: "_int4", Kind: "b", Category: "A", Elem: 23},
+			{OID: 9006, Schema: "public", Name: "_pairdom", Kind: "b", Category: "A", Elem: 9002},
+		},
+		Funcs: []catalog.Func{
+			{Schema: "public", Name: "dom_fn", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 9002, Volatility: "v"},
+			{Schema: "public", Name: "arr_fn", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 9003, ReturnsSet: true, Volatility: "v"},
+			{Schema: "public", Name: "domarr_fn", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 9006, ReturnsSet: true, Volatility: "v"},
+			{Schema: "public", Name: "ok_dom", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 9004, Volatility: "v"},
+			{Schema: "public", Name: "ok_arrset", Kind: "f", ArgTypes: []uint32{23}, ArgNames: []string{"x"}, ReturnType: 9005, ReturnsSet: true, Volatility: "v"},
+		},
+	}
+	res, err := Generate(s, Config{Package: "db", Schemas: []string{"public"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(res.Files["functions.go"])
+	for _, want := range []string{"func OkDom(", "func OkArrset("} {
+		if !strings.Contains(src, want) {
+			t.Errorf("functions.go lacks %q:\n%s", want, src)
+		}
+	}
+	for _, bad := range []string{"func DomFn(", "func ArrFn(", "func DomarrFn("} {
+		if strings.Contains(src, bad) {
+			t.Errorf("functions.go wrongly wraps %q:\n%s", bad, src)
+		}
+	}
+	joined := strings.Join(res.Skipped, "\n")
+	for _, want := range []string{"public.dom_fn", "non-scalar type", "public.pairdom", "public.arr_fn", "returns a set of a composite", "public.domarr_fn"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("Skipped lacks %q:\n%v", want, res.Skipped)
+		}
+	}
+	for _, notSkipped := range []string{"ok_dom", "ok_arrset"} {
+		if strings.Contains(joined, notSkipped) {
+			t.Errorf("%s must not be skipped:\n%v", notSkipped, res.Skipped)
+		}
 	}
 }

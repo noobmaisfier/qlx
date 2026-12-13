@@ -325,6 +325,53 @@ func TestOptUnmarshalText(t *testing.T) {
 	}
 }
 
+// Scanning the JSON null document into a typed JSONB zeroes it: encoding/json
+// ignores null for a struct/scalar, which would otherwise leak the fields the
+// receiver already held. The raw form keeps "null" as its document.
+func TestJSONBScanNullZeroesTyped(t *testing.T) {
+	type settings struct {
+		Theme string `json:"theme"`
+		Level int    `json:"level"`
+	}
+	j := qt.JSONOf(settings{Theme: "dark", Level: 3})
+	if err := j.Scan("null"); err != nil {
+		t.Fatal(err)
+	}
+	if j.V != (settings{}) {
+		t.Errorf("JSONB[settings].Scan(\"null\") = %+v, want zero", j.V)
+	}
+	j = qt.JSONOf(settings{Theme: "dark", Level: 3})
+	if err := j.Scan([]byte(" null ")); err != nil || j.V != (settings{}) {
+		t.Errorf("JSONB[settings].Scan([]byte(\" null \")) = %+v %v, want zero", j.V, err)
+	}
+	// A non-null document still decodes over the old value.
+	j = qt.JSONOf(settings{Theme: "dark", Level: 3})
+	if err := j.Scan(`{"theme":"light"}`); err != nil || j.V.Theme != "light" {
+		t.Errorf("JSONB[settings].Scan(object) = %+v %v", j.V, err)
+	}
+	// Scalars and slices are zeroed too (json.Unmarshal would leave an int).
+	n := qt.JSONOf(42)
+	if err := n.Scan("null"); err != nil || n.V != 0 {
+		t.Errorf("JSONB[int].Scan(\"null\") = %+v %v, want 0", n.V, err)
+	}
+	// RawJSON keeps "null" as the document text, unchanged.
+	var r qt.RawJSON
+	if err := r.Scan("null"); err != nil || string(r.V) != "null" {
+		t.Errorf("RawJSON.Scan(\"null\") = %q %v, want the null document", r.V, err)
+	}
+	// A type with its own UnmarshalJSON keeps its null meaning: zeroing
+	// would erase it (Range becomes Null, Opt[Null[T]] set-to-NULL).
+	one := 5
+	rj := qt.JSONOf(qt.Range[int]{Lower: &one, LowerInc: true})
+	if err := rj.Scan("null"); err != nil || !rj.V.Null {
+		t.Errorf("JSONB[Range].Scan(\"null\") = %+v %v, want Null range", rj.V, err)
+	}
+	oj := qt.JSONOf(qt.OptSome(qt.Of(qt.None[int]())))
+	if err := oj.Scan("null"); err != nil || !oj.V.Set || oj.V.V.Valid {
+		t.Errorf("JSONB[Opt[Null[int]]].Scan(\"null\") = %+v %v, want set-to-NULL", oj.V, err)
+	}
+}
+
 // Scanning a copied JSONB must not overwrite the original's bytes: the
 // backing array is shared by a struct copy, so Scan installs a fresh slice.
 func TestJSONBScanDoesNotAliasCopies(t *testing.T) {

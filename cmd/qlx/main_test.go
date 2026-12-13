@@ -17,8 +17,10 @@ import (
 )
 
 // checkFingerprintVersion: an older-format lock (v1 legacy, v2 before enum
-// labels; and invalid/too-new versions) is refused with a regenerate
-// message; v0 and the current version proceed. No database is involved.
+// labels, v3 before the full type graph, v4 before composite attributes,
+// INCLUDE columns and the conperiod alignment; and invalid/too-new
+// versions) is refused with a regenerate message; v0 and the current
+// version proceed. No database is involved.
 func TestCheckFingerprintVersion(t *testing.T) {
 	for _, v := range []int{0, catalog.FingerprintVersionCurrent} {
 		if err := checkFingerprintVersion(&catalog.Schema{FingerprintVersion: v}); err != nil {
@@ -29,10 +31,12 @@ func TestCheckFingerprintVersion(t *testing.T) {
 		v    int
 		want string
 	}{
-		{1, "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"},
-		{2, "schema.lock uses fingerprint format v2; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"},
-		{3, "schema.lock uses fingerprint format v3; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"},
-		{5, "v5 is newer than this verify"},
+		{1, "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v6 (verify cannot compare across formats)"},
+		{2, "schema.lock uses fingerprint format v2; regenerate with `qlx gen` against your database or migrations to upgrade it to v6 (verify cannot compare across formats)"},
+		{3, "schema.lock uses fingerprint format v3; regenerate with `qlx gen` against your database or migrations to upgrade it to v6 (verify cannot compare across formats)"},
+		{4, "schema.lock uses fingerprint format v4; regenerate with `qlx gen` against your database or migrations to upgrade it to v6 (verify cannot compare across formats)"},
+		{5, "schema.lock uses fingerprint format v5; regenerate with `qlx gen` against your database or migrations to upgrade it to v6 (verify cannot compare across formats)"},
+		{7, "v7 is newer than this verify"},
 		{-1, "v-1 is invalid"},
 	}
 	for _, tc := range cases {
@@ -73,7 +77,7 @@ func TestVerifyRefusesV1LockWithoutDB(t *testing.T) {
 	t.Setenv("DATABASE_URL", f.DatabaseURL)
 	var out bytes.Buffer
 	err = cmdVerify(f, dir, &out)
-	want := "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v4 (verify cannot compare across formats)"
+	want := "schema.lock uses fingerprint format v1; regenerate with `qlx gen` against your database or migrations to upgrade it to v6 (verify cannot compare across formats)"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("cmdVerify error = %v, want containing %q", err, want)
 	}
@@ -107,7 +111,11 @@ func TestVerifyReportsDatabaseObjectsMissingFromLock(t *testing.T) {
 	}
 	t.Cleanup(srv.Close)
 	c := srv.Conn()
-	if err := c.Exec(`CREATE TABLE t1 (id int PRIMARY KEY)`); err != nil {
+	// t0 uses an empty enum: it has no pg_enum rows, so it reaches the
+	// lock only as a type — verify must not report it missing afterwards.
+	if err := c.Exec(`CREATE TABLE t1 (id int PRIMARY KEY);
+CREATE TYPE empty_used AS ENUM ();
+CREATE TABLE t0 (id int PRIMARY KEY, e empty_used)`); err != nil {
 		t.Fatal(err)
 	}
 	s, err := catalog.Load(c, []string{"public"})
@@ -138,6 +146,16 @@ CREATE FUNCTION extra_fn() RETURNS extra_mood LANGUAGE sql AS 'SELECT ''a''::ext
 	err = cmdVerify(f, dir, &out)
 	if err == nil || !strings.Contains(err.Error(), "public.extra_mood: not in schema.lock") {
 		t.Errorf("verify error = %v, want a public.extra_mood not-in-schema.lock entry", err)
+	}
+
+	// An orphan enum — present in a requested schema but used by no
+	// relation or function, so Load never reaches it — is drift too.
+	if err := c.Exec(`CREATE TYPE orphan_mood AS ENUM ('x', 'y')`); err != nil {
+		t.Fatal(err)
+	}
+	err = cmdVerify(f, dir, &out)
+	if err == nil || !strings.Contains(err.Error(), "public.orphan_mood: not in schema.lock") {
+		t.Errorf("verify error = %v, want a public.orphan_mood not-in-schema.lock entry", err)
 	}
 
 	// A table created after the lock.

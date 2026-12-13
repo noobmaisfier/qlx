@@ -171,6 +171,7 @@ func (c *ShapeCache) Resolve(d Dialect, s Statement, binds ...Binding) (string, 
 	b.slots = b.slots[:0]
 	b.h1, b.h2 = hashSeed1, hashSeed2
 	b.scopes, b.windows, b.noWindow, b.colHook, b.qualHook, b.aggDepth, b.sawAgg, b.winCall, b.inline = b.scopes[:0], nil, 0, nil, nil, 0, false, false, 0
+	b.distinctOn = 0
 	b.noAgg, b.excluded = 0, 0
 	s.render(b)
 	key := shapeKey{b.version, b.h1, b.h2}
@@ -364,8 +365,7 @@ func (b *builder) mixByte(c byte) {
 
 func (b *builder) mix(s string) {
 	h1, h2 := b.h1, b.h2
-	// Eight bytes per step: the byte-at-a-time chain is latency bound. A
-	// short tail is packed with its length so that "ab" and "ab\x00" differ.
+	// Eight bytes per step: the byte-at-a-time chain is latency bound.
 	for len(s) >= 8 {
 		w := binary.LittleEndian.Uint64([]byte(s[:8]))
 		h1 = (h1 ^ w) * prime1
@@ -419,4 +419,37 @@ func (b *builder) mixInt(n int) {
 	for ; i < len(buf); i++ {
 		b.mixByte(buf[i])
 	}
+}
+
+// mixPK mixes a primary-key column list into the shape hash. The PK never
+// appears in the SQL text, but checkGrouping's verdict depends on it (a
+// column is exempt when no PK is known, or covered when the grouped columns
+// include the PK), and checkGrouping is skipped in hash mode on the promise
+// that a cached shape already passed it. Without the PK in the hash, the
+// same SQL built over a table with no known PK would poison the cache for
+// the version with one (or the reverse). The marker, the count and a
+// separator before each name keep ["ab", "c"] apart from ["a", "bc"] and
+// both from no PK at all. Outside hash mode this is a no-op.
+func (b *builder) mixPK(pk []string) {
+	if !b.hash || len(pk) == 0 {
+		return
+	}
+	b.mix("\x00pk")
+	b.mixInt(len(pk))
+	for _, k := range pk {
+		b.mix("\x00")
+		b.mix(k)
+	}
+}
+
+// mixQualMeta is mixPK for a qualNode, adding its underlying column name:
+// the grouping check also matches a Ref against GROUP BY on that column,
+// which likewise never reaches the SQL text.
+func (b *builder) mixQualMeta(pk []string, col string) {
+	b.mixPK(pk)
+	if !b.hash || col == "" {
+		return
+	}
+	b.mix("\x00col")
+	b.mix(col)
 }

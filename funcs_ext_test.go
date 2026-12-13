@@ -293,6 +293,53 @@ func TestOperatorOperandsAreParenthesized(t *testing.T) {
 	}
 }
 
+// ArgT wraps its operand in a placeholderTyped, which renders a compound
+// inner bare. wrapIfCompound must look through that wrapper (and a version
+// gate, when present) or the operand of OPERATOR(...) binds wrongly:
+// "(a - 10 OPERATOR(...))" groups as a - (10 OPERATOR...) on the server.
+func TestOperatorArgTCompoundOperandIsParenthesized(t *testing.T) {
+	d := q.Dialect{Version: q.PG19}
+	cases := []struct {
+		name string
+		e    q.Expr[int64]
+		want string
+	}{
+		{
+			"ArgT compound left operand",
+			q.BinaryOp[int64]("pg_catalog", "-", q.ArgT(Users.Balance.Sub(10), q.PgInt8), q.ArgT(Users.Balance, q.PgInt8)),
+			`("users"."balance" - $1) OPERATOR("pg_catalog".-)`,
+		},
+		{
+			"ArgT compound right operand",
+			q.BinaryOp[int64]("pg_catalog", "-", q.ArgT(Users.Balance, q.PgInt8), q.ArgT(Users.Balance.Sub(10), q.PgInt8)),
+			`OPERATOR("pg_catalog".-) ("users"."balance" - $1)`,
+		},
+		{
+			"ArgP compound left operand",
+			q.BinaryOp[int64]("pg_catalog", "-", q.ArgP(Users.Balance.Sub(10)), q.Arg(Users.Balance)),
+			`("users"."balance" - $1) OPERATOR("pg_catalog".-)`,
+		},
+	}
+	for _, c := range cases {
+		sql, _, err := q.SQL(d, q.Select(c.e).From(Users))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !strings.Contains(sql, c.want) {
+			t.Errorf("%s:\n got %s\nwant …%s…", c.name, sql, c.want)
+		}
+	}
+	// A bare placeholder is unchanged: ArgT still casts it, with no parens.
+	st, err := q.Render(d, q.Select(q.BinaryOp[int64]("pg_catalog", "-", q.ArgT(q.NewParam[int64](), q.PgInt8), q.ArgT(Users.Balance, q.PgInt8))).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.SQL, `CAST($1 AS int8) OPERATOR("pg_catalog".-)`) {
+		t.Errorf("bare ArgT placeholder changed: %s", st.SQL)
+	}
+}
+
 // The parentheses are semantic, not cosmetic: PostgreSQL groups
 // $1 - $2 - $3 on the left, so 5 - (10 - 1) is only -4 when the operand is
 // wrapped.

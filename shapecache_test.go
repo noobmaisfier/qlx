@@ -211,6 +211,98 @@ func TestShapeCacheBoundedAndConcurrent(t *testing.T) {
 	}
 }
 
+// checkGrouping is skipped in hash mode, so everything its verdict depends
+// on beyond the SQL text (TableRef.PK for a plain column, pk/col for a Ref)
+// must be in the shape hash: the same SQL over a table whose PK is unknown
+// (check stands down) must not poison the cache for the same SQL over the
+// table with its PK known (check fails), nor the reverse.
+func TestShapeCacheGroupingPKMixing(t *testing.T) {
+	d := q.Dialect{Version: q.PG19}
+	mk := func(pk []string) q.Statement {
+		tr := q.TableRef{Schema: "public", Name: "users", PK: pk}
+		email := q.NewTextCol[string](tr, "email")
+		return q.Select(email, q.CountAll().As("n")).From(tr)
+	}
+
+	c := q.NewShapeCache(64)
+	// No PK known: the grouping check stands down and the shape caches.
+	if _, _, err := c.Resolve(d, mk(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Resolve(d, mk(nil)); err != nil { // a hit
+		t.Fatal(err)
+	}
+	hits := c.Stats().Hits
+	// Same SQL, PK known: email is neither grouped nor PK-covered.
+	if _, _, err := c.Resolve(d, mk([]string{"id"})); !errors.Is(err, q.ErrShape) {
+		t.Fatalf("with PK: want ErrShape, got %v", err)
+	}
+	if got := c.Stats().Hits; got != hits {
+		t.Fatalf("with PK was served from the no-PK entry: hits %d -> %d", hits, got)
+	}
+	// And the no-PK shape still hits its own entry afterwards.
+	if _, _, err := c.Resolve(d, mk(nil)); err != nil {
+		t.Fatalf("no PK after with-PK failure: %v", err)
+	}
+
+	// A Ref on a base table: grouped by the PK it passes only when the PK
+	// is known to the Ref, so the with-PK entry must not serve the
+	// without-PK statement either.
+	mkRef := func(pk []string) q.Statement {
+		tr := q.TableRef{Schema: "public", Name: "users", PK: pk}
+		email := q.NewTextCol[string](tr, "email")
+		id := q.NewNumCol[int64](tr, "id")
+		return q.Select(q.RefText(tr, email.As("email")), q.CountAll().As("n")).From(tr).GroupBy(id)
+	}
+	c2 := q.NewShapeCache(64)
+	if _, _, err := c2.Resolve(d, mkRef([]string{"id"})); err != nil {
+		t.Fatalf("ref with PK grouped by PK: %v", err)
+	}
+	if _, _, err := c2.Resolve(d, mkRef(nil)); !errors.Is(err, q.ErrShape) {
+		t.Fatalf("ref without PK: want ErrShape, got %v", err)
+	}
+
+	// The Ref's underlying column (col) also decides coverage while never
+	// reaching the SQL: grouping by Ref(email AS em) covers the plain
+	// email column, grouping by Ref(tier AS em) does not, over identical
+	// SQL and the same PK.
+	tr := q.TableRef{Schema: "public", Name: "users", PK: []string{"id"}}
+	email := q.NewTextCol[string](tr, "email")
+	tier := q.NewTextCol[string](tr, "tier")
+	groupedByRef := func(handle q.Named[string]) q.Statement {
+		return q.Select(email, q.CountAll().As("n")).From(tr).GroupBy(q.RefText(tr, handle))
+	}
+	c3 := q.NewShapeCache(64)
+	if _, _, err := c3.Resolve(d, groupedByRef(email.As("em"))); err != nil {
+		t.Fatalf("grouped by ref on email: %v", err)
+	}
+	if _, _, err := c3.Resolve(d, groupedByRef(tier.As("em"))); !errors.Is(err, q.ErrShape) {
+		t.Fatalf("grouped by ref on tier: want ErrShape, got %v", err)
+	}
+
+	// A wrapped GROUP BY column (transparent ArgT pin) renders the same
+	// SQL as the plain column and must judge the same: the wrapped form
+	// must neither pass nor poison the cache for the plain form.
+	tr2 := q.TableRef{Schema: "public", Name: "users", PK: []string{"id"}}
+	email2 := q.NewTextCol[string](tr2, "email")
+	tier2 := q.NewTextCol[string](tr2, "tier")
+	c4 := q.NewShapeCache(64)
+	wrapped := q.Select(email2, q.CountAll().As("n")).From(tr2).GroupBy(q.ArgT(tier2, q.PgText))
+	if _, _, err := c4.Resolve(d, wrapped); !errors.Is(err, q.ErrShape) {
+		t.Fatalf("wrapped group by tier: want ErrShape, got %v", err)
+	}
+	if _, _, err := c4.Resolve(d, q.Select(email2, q.CountAll().As("n")).From(tr2).GroupBy(tier2)); !errors.Is(err, q.ErrShape) {
+		t.Fatalf("plain group by tier after wrapped: want ErrShape, got %v", err)
+	}
+	// The wrapped valid form caches and the plain form hits the same SQL.
+	if _, _, err := c4.Resolve(d, q.Select(tier2, q.CountAll().As("n")).From(tr2).GroupBy(q.ArgT(tier2, q.PgText))); err != nil {
+		t.Fatalf("wrapped grouped by tier: %v", err)
+	}
+	if _, _, err := c4.Resolve(d, q.Select(tier2, q.CountAll().As("n")).From(tr2).GroupBy(tier2)); err != nil {
+		t.Fatalf("plain grouped by tier: %v", err)
+	}
+}
+
 func BenchmarkShapeCacheHit(b *testing.B) {
 	c := q.NewShapeCache(1024)
 	d := q.Dialect{Version: q.PG18}

@@ -932,3 +932,94 @@ func TestCursorRejectsNullAndNonCanonicalFloatSentinel(t *testing.T) {
 		}
 	}
 }
+
+// A composite key carrying a field encoding/json discards (`json:"-"`)
+// loses that field in the cursor, and a key with only half of a
+// Marshal/Unmarshal pair produces a form the other half cannot read
+// back: both are refused at declaration. Keys encoding/json does carry
+// — integer map keys, text-unmarshaler map keys, and an unexported
+// embedded struct's exported subtree — are accepted.
+func TestSortsRefusesKeysThatDoNotRoundTrip(t *testing.T) {
+	setup(t)
+	type dashKey struct {
+		A int64  `json:"a"`
+		B string `json:"-"`
+	}
+	type dashRow struct {
+		K dashKey `db:"id"`
+	}
+	if _, err := newSorts[dashRow]([]Option{Sort("k", Asc(q.NewCol[dashKey](Users.TableRef, "id")))}); err == nil {
+		t.Error("a composite key with a json:\"-\" field must be refused at declaration")
+	}
+	type jsonOnlyRow struct {
+		K jsonMarshalOnlyVal `db:"id"`
+	}
+	if _, err := newSorts[jsonOnlyRow]([]Option{Sort("k", Asc(q.NewCol[jsonMarshalOnlyVal](Users.TableRef, "id")))}); err == nil {
+		t.Error("MarshalJSON value alone must be refused at declaration")
+	}
+	type textOnlyRow struct {
+		K textMarshalOnlyVal `db:"id"`
+	}
+	if _, err := newSorts[textOnlyRow]([]Option{Sort("k", Asc(q.NewCol[textMarshalOnlyVal](Users.TableRef, "id")))}); err == nil {
+		t.Error("MarshalText value alone must be refused at declaration")
+	}
+	type mapRow struct {
+		K map[int]int64 `db:"id"`
+	}
+	if _, err := newSorts[mapRow]([]Option{Sort("k", Asc(q.NewCol[map[int]int64](Users.TableRef, "id")))}); err != nil {
+		t.Errorf("a map[int]int64 key must be accepted: %v", err)
+	}
+	// An unexported *embed key is accepted by its exported subtree and
+	// its cursor round-trips (the decoder allocates the nil embed).
+	type innerKey struct {
+		A int64 `json:"a"`
+	}
+	type embedKey struct {
+		*innerKey
+		B int64 `json:"b"`
+	}
+	type embedRow struct {
+		K embedKey `db:"id"`
+	}
+	keyCol := q.NewCol[embedKey](Users.TableRef, "id")
+	//qlx:ignore test without tiebreak
+	s, err := newSorts[embedRow]([]Option{Sort("k", Asc(keyCol))})
+	if err != nil {
+		t.Fatalf("an unexported *embed key must be accepted: %v", err)
+	}
+	w, err := s.Window(Request{Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []embedRow{
+		{K: embedKey{innerKey: &innerKey{A: 7}, B: 2}},
+		{K: embedKey{innerKey: &innerKey{A: 8}, B: 3}},
+	}
+	p, err := s.Page(w, rows)
+	if err != nil || p.Next == "" {
+		t.Fatalf("Page with an unexported *embed key: %+v %v", p, err)
+	}
+	w2, err := s.Window(Request{Cursor: p.Next, Size: 1})
+	if err != nil {
+		t.Fatalf("cursor with an unexported *embed key must reopen: %v", err)
+	}
+	sel, err := w2.Apply(q.Select(keyCol).From(Users))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := q.Render(q.Dialect{Version: q.PG18}, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := st.Args()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := args[0].(embedKey)
+	if !ok {
+		t.Fatalf("key argument is %T, want the embed key type", args[0])
+	}
+	if got.innerKey == nil || got.A != 7 || got.B != 2 {
+		t.Errorf("unexported *embed key came back as %+v, want A=7 B=2", got)
+	}
+}

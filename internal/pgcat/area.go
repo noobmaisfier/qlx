@@ -108,17 +108,19 @@ func areaOf(w *wrapper) string {
 var facadeOrder = []string{"text", "int8", "numeric", "float8", "timestamptz", "jsonb", "bool", "int4"}
 
 // facadeNames are the most-used built-ins, re-exported by the pg package.
+// Every name must exist in pgcat.json (see TestFacadeNamesExistInLedger);
+// names with no catalog entry (trim, greatest, ...) are pruned, not kept.
 var facadeNames = []string{
-	"lower", "upper", "length", "char_length", "trim", "ltrim", "rtrim", "btrim", "substr", "substring", "replace", "concat", "concat_ws",
+	"lower", "upper", "length", "char_length", "ltrim", "rtrim", "btrim", "substr", "substring", "replace", "concat", "concat_ws",
 	"left", "right", "lpad", "rpad", "repeat", "reverse", "split_part", "strpos", "position", "starts_with", "initcap", "md5", "format",
 	"regexp_replace", "regexp_match", "to_char", "to_number", "to_date", "to_timestamp",
-	"abs", "ceil", "ceiling", "floor", "round", "trunc", "sign", "sqrt", "power", "exp", "ln", "log", "mod", "greatest", "least", "random", "div",
-	"now", "clock_timestamp", "statement_timestamp", "transaction_timestamp", "current_date", "date_trunc", "date_part", "extract", "age", "make_date", "make_interval", "make_timestamp",
+	"abs", "ceil", "ceiling", "floor", "round", "trunc", "sign", "sqrt", "power", "exp", "ln", "log", "mod", "random", "div",
+	"now", "clock_timestamp", "statement_timestamp", "transaction_timestamp", "date_trunc", "date_part", "extract", "age", "make_date", "make_interval", "make_timestamp",
 	"array_length", "array_append", "array_prepend", "array_cat", "array_remove", "array_position", "array_positions", "array_to_string", "string_to_array", "cardinality", "array_dims",
 	"jsonb_build_object", "jsonb_build_array", "jsonb_typeof", "jsonb_set", "jsonb_insert", "jsonb_path_exists", "jsonb_path_query_first", "jsonb_strip_nulls", "jsonb_pretty", "to_jsonb", "to_json", "json_typeof",
-	"lower_inf", "upper_inf", "isempty", "lower", "upper", "range_merge",
+	"lower_inf", "upper_inf", "isempty", "range_merge",
 	"to_tsvector", "to_tsquery", "plainto_tsquery", "websearch_to_tsquery", "ts_rank", "ts_headline", "setweight",
-	"gen_random_uuid", "uuidv7", "uuidv4", "uuid_extract_timestamp", "encode", "decode", "digest", "casefold", "crc32", "crc32c",
+	"gen_random_uuid", "uuidv7", "uuidv4", "uuid_extract_timestamp", "encode", "decode", "casefold", "crc32", "crc32c",
 	"pg_typeof", "pg_sleep", "pg_advisory_lock", "pg_advisory_xact_lock", "pg_try_advisory_lock", "pg_try_advisory_xact_lock", "pg_advisory_unlock", "pg_notify", "set_config", "current_setting", "txid_current", "pg_backend_pid",
 	"nextval", "currval", "setval", "lastval", "error_on_null", "host", "family", "masklen", "network", "broadcast",
 }
