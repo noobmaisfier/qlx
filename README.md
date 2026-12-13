@@ -575,7 +575,7 @@ build the existence query standalone (for example with `NewStatic1` or `Batch`).
 `To(v)` binds a value, `ToX(expr)` assigns an expression, `ToDefault()` writes
 `DEFAULT`, `ToNull()` writes `NULL`, `ToIf(opt)` leaves the assignment out when
 the option is unset, and `ToOrDefault(opt)` writes `DEFAULT` when the option is
-unset (it is accepted by `Row` and `ThenInsert` only; in an `UPDATE`, use `ToIf`):
+unset (it is accepted by `Row`, `RowValues` and `ThenInsert` only; in an `UPDATE`, use `ToIf`):
 
 ```go
 q.Update(Users).
