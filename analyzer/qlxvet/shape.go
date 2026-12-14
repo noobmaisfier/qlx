@@ -18,6 +18,7 @@ package qlxvet
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"strconv"
 )
@@ -481,6 +482,35 @@ func (c *checker) shapeSelectLinksOnly(links []link) {
 	}
 	if lim, fetch := findLinks(links, "Limit"), findLinks(links, "FetchFirst"); len(lim) > 0 && len(fetch) > 0 {
 		c.report(fetch[0].call, "V013", "Limit and FetchFirst cannot be combined: use one of them")
+	}
+	for _, l := range links {
+		if l.name != "Using" || spread(l.call) {
+			continue
+		}
+		if noArgs(l.call) {
+			c.report(l.call, "V012", "Using needs at least one column name")
+			continue
+		}
+		seen := make(map[string]bool, len(l.call.Args))
+		for _, a := range l.call.Args {
+			bl, ok := ast.Unparen(a).(*ast.BasicLit)
+			if !ok || bl.Kind != token.STRING {
+				continue
+			}
+			col, err := strconv.Unquote(bl.Value)
+			if err != nil {
+				continue
+			}
+			if col == "" {
+				c.report(a, "V012", "Using column name cannot be empty")
+				continue
+			}
+			if seen[col] {
+				c.report(a, "V013", "column "+col+" is listed twice in Using")
+				continue
+			}
+			seen[col] = true
+		}
 	}
 }
 

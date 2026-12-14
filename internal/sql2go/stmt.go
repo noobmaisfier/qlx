@@ -30,18 +30,25 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		if f["join_using_alias"] != nil {
 			return "", nil, c.unsupported(f, "JOIN ... USING (...) AS alias", "")
 		}
+		baseCols := 0
+		if c.sc != nil {
+			baseCols = len(c.sc.cols)
+		}
 		first, joins, err = c.fromTree(f["larg"])
 		if err != nil {
 			return "", nil, err
 		}
+		leftCols := append([]scopeCol(nil), c.sc.cols[baseCols:]...)
 		rk, rf := kindOf(f["rarg"])
 		if rk != "RangeVar" {
 			return "", nil, c.unsupported(f, "joined item "+rk, "only tables and views can be joined")
 		}
+		rightBase := len(c.sc.cols)
 		rb, err := c.bindRange(rf)
 		if err != nil {
 			return "", nil, err
 		}
+		rightCols := append([]scopeCol(nil), c.sc.cols[rightBase:]...)
 		jt := str(f, "jointype")
 		isNatural, _ := f["isNatural"].(bool)
 		usingCols := names(list(f, "usingClause"))
@@ -60,6 +67,11 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 			if !ok {
 				return "", nil, c.unsupported(f, "join type "+jt, "")
 			}
+			merged, err := c.mergeJoinCols(f, jt, nil, true, leftCols, rightCols)
+			if err != nil {
+				return "", nil, err
+			}
+			c.sc.cols = append(c.sc.cols[:baseCols], merged...)
 			return first, append(joins, "Natural"+m+"("+rb.relCode()+")"), nil
 		}
 		if len(usingCols) > 0 {
@@ -67,6 +79,11 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 			if !ok {
 				return "", nil, c.unsupported(f, "join type "+jt, "")
 			}
+			merged, err := c.mergeJoinCols(f, jt, usingCols, false, leftCols, rightCols)
+			if err != nil {
+				return "", nil, err
+			}
+			c.sc.cols = append(c.sc.cols[:baseCols], merged...)
 			quoted := make([]string, len(usingCols))
 			for i, col := range usingCols {
 				quoted[i] = strconv.Quote(col)
@@ -94,6 +111,95 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		return first, append(joins, fmt.Sprintf("%s(%s).On(%s)", m, rb.relCode(), on)), nil
 	}
 	return "", nil, c.unsupported(f, "FROM item "+k, "only tables, views and joins are converted")
+}
+
+func colCountIndex(cols []scopeCol, name string) (idx, count int) {
+	idx = -1
+	for i, c := range cols {
+		if c.name == name {
+			if count == 0 {
+				idx = i
+			}
+			count++
+		}
+	}
+	return idx, count
+}
+
+func (c *conv) mergeJoinCols(f map[string]any, jt string, usingCols []string, isNatural bool, leftCols, rightCols []scopeCol) ([]scopeCol, error) {
+	var mergeNames []string
+	if isNatural {
+		for _, lc := range leftCols {
+			if _, rc := colCountIndex(rightCols, lc.name); rc > 0 {
+				mergeNames = append(mergeNames, lc.name)
+			}
+		}
+	} else {
+		seen := make(map[string]bool, len(usingCols))
+		for _, u := range usingCols {
+			if seen[u] {
+				return nil, c.unsupported(f, "duplicate column "+u+" in USING", "PostgreSQL rejects it too")
+			}
+			seen[u] = true
+			mergeNames = append(mergeNames, u)
+		}
+	}
+	if len(mergeNames) == 0 {
+		out := make([]scopeCol, 0, len(leftCols)+len(rightCols))
+		return append(append(out, leftCols...), rightCols...), nil
+	}
+	leftUsed := make([]bool, len(leftCols))
+	rightUsed := make([]bool, len(rightCols))
+	merged := make([]scopeCol, 0, len(leftCols)+len(rightCols))
+	for _, name := range mergeNames {
+		li, lcnt := colCountIndex(leftCols, name)
+		ri, rcnt := colCountIndex(rightCols, name)
+		if lcnt == 0 || rcnt == 0 {
+			return nil, c.unsupported(f, "column "+name+" in USING", "must exist in both joined tables")
+		}
+		if lcnt > 1 || rcnt > 1 {
+			return nil, c.unsupported(f, "ambiguous common column "+name+" in join", "PostgreSQL rejects it too")
+		}
+		leftUsed[li], rightUsed[ri] = true, true
+		lc, rc := leftCols[li], rightCols[ri]
+		switch jt {
+		case "JOIN_INNER", "":
+			if !lc.fullCoalesced {
+				merged = append(merged, lc)
+			} else if !rc.fullCoalesced {
+				merged = append(merged, rc)
+			} else {
+				merged = append(merged, scopeCol{name: name, fullCoalesced: true})
+			}
+		case "JOIN_LEFT":
+			if !lc.fullCoalesced {
+				merged = append(merged, lc)
+			} else {
+				merged = append(merged, scopeCol{name: name, fullCoalesced: true})
+			}
+		case "JOIN_RIGHT":
+			if !rc.fullCoalesced {
+				merged = append(merged, rc)
+			} else {
+				merged = append(merged, scopeCol{name: name, fullCoalesced: true})
+			}
+		case "JOIN_FULL":
+			merged = append(merged, scopeCol{name: name, fullCoalesced: true})
+		default:
+			return nil, c.unsupported(f, "join type "+jt, "")
+		}
+	}
+	for i, lc := range leftCols {
+		if !leftUsed[i] {
+			merged = append(merged, lc)
+		}
+	}
+	for i, rc := range rightCols {
+		if !rightUsed[i] {
+			merged = append(merged, rc)
+		}
+	}
+	return merged, nil
 }
 
 func (c *conv) star(f map[string]any) ([]val, bool, error) {
@@ -124,15 +230,24 @@ func (c *conv) star(f map[string]any) ([]val, bool, error) {
 		return nil, true, c.unsupported(f, "qualified *", "")
 	}
 	var out []val
-	for _, b := range c.sc.b {
-		if schema != "" && b.tbl.Schema != schema {
-			continue
+	if schema == "" && qual == "" {
+		for _, scCol := range c.sc.cols {
+			if scCol.fullCoalesced {
+				return nil, true, c.unsupported(f, "* with merged column "+scCol.name+" in FULL JOIN USING/NATURAL", "PG coalesces FULL JOIN merged columns with COALESCE(l."+scCol.name+", r."+scCol.name+"); qualify columns or use INNER/LEFT/RIGHT JOIN")
+			}
+			out = append(out, scCol.val)
 		}
-		if qual != "" && b.qual != qual {
-			continue
-		}
-		for _, col := range b.tbl.Columns {
-			out = append(out, colVal(b, col))
+	} else {
+		for _, b := range c.sc.b {
+			if schema != "" && b.tbl.Schema != schema {
+				continue
+			}
+			if qual != "" && b.qual != qual {
+				continue
+			}
+			for _, col := range b.tbl.Columns {
+				out = append(out, colVal(b, col))
+			}
 		}
 	}
 	if len(out) == 0 {

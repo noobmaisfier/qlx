@@ -122,7 +122,15 @@ func (b binding) relCode() string {
 
 type scope struct {
 	b      []binding
+	cols   []scopeCol
 	parent *scope
+}
+
+type scopeCol struct {
+	name          string
+	qual          string
+	val           val
+	fullCoalesced bool
 }
 
 type litv struct {
@@ -302,6 +310,9 @@ func (c *conv) bindRange(f map[string]any) (binding, error) {
 		c.sc = &scope{}
 	}
 	c.sc.b = append(c.sc.b, b)
+	for _, col := range b.tbl.Columns {
+		c.sc.cols = append(c.sc.cols, scopeCol{name: col.SQL, qual: b.qual, val: colVal(b, col)})
+	}
 	return b, nil
 }
 
@@ -367,6 +378,33 @@ func (c *conv) resolve(sc *scope, fields []string, n map[string]any) (val, error
 		return val{}, c.unsupported(n, "column reference "+strings.Join(fields, "."), "")
 	}
 	for s := sc; s != nil; s = s.parent {
+		if qual == "" && schema == "" {
+			var found []scopeCol
+			for _, scCol := range s.cols {
+				if scCol.name == col {
+					found = append(found, scCol)
+				}
+			}
+			if len(found) == 1 {
+				if found[0].fullCoalesced {
+					return val{}, c.unsupported(n, "unqualified merged column "+col+" in FULL JOIN USING/NATURAL", "PG coalesces FULL JOIN merged columns with COALESCE(l."+col+", r."+col+"); qualify a side (t."+col+") or use INNER/LEFT/RIGHT JOIN")
+				}
+				if s != sc {
+					for in := sc; in != s; in = in.parent {
+						for _, ib := range in.b {
+							if ib.qual == found[0].qual {
+								return val{}, c.unsupported(n, "column "+strings.Join(fields, ".")+" resolved in an outer scope, shadowed by "+ib.qual+" in an inner one", "alias the inner table differently")
+							}
+						}
+					}
+				}
+				return found[0].val, nil
+			}
+			if len(found) > 1 {
+				return val{}, c.unsupported(n, "ambiguous column "+col, "PostgreSQL rejects it too")
+			}
+			continue
+		}
 		var found []val
 		var foundB []binding
 		for _, b := range s.b {

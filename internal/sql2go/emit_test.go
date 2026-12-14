@@ -131,12 +131,36 @@ func TestGroupedSelect(t *testing.T) {
 		"targetList": []any{target(col("u", "id"), ""), target(col("o", "total"), "")},
 		"fromClause": []any{m{"JoinExpr": m{
 			"jointype": "JOIN_LEFT", "larg": rv("users", "u"), "rarg": rv("orders", "o"),
-			"usingClause": []any{s("id"), s("tenant_id")},
+			"usingClause": []any{s("id")},
 		}}},
 	}})
-	wantUsing := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, o.Total). From(u). LeftJoin(o).Using("id", "tenant_id")`
+	wantUsing := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, o.Total). From(u). LeftJoin(o).Using("id")`
 	if norm(rUsing.Code) != wantUsing {
 		t.Fatalf("USING:\ngot:\n%s\nwant:\n%s", rUsing.Code, wantUsing)
+	}
+
+	sch2 := []codegen.TableName{
+		{Schema: "public", SQL: "users", Symbol: "Users", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"},
+			{SQL: "tenant_id", Field: "TenantID", Family: "num", GoType: "int64"}}},
+		{Schema: "public", SQL: "orders", Symbol: "Orders", Columns: []codegen.ColumnName{
+			{SQL: "id", Field: "ID", Family: "num", GoType: "int64"},
+			{SQL: "tenant_id", Field: "TenantID", Family: "num", GoType: "int64"},
+			{SQL: "total", Field: "Total", Family: "num", GoType: "int64"}}},
+	}
+	rUsing2, err := Convert(tree(m{"SelectStmt": m{
+		"targetList": []any{target(col("*"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_LEFT", "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+			"usingClause": []any{s("id"), s("tenant_id")},
+		}}},
+	}}), sch2, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUsing2 := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, u.TenantID, o.Total). From(u). LeftJoin(o).Using("id", "tenant_id")`
+	if norm(rUsing2.Code) != wantUsing2 {
+		t.Fatalf("multi-col USING:\ngot:\n%s\nwant:\n%s", rUsing2.Code, wantUsing2)
 	}
 
 	rNat := must(t, m{"SelectStmt": m{
@@ -148,6 +172,63 @@ func TestGroupedSelect(t *testing.T) {
 	wantNat := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, o.Total). From(u). NaturalRightJoin(o)`
 	if norm(rNat.Code) != wantNat {
 		t.Fatalf("NATURAL:\ngot:\n%s\nwant:\n%s", rNat.Code, wantNat)
+	}
+
+	// SELECT * and unqualified references to merged USING/NATURAL columns.
+	rStarRight := must(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("*"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_RIGHT", "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+			"usingClause": []any{s("id")},
+		}}},
+	}})
+	wantStarRight := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(o.ID, u.Email, u.Nickname, u.Tier, u.Balance, u.CreatedAt, o.UserID, o.Total, o.Status). From(u). RightJoin(o).Using("id")`
+	if norm(rStarRight.Code) != wantStarRight {
+		t.Fatalf("RIGHT JOIN USING star:\ngot:\n%s\nwant:\n%s", rStarRight.Code, wantStarRight)
+	}
+
+	rUnqualNat := must(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("id"), ""), target(col("total"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_LEFT", "isNatural": true, "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+		}}},
+		"whereClause": op("=", col("id"), ival(5)),
+		"sortClause":  []any{m{"SortBy": m{"node": col("id")}}},
+	}})
+	wantUnqualNat := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, o.Total). From(u). NaturalLeftJoin(o). Where(u.ID.Eq(5)). OrderBy(u.ID.Asc())`
+	if norm(rUnqualNat.Code) != wantUnqualNat {
+		t.Fatalf("NATURAL LEFT unqualified:\ngot:\n%s\nwant:\n%s", rUnqualNat.Code, wantUnqualNat)
+	}
+
+	// Qualified u.* on NATURAL RIGHT still expands all of u's columns.
+	rQualStar := must(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("u", "*"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_RIGHT", "isNatural": true, "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+		}}},
+	}})
+	wantQualStar := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, u.Email, u.Nickname, u.Tier, u.Balance, u.CreatedAt). From(u). NaturalRightJoin(o)`
+	if norm(rQualStar.Code) != wantQualStar {
+		t.Fatalf("u.* on NATURAL RIGHT:\ngot:\n%s\nwant:\n%s", rQualStar.Code, wantQualStar)
+	}
+
+	// FULL JOIN USING/NATURAL cannot emit uncoalesced merged columns via * or unqualified name.
+	if _, err := conv1(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("*"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_FULL", "isNatural": true, "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+		}}},
+	}}); err == nil || strings.Contains(err.Error(), "PostgreSQL rejects it too") {
+		t.Fatalf("FULL NATURAL *: got err=%v, want unsupported without false PG claim", err)
+	}
+	if _, err := conv1(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("id"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_FULL", "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+			"usingClause": []any{s("id")},
+		}}},
+	}}); err == nil || strings.Contains(err.Error(), "PostgreSQL rejects it too") {
+		t.Fatalf("FULL USING unqualified id: got err=%v, want unsupported without false PG claim", err)
 	}
 }
 

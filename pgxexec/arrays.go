@@ -318,16 +318,34 @@ func checkMultiDimSlice(rv reflect.Value) error {
 	if !rv.IsValid() || !isMultiDimSlice(rv.Type()) || rv.IsNil() || rv.Len() == 0 {
 		return nil
 	}
-	firstLen := rv.Index(0).Len()
-	if firstLen == 0 {
-		return fmt.Errorf("pgxexec: cannot encode %s with empty inner slice", rv.Type())
-	}
-	for i := 0; i < rv.Len(); i++ {
-		sub := rv.Index(i)
-		if sub.Len() != firstLen {
-			return fmt.Errorf("pgxexec: cannot encode ragged %s", rv.Type())
+	var dims []int
+	v := rv
+	for {
+		n := v.Len()
+		if len(dims) > 0 && n == 0 {
+			return fmt.Errorf("pgxexec: cannot encode %s with empty inner slice", rv.Type())
 		}
-		if err := checkMultiDimSlice(sub); err != nil {
+		dims = append(dims, n)
+		if !isMultiDimSlice(v.Type()) {
+			break
+		}
+		v = v.Index(0)
+	}
+	return checkMultiDimRect(rv, dims, 0, rv.Type())
+}
+
+func checkMultiDimRect(v reflect.Value, dims []int, depth int, rootType reflect.Type) error {
+	if depth > 0 && v.Len() == 0 {
+		return fmt.Errorf("pgxexec: cannot encode %s with empty inner slice", rootType)
+	}
+	if v.Len() != dims[depth] {
+		return fmt.Errorf("pgxexec: cannot encode ragged %s", rootType)
+	}
+	if depth+1 == len(dims) {
+		return nil
+	}
+	for i := 0; i < v.Len(); i++ {
+		if err := checkMultiDimRect(v.Index(i), dims, depth+1, rootType); err != nil {
 			return err
 		}
 	}
@@ -399,6 +417,9 @@ type arrayLiteral struct{ rv reflect.Value }
 func (a arrayLiteral) Value() (driver.Value, error) {
 	if a.rv.Kind() == reflect.Slice && a.rv.IsNil() {
 		return nil, nil
+	}
+	if err := checkMultiDimSlice(a.rv); err != nil {
+		return nil, err
 	}
 	return encodeArrayLiteralSlice(a.rv)
 }

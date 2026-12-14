@@ -148,6 +148,11 @@ func TestPrettyStringReadings(t *testing.T) {
 			in:   "SELECT 'abc WHERE",
 			want: "SELECT 'abc WHERE",
 		},
+		{
+			name: "natural join kept together",
+			in:   `SELECT "users"."id" FROM "users" NATURAL LEFT JOIN "orders" LEFT JOIN "items" USING ("id")`,
+			want: "SELECT \"users\".\"id\"\nFROM \"users\"\nNATURAL LEFT JOIN \"orders\"\nLEFT JOIN \"items\"\nUSING (\"id\")",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

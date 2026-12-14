@@ -217,6 +217,24 @@ func TestMultiDimSliceEncodeInt4Array(t *testing.T) {
 	if err := m.Scan(pgtype.ByteaArrayOID, pgtype.BinaryFormatCode, b, &outBytes2D); err != nil || !reflect.DeepEqual(outBytes2D, inBytes2D) {
 		t.Errorf("2D bytea round trip = %v %v", outBytes2D, err)
 	}
+
+	// Cross-branch ragged 3-D+ slices must be refused in binary and OID 0 without panicking.
+	for _, bad3D := range [][][][]int32{
+		{{{1, 2}}, {{3, 4, 5}}},
+		{{{1, 2}}, {{3}}},
+		{{{1, 2}}, {}},
+		{{{1, 2}, nil}},
+	} {
+		if _, err := m.Encode(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, bad3D, nil); err == nil {
+			t.Errorf("ragged 3D %v binary: expected error", bad3D)
+		}
+		if _, err := m.Encode(0, pgtype.TextFormatCode, bad3D, nil); err == nil {
+			t.Errorf("ragged 3D %v vs OID 0: expected error", bad3D)
+		}
+	}
+	if _, err := m.Encode(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, [][][][]int32{{{{1}}, {{2}}}, {{{3}}, {{4, 5}}}}, nil); err == nil {
+		t.Errorf("ragged 4D binary: expected error")
+	}
 }
 
 // *Null[Range[T]] / *Null[Multirange[T]] scan through Map.Scan in binary

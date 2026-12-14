@@ -90,6 +90,9 @@ func selects() {
 	use(q.Select(Users.ID).NaturalJoin(Orders))                                                             // want `V012 NaturalJoin without From` `V006`
 	use(q.Select(Users.ID).From(Users).NaturalJoin(Orders).ForUpdate().Of(Orders))                          // fine
 	use(q.Select(Users.ID).From(Users).Join(Orders).Using("id").ForUpdate().Of(Orders))                     // fine
+	use(q.Select(Users.ID).From(Users).Join(Orders).Using())                                                // want `V012 Using needs at least one column name`
+	use(q.Select(Users.ID).From(Users).Join(Orders).Using(""))                                              // want `V012 Using column name cannot be empty`
+	use(q.Select(Users.ID).From(Users).Join(Orders).Using("id", "id"))                                      // want `V013 column id is listed twice in Using`
 	use(q.Select(Users.ID, Accounts.ID).From(Users).Join(Orders).Using("id"))                               // want `V006 column Accounts.ID`
 	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Orders))                                              // want `V016 Of\(Orders\)`
 	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Users))                                               // fine
