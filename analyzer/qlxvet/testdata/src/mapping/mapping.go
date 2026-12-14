@@ -197,6 +197,10 @@ func outerJoins() {
 	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total).From(Users).Join(Orders).On(on))                          // fine: an inner join
 	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total).From(Users).RightJoin(Orders).On(on))                     // want `V018 column 1 \(Users.Email\)`
 	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total.As("t")).From(Users).FullJoin(Orders).On(on))              // want `V018 column 1 \(Users.Email\)` `V018 column 2 \(Orders.Total.As\("t"\)\)`
+	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total).From(Users).LeftJoin(Orders).Using("id"))                 // want `V018 column 2 \(Orders.Total\)`
+	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total).From(Users).NaturalLeftJoin(Orders))                      // want `V018 column 2 \(Orders.Total\)`
+	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total).From(Users).NaturalRightJoin(Orders))                     // want `V018 column 1 \(Users.Email\)`
+	pgxexec.One[q.Tuple2[string, int64]](nil, nil, q.Select(Users.Email, Orders.Total).From(Users).NaturalFullJoin(Orders))                      // want `V018 column 1 \(Users.Email\)` `V018 column 2 \(Orders.Total\)`
 }
 
 // A LeftJoin added by self-extension of the variable (or after a helper

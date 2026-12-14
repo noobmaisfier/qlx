@@ -126,6 +126,29 @@ func TestGroupedSelect(t *testing.T) {
 	if norm(r.Code) != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", r.Code, want)
 	}
+
+	rUsing := must(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("u", "id"), ""), target(col("o", "total"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_LEFT", "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+			"usingClause": []any{s("id"), s("tenant_id")},
+		}}},
+	}})
+	wantUsing := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, o.Total). From(u). LeftJoin(o).Using("id", "tenant_id")`
+	if norm(rUsing.Code) != wantUsing {
+		t.Fatalf("USING:\ngot:\n%s\nwant:\n%s", rUsing.Code, wantUsing)
+	}
+
+	rNat := must(t, m{"SelectStmt": m{
+		"targetList": []any{target(col("u", "id"), ""), target(col("o", "total"), "")},
+		"fromClause": []any{m{"JoinExpr": m{
+			"jointype": "JOIN_RIGHT", "isNatural": true, "larg": rv("users", "u"), "rarg": rv("orders", "o"),
+		}}},
+	}})
+	wantNat := `u := Users.As("u") o := Orders.As("o") stmt := q.Select(u.ID, o.Total). From(u). NaturalRightJoin(o)`
+	if norm(rNat.Code) != wantNat {
+		t.Fatalf("NATURAL:\ngot:\n%s\nwant:\n%s", rNat.Code, wantNat)
+	}
 }
 
 func TestPredicates(t *testing.T) {

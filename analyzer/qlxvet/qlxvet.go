@@ -846,7 +846,21 @@ func (c *checker) aliasOf(call *ast.CallExpr, depth int) types.Object {
 	return o
 }
 
-var scopeAdders = map[string]bool{"From": true, "Join": true, "LeftJoin": true, "RightJoin": true, "FullJoin": true, "CrossJoin": true, "Using": true}
+var scopeAdders = map[string]bool{
+	"From": true, "Join": true, "LeftJoin": true, "RightJoin": true, "FullJoin": true, "CrossJoin": true,
+	"NaturalJoin": true, "NaturalLeftJoin": true, "NaturalRightJoin": true, "NaturalFullJoin": true,
+	"Using": true,
+}
+
+func isScopeAdder(kind, name string) bool {
+	// Select chains can hold JoinBuilder.Using(cols...) whose string arguments
+	// name join columns rather than FROM tables; only DeleteFrom/Merge Using
+	// introduces a FROM source.
+	if name == "Using" {
+		return kind == "DeleteFrom" || kind == "Merge"
+	}
+	return scopeAdders[name]
+}
 
 func (c *checker) pgxexecExistsFromIdx(call *ast.CallExpr) int {
 	id, _ := callTypeArg(call)
@@ -1006,7 +1020,7 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, oute
 		}
 	}
 	for i, l := range links {
-		if !scopeAdders[l.name] {
+		if !isScopeAdder(kind, l.name) {
 			continue
 		}
 		if l.name == "From" && lastFrom >= 0 && i != lastFrom {
@@ -1088,7 +1102,7 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, oute
 			c.checkValueScopeArgs(root, args, outer.clone())
 			continue
 		}
-		if scopeAdders[l.name] {
+		if isScopeAdder(kind, l.name) {
 			// join items may be nested queries; still descend for those
 			for _, a := range l.call.Args {
 				c.descend(a, sc)

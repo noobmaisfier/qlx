@@ -12,9 +12,12 @@ func app[T any](s []T, v ...T) []T {
 }
 
 type joinClause struct {
-	kind string // closed set: JOIN, LEFT JOIN, ...
-	item FromItem
-	on   Pred
+	kind     string // closed set: JOIN, LEFT JOIN, ...
+	item     FromItem
+	on       Pred
+	using    []string
+	usingSet bool
+	natural  bool
 }
 
 type lockClause struct {
@@ -131,7 +134,7 @@ func (q SelectQuery) FetchFirst(n int64) SelectQuery { q.fetch = &n; return q }
 // WithTies turns FetchFirst into FETCH FIRST n ROWS WITH TIES (needs ORDER BY).
 func (q SelectQuery) WithTies() SelectQuery { q.ties = true; return q }
 
-// JoinBuilder finishes a join with its ON condition.
+// JoinBuilder finishes a join with its ON or USING condition.
 type JoinBuilder struct {
 	q    SelectQuery
 	kind string
@@ -144,6 +147,17 @@ func (j JoinBuilder) On(p Pred) SelectQuery {
 	return j.q
 }
 
+// Using joins on one or more identically named columns: JOIN ... USING (col, ...).
+func (j JoinBuilder) Using(cols ...string) SelectQuery {
+	j.q.joins = app(j.q.joins, joinClause{
+		kind:     j.kind,
+		item:     j.item,
+		using:    append([]string(nil), cols...),
+		usingSet: true,
+	})
+	return j.q
+}
+
 func (q SelectQuery) Join(f FromItem) JoinBuilder      { return JoinBuilder{q, "JOIN", f} }
 func (q SelectQuery) LeftJoin(f FromItem) JoinBuilder  { return JoinBuilder{q, "LEFT JOIN", f} }
 func (q SelectQuery) RightJoin(f FromItem) JoinBuilder { return JoinBuilder{q, "RIGHT JOIN", f} }
@@ -152,6 +166,32 @@ func (q SelectQuery) FullJoin(f FromItem) JoinBuilder  { return JoinBuilder{q, "
 // CrossJoin joins without a condition.
 func (q SelectQuery) CrossJoin(f FromItem) SelectQuery {
 	q.joins = app(q.joins, joinClause{kind: "CROSS JOIN", item: f})
+	return q
+}
+
+// NaturalJoin joins implicitly on all columns with matching names. Because the
+// join predicates depend on schema evolution, use explicit On or Using where
+// stability matters.
+func (q SelectQuery) NaturalJoin(f FromItem) SelectQuery {
+	q.joins = app(q.joins, joinClause{kind: "NATURAL JOIN", item: f, natural: true})
+	return q
+}
+
+// NaturalLeftJoin performs a NATURAL LEFT JOIN on all columns with matching names.
+func (q SelectQuery) NaturalLeftJoin(f FromItem) SelectQuery {
+	q.joins = app(q.joins, joinClause{kind: "NATURAL LEFT JOIN", item: f, natural: true})
+	return q
+}
+
+// NaturalRightJoin performs a NATURAL RIGHT JOIN on all columns with matching names.
+func (q SelectQuery) NaturalRightJoin(f FromItem) SelectQuery {
+	q.joins = app(q.joins, joinClause{kind: "NATURAL RIGHT JOIN", item: f, natural: true})
+	return q
+}
+
+// NaturalFullJoin performs a NATURAL FULL JOIN on all columns with matching names.
+func (q SelectQuery) NaturalFullJoin(f FromItem) SelectQuery {
+	q.joins = app(q.joins, joinClause{kind: "NATURAL FULL JOIN", item: f, natural: true})
 	return q
 }
 
@@ -333,9 +373,35 @@ func (q SelectQuery) render(b *builder) {
 		b.write(" FROM ")
 		b.renderFromItem(q.from, nil) // a LATERAL first item sees nothing of this FROM
 		for ji, j := range q.joins {
+			if j.kind == "" {
+				b.fail(fmt.Errorf("%w: empty join kind", ErrShape))
+				return
+			}
 			b.write(" " + j.kind + " ")
 			b.renderFromItem(j.item, keys[:1+ji])
-			if j.kind != "CROSS JOIN" {
+			switch {
+			case j.kind == "CROSS JOIN" || j.natural:
+			case j.usingSet:
+				if len(j.using) == 0 {
+					b.fail(fmt.Errorf("%w: %s USING needs at least one column", ErrShape, j.kind))
+					return
+				}
+				seen := make(map[string]bool, len(j.using))
+				for _, col := range j.using {
+					if col == "" {
+						b.fail(fmt.Errorf("%w: empty column name in %s USING", ErrShape, j.kind))
+						return
+					}
+					if seen[col] {
+						b.fail(fmt.Errorf("%w: duplicate column %q in %s USING", ErrShape, col, j.kind))
+						return
+					}
+					seen[col] = true
+				}
+				b.write(" USING (")
+				joinParts(b, len(j.using), func(i int) { b.ident(j.using[i]) })
+				b.write(")")
+			default:
 				if !j.on.valid() {
 					b.fail(fmt.Errorf("%w: %s needs a condition", ErrShape, j.kind))
 					return

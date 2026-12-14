@@ -163,6 +163,60 @@ func TestMultiDimSliceEncodeInt4Array(t *testing.T) {
 			t.Errorf("format=%d [][]mood round trip = %v %v (encoded %q)", format, out, err, b)
 		}
 	}
+
+	// Simple protocol (OID 0) multi-dimensional slices, 3-D slices, ragged / empty-inner errors.
+	b, err = m.Encode(0, pgtype.TextFormatCode, [][]int32{{1, 2}, {3, 4}}, nil)
+	if err != nil || string(b) != `{{"1","2"},{"3","4"}}` {
+		t.Errorf("[][]int32 vs OID 0 = %q %v", b, err)
+	}
+	b, err = m.Encode(0, pgtype.TextFormatCode, inNulls, nil)
+	if err != nil || string(b) != `{{"a",NULL},{"b","c"}}` {
+		t.Errorf("[][]Null[string] vs OID 0 = %q %v", b, err)
+	}
+	b, err = m.Encode(0, pgtype.TextFormatCode, inMoods, nil)
+	if err != nil || string(b) != `{{"happy","sad"},{"calm","bold"}}` {
+		t.Errorf("[][]mood vs OID 0 = %q %v", b, err)
+	}
+	if b, err = m.Encode(0, pgtype.TextFormatCode, [][]int32{}, nil); err != nil || string(b) != `{}` {
+		t.Errorf("empty [][]int32 vs OID 0 = %q %v", b, err)
+	}
+	if _, err = m.Encode(0, pgtype.TextFormatCode, [][]int32{{1}, {2, 3}}, nil); err == nil {
+		t.Errorf("ragged [][]int32 vs OID 0: expected error")
+	}
+	if _, err = m.Encode(0, pgtype.TextFormatCode, [][]int32{{}}, nil); err == nil {
+		t.Errorf("[][]int32{{}} vs OID 0: expected error")
+	}
+	// Ragged slice first must not poison plan cache or fall back to 1-D.
+	if _, err = m.Encode(pgtype.TextArrayOID, pgtype.BinaryFormatCode, [][]qt.Null[string]{{qt.Some("a")}, {qt.Some("b"), qt.Some("c")}}, nil); err == nil {
+		t.Errorf("ragged [][]Null[string] binary: expected error")
+	}
+	b, err = m.Encode(pgtype.TextArrayOID, pgtype.BinaryFormatCode, inNulls, nil)
+	if err != nil {
+		t.Fatalf("rectangular [][]Null[string] after ragged: %v", err)
+	}
+	var outNullsAfter [][]qt.Null[string]
+	if err := m.Scan(pgtype.TextArrayOID, pgtype.BinaryFormatCode, b, &outNullsAfter); err != nil || !reflect.DeepEqual(outNullsAfter, inNulls) {
+		t.Errorf("round trip after ragged = %v %v", outNullsAfter, err)
+	}
+	// 3-D slice and 2-D bytea slice ([][][]byte).
+	in3D := [][][]int32{{{1, 2}, {3, 4}}, {{5, 6}, {7, 8}}}
+	b, err = m.Encode(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, in3D, nil)
+	if err != nil {
+		t.Fatalf("3D encode: %v", err)
+	}
+	var out3D [][][]int32
+	if err := m.Scan(pgtype.Int4ArrayOID, pgtype.BinaryFormatCode, b, &out3D); err != nil || !reflect.DeepEqual(out3D, in3D) {
+		t.Errorf("3D round trip = %v %v", out3D, err)
+	}
+	inBytes2D := [][][]byte{{[]byte("a"), []byte("b")}, {[]byte("c"), nil}}
+	b, err = m.Encode(pgtype.ByteaArrayOID, pgtype.BinaryFormatCode, inBytes2D, nil)
+	if err != nil {
+		t.Fatalf("2D bytea encode: %v", err)
+	}
+	var outBytes2D [][][]byte
+	if err := m.Scan(pgtype.ByteaArrayOID, pgtype.BinaryFormatCode, b, &outBytes2D); err != nil || !reflect.DeepEqual(outBytes2D, inBytes2D) {
+		t.Errorf("2D bytea round trip = %v %v", outBytes2D, err)
+	}
 }
 
 // *Null[Range[T]] / *Null[Multirange[T]] scan through Map.Scan in binary

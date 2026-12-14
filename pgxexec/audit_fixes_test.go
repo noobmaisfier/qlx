@@ -279,8 +279,8 @@ func TestMultiDimNullAndEnumLivePG(t *testing.T) {
 		if _, err := tx.Exec(ctx, "CREATE TYPE audit_mood AS ENUM ('happy', 'sad', 'calm')"); err != nil {
 			t.Fatal(err)
 		}
-		if err := pgxexec.LoadTypes(ctx, tx.Conn()); err != nil {
-			t.Fatalf("LoadTypes: %v", err)
+		if err := pgxexec.AfterConnect(ctx, tx.Conn()); err != nil {
+			t.Fatalf("AfterConnect: %v", err)
 		}
 		if _, err := tx.Exec(ctx, "CREATE TEMP TABLE md_test (ns text[][], ms audit_mood[][])"); err != nil {
 			t.Fatal(err)
@@ -311,6 +311,56 @@ func TestMultiDimNullAndEnumLivePG(t *testing.T) {
 		}
 		if !reflect.DeepEqual(outMoods, inMoods) {
 			t.Fatalf("[][]auditMood round trip = %v, want %v", outMoods, inMoods)
+		}
+
+		// Simple protocol: QueryExecModeSimpleProtocol (oid == 0) must also encode [][]int32 and [][]Null[string].
+		var gotNdims int
+		var gotNulls [][]qt.Null[string]
+		if err := tx.QueryRow(ctx, "SELECT array_ndims($1::int4[]), $2::text[]", pgx.QueryExecModeSimpleProtocol, [][]int32{{1, 2}, {3, 4}}, inNulls).Scan(&gotNdims, &gotNulls); err != nil {
+			t.Fatalf("simple protocol 2-D: %v", err)
+		}
+		if gotNdims != 2 || !reflect.DeepEqual(gotNulls, inNulls) {
+			t.Fatalf("simple protocol 2-D got ndims=%d nulls=%v", gotNdims, gotNulls)
+		}
+	})
+}
+
+func TestJoinUsingAndNaturalLivePG(t *testing.T) {
+	p := pool(t)
+	inRollbackTx(t, p, func(ctx context.Context, tx pgx.Tx) {
+		if _, err := tx.Exec(ctx, `
+			CREATE TEMP TABLE j_users (id int4, name text);
+			CREATE TEMP TABLE j_orders (id int4, total int4);
+			INSERT INTO j_users VALUES (1, 'alice'), (2, 'bob');
+			INSERT INTO j_orders VALUES (1, 42);
+		`); err != nil {
+			t.Fatal(err)
+		}
+		ju := q.TableRef{Name: "j_users"}
+		juID := q.NewNumCol[int32](ju, "id")
+		juName := q.NewTextCol[string](ju, "name")
+		jo := q.TableRef{Name: "j_orders"}
+		joTotal := q.NewNumCol[int32](jo, "total")
+
+		type row struct {
+			ID    int32          `db:"id"`
+			Name  string         `db:"name"`
+			Total qt.Null[int32] `db:"total"`
+		}
+		gotUsing, err := pgxexec.All[row](ctx, tx, render(t, q.Select(juID, juName, joTotal).From(ju).LeftJoin(jo).Using("id").OrderBy(juID.Asc())))
+		if err != nil {
+			t.Fatalf("LeftJoin.Using: %v", err)
+		}
+		want := []row{{ID: 1, Name: "alice", Total: qt.Some(int32(42))}, {ID: 2, Name: "bob", Total: qt.None[int32]()}}
+		if !reflect.DeepEqual(gotUsing, want) {
+			t.Fatalf("LeftJoin.Using = %+v, want %+v", gotUsing, want)
+		}
+		gotNat, err := pgxexec.All[row](ctx, tx, render(t, q.Select(juID, juName, joTotal).From(ju).NaturalLeftJoin(jo).OrderBy(juID.Asc())))
+		if err != nil {
+			t.Fatalf("NaturalLeftJoin: %v", err)
+		}
+		if !reflect.DeepEqual(gotNat, want) {
+			t.Fatalf("NaturalLeftJoin = %+v, want %+v", gotNat, want)
 		}
 	})
 }

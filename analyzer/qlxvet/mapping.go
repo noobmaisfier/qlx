@@ -149,15 +149,15 @@ func (c *checker) outerTables(links []link) map[types.Object]bool {
 			fromTables = added
 		}
 		switch l.name {
-		case "LeftJoin":
+		case "LeftJoin", "NaturalLeftJoin":
 			for _, v := range added {
 				nullable[v] = true
 			}
-		case "RightJoin":
+		case "RightJoin", "NaturalRightJoin":
 			for _, v := range seen {
 				nullable[v] = true
 			}
-		case "FullJoin":
+		case "FullJoin", "NaturalFullJoin":
 			for _, v := range seen {
 				nullable[v] = true
 			}

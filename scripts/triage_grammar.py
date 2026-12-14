@@ -45,8 +45,8 @@ NT = {
  "SelectStmt": "qlx.Select", "with_clause": "SelectQuery.With", "cte_list": "SelectQuery.With", "common_table_expr": "qlx.CTE / Recursive",
  "opt_materialized": "CTE.Materialized / NotMaterialized", "opt_search_clause": "CTE.SearchDepthFirst / SearchBreadthFirst", "opt_cycle_clause": "CTE.Cycle",
  "distinct_clause": "SelectQuery.Distinct / DistinctOn", "all_or_distinct": "set operations", "from_clause": "SelectQuery.From", "from_list": "SelectQuery.From / Join",
- "table_ref": "FromItem: tables, qlx.Subquery, Lateral, JSONTable, table functions, TableSample", "joined_table": "SelectQuery.Join / LeftJoin / RightJoin / FullJoin / CrossJoin",
- "join_type": "Join family", "join_qual": "JoinBuilder.On / OnFK", "where_clause": "SelectQuery.Where", "group_clause": "SelectQuery.GroupBy",
+ "table_ref": "FromItem: tables, qlx.Subquery, Lateral, JSONTable, table functions, TableSample", "joined_table": "SelectQuery.Join / LeftJoin / RightJoin / FullJoin / CrossJoin / Natural*",
+ "join_type": "Join family", "join_qual": "JoinBuilder.On / OnFK / Using", "where_clause": "SelectQuery.Where", "group_clause": "SelectQuery.GroupBy",
  "group_by_list": "SelectQuery.GroupBy", "group_by_item": "GroupBy, Rollup, Cube, GroupingSets", "empty_grouping_set": "qlx.SetOf()", "rollup_clause": "qlx.Rollup",
  "cube_clause": "qlx.Cube", "grouping_sets_clause": "qlx.GroupingSets", "having_clause": "SelectQuery.Having", "window_clause": "SelectQuery.Windows",
  "window_definition": "qlx.NewWindow", "window_specification": "qlx.Window()", "frame_clause": "WindowSpec.Rows / Range / Groups", "frame_extent": "WindowSpec frame",
@@ -121,8 +121,8 @@ OVERRIDE = [
  (r"^func_application: func_name '\(' VARIADIC|^func_application: func_name '\(' func_arg_list ',' VARIADIC", {"status": "partial", "symbol": "generated wrappers for variadic functions take a slice", "reason": "VARIADIC is applied by the wrapper, not spelled by the caller"}),
  (r"^func_application", {"status": "supported", "symbol": "generated pgcat wrappers, AggExpr (DISTINCT via CountDistinct, ORDER BY via OrderedAgg)"}),
  (r"^table_ref: .*xmltable", {"status": "unsupported", "reason": "XMLTABLE is not modelled (XML)"}),
- (r"^join_qual: USING ", {"status": "unsupported", "reason": "JOIN ... USING is not modelled; write the equality predicate explicitly with JoinBuilder.On"}),
- (r"^joined_table: .*NATURAL ", {"status": "unsupported", "reason": "NATURAL JOIN is not modelled; write explicit JoinBuilder.On or OnFK conditions instead"}),
+ (r"^join_qual: USING ", {"status": "partial", "symbol": "JoinBuilder.Using", "reason": "JOIN ... USING (cols) is supported; opt_alias_clause_for_join_using (AS alias) is not modelled"}),
+ (r"^joined_table: .*NATURAL ", {"status": "supported", "symbol": "SelectQuery.NaturalJoin / NaturalLeftJoin / NaturalRightJoin / NaturalFullJoin"}),
 ]
 def prod_entry(key, nt):
     for rx, e in OVERRIDE:

@@ -27,8 +27,8 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		}
 		return b.relCode(), nil, nil
 	case "JoinExpr":
-		if b, _ := f["isNatural"].(bool); b || len(list(f, "usingClause")) > 0 {
-			return "", nil, c.unsupported(f, "JOIN ... USING / NATURAL JOIN", "write the ON condition")
+		if f["join_using_alias"] != nil {
+			return "", nil, c.unsupported(f, "JOIN ... USING (...) AS alias", "")
 		}
 		first, joins, err = c.fromTree(f["larg"])
 		if err != nil {
@@ -43,6 +43,36 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 			return "", nil, err
 		}
 		jt := str(f, "jointype")
+		isNatural, _ := f["isNatural"].(bool)
+		usingCols := names(list(f, "usingClause"))
+		if isNatural && (len(usingCols) > 0 || f["quals"] != nil) {
+			return "", nil, c.unsupported(f, "NATURAL JOIN with ON or USING", "")
+		}
+		if len(usingCols) > 0 && f["quals"] != nil {
+			return "", nil, c.unsupported(f, "JOIN ... USING with ON", "")
+		}
+		joinMethod := map[string]string{
+			"JOIN_INNER": "Join", "JOIN_LEFT": "LeftJoin",
+			"JOIN_RIGHT": "RightJoin", "JOIN_FULL": "FullJoin",
+		}
+		if isNatural {
+			m, ok := joinMethod[jt]
+			if !ok {
+				return "", nil, c.unsupported(f, "join type "+jt, "")
+			}
+			return first, append(joins, "Natural"+m+"("+rb.relCode()+")"), nil
+		}
+		if len(usingCols) > 0 {
+			m, ok := joinMethod[jt]
+			if !ok {
+				return "", nil, c.unsupported(f, "join type "+jt, "")
+			}
+			quoted := make([]string, len(usingCols))
+			for i, col := range usingCols {
+				quoted[i] = strconv.Quote(col)
+			}
+			return first, append(joins, fmt.Sprintf("%s(%s).Using(%s)", m, rb.relCode(), strings.Join(quoted, ", "))), nil
+		}
 		if f["quals"] == nil {
 			if jt == "JOIN_INNER" || jt == "" {
 				return first, append(joins, "CrossJoin("+rb.relCode()+")"), nil
@@ -57,7 +87,7 @@ func (c *conv) fromTree(n any) (first string, joins []string, err error) {
 		if len(ps) > 1 {
 			on = c.o.Q + ".And(" + strings.Join(ps, ", ") + ")"
 		}
-		m, ok := map[string]string{"JOIN_INNER": "Join", "JOIN_LEFT": "LeftJoin", "JOIN_RIGHT": "RightJoin", "JOIN_FULL": "FullJoin"}[jt]
+		m, ok := joinMethod[jt]
 		if !ok {
 			return "", nil, c.unsupported(f, "join type "+jt, "")
 		}

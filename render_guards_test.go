@@ -288,3 +288,11 @@ func TestSubqueryPredicatesRequireOneColumn(t *testing.T) {
 		wantErrShape(t, name, q.Select(Users.ID).From(Users).Where(pred))
 	}
 }
+
+func TestJoinUsingValidation(t *testing.T) {
+	wantErrShape(t, "Using empty", q.Select(Users.ID).From(Users).Join(Orders).Using())
+	wantErrShape(t, "Using empty col name", q.Select(Users.ID).From(Users).Join(Orders).Using("id", ""))
+	wantErrShape(t, "Using duplicate col", q.Select(Users.ID).From(Users).Join(Orders).Using("id", "id"))
+	wantErrShape(t, "zero JoinBuilder On", (q.JoinBuilder{}).On(q.True))
+	wantErrShape(t, "zero JoinBuilder Using", (q.JoinBuilder{}).Using("id"))
+}

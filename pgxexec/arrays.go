@@ -150,53 +150,97 @@ func (p *arrayGuardPlan) Scan(src []byte, target any) error {
 	return p.next.Scan(src, sliceArrayGuard{rv.Elem()})
 }
 
-// multiDimArrayGuard wraps pgx's multi-dimensional slice setter and refuses
-// any dimension whose lower bound is not 1: the setter rebuilds the shape
-// from Length alone, so [0:1][0:1] would silently become a 1-based 2x2 slice.
+// multiDimArrayGuard scans into multi-dimensional slices ([][]T, [][][]T,
+// [][][]byte) with bounds checking: it refuses any dimension whose lower bound
+// is not 1, computes true strides across 3+ dimensions, and treats scalar
+// byte/Valuer/Scanner slices ([]byte, qt.Vector, qt.Multirange) as leaf
+// elements rather than extra dimensions.
 type multiDimArrayGuard struct {
-	next pgtype.ArraySetter
-	typ  reflect.Type
+	target    reflect.Value // addressable slice
+	leafSlice reflect.Value // flat slice populated by ScanIndex
+	typ       reflect.Type
 }
 
-func (g multiDimArrayGuard) SetDimensions(dims []pgtype.ArrayDimension) error {
+func arrayCardinality(dims []pgtype.ArrayDimension) int {
+	if len(dims) == 0 {
+		return 0
+	}
+	n := 1
+	for _, d := range dims {
+		n *= int(d.Length)
+	}
+	return n
+}
+
+func multiDimLeafSliceType(rt reflect.Type) (reflect.Type, int) {
+	dims := 1
+	for rt.Elem().Kind() == reflect.Slice && !sliceElemIsScalar(rt.Elem()) {
+		dims++
+		rt = rt.Elem()
+	}
+	return rt, dims
+}
+
+func buildMultiDimSlice(sliceType reflect.Type, dims []pgtype.ArrayDimension, flat reflect.Value, offset int) reflect.Value {
+	if len(dims) == 1 {
+		end := offset + int(dims[0].Length)
+		return flat.Slice3(offset, end, end)
+	}
+	n := int(dims[0].Length)
+	stride := arrayCardinality(dims[1:])
+	out := reflect.MakeSlice(sliceType, n, n)
+	for i := range n {
+		out.Index(i).Set(buildMultiDimSlice(sliceType.Elem(), dims[1:], flat, offset+i*stride))
+	}
+	return out
+}
+
+func (g *multiDimArrayGuard) SetDimensions(dims []pgtype.ArrayDimension) error {
 	for i, d := range dims {
 		if d.LowerBound != 1 {
 			return fmt.Errorf("pgxexec: array dimension %d has lower bound %d, not 1, and cannot be read into %s (the bound would be lost): scan into pgtype.Array[T]", i+1, d.LowerBound, g.typ)
 		}
+		if d.Length < 0 {
+			return fmt.Errorf("pgxexec: invalid negative array length %d", d.Length)
+		}
 	}
-	return g.next.SetDimensions(dims)
+	if dims == nil {
+		g.target.Set(reflect.Zero(g.typ))
+		return nil
+	}
+	if len(dims) == 0 || (len(dims) == 1 && dims[0].Length == 0) {
+		g.target.Set(reflect.MakeSlice(g.typ, 0, 0))
+		return nil
+	}
+	lowestSliceType, sliceDims := multiDimLeafSliceType(g.typ)
+	if len(dims) != sliceDims {
+		return fmt.Errorf("pgxexec: PostgreSQL array has %d dimensions but %s has %d dimensions", len(dims), g.typ, sliceDims)
+	}
+	count := arrayCardinality(dims)
+	flat := reflect.MakeSlice(lowestSliceType, count, count)
+	g.target.Set(buildMultiDimSlice(g.typ, dims, flat, 0))
+	g.leafSlice = flat
+	return nil
 }
-func (g multiDimArrayGuard) ScanIndex(i int) any { return g.next.ScanIndex(i) }
-func (g multiDimArrayGuard) ScanIndexType() any  { return g.next.ScanIndexType() }
 
-// multiDimArraySetter is the one place that asks pgx for its multi-dimensional
-// slice setter: both tryWrapArrayGuard (plan time, to build the guard) and
-// multiDimGuardPlan.Scan (scan time, for the concrete target) need it, and
-// the setter pgx builds is checked, not asserted blindly.
-func multiDimArraySetter(target any) (pgtype.ArraySetter, reflect.Type, bool) {
-	_, nextValue, ok := pgtype.TryWrapPtrMultiDimSliceScanPlan(target)
-	if !ok {
-		return nil, nil, false
-	}
-	setter, ok := nextValue.(pgtype.ArraySetter)
-	if !ok {
-		return nil, nil, false
-	}
-	return setter, reflect.TypeOf(target).Elem(), true
+func (g *multiDimArrayGuard) ScanIndex(i int) any { return g.leafSlice.Index(i).Addr().Interface() }
+func (g *multiDimArrayGuard) ScanIndexType() any {
+	lowestSliceType, _ := multiDimLeafSliceType(g.typ)
+	return reflect.New(lowestSliceType.Elem()).Interface()
 }
 
 // multiDimGuardPlan is the [][]T counterpart of arrayGuardPlan: it keeps the
-// multi-dimensional shape pgx builds but checks the bounds first.
+// multi-dimensional shape while checking bounds and preserving 3+D strides.
 type multiDimGuardPlan struct{ next pgtype.ScanPlan }
 
 func (p *multiDimGuardPlan) SetNext(n pgtype.ScanPlan) { p.next = n }
 func (p *multiDimGuardPlan) nextPlan() pgtype.ScanPlan { return p.next }
 func (p *multiDimGuardPlan) Scan(src []byte, target any) error {
-	setter, typ, ok := multiDimArraySetter(target)
-	if !ok {
+	rv := reflect.ValueOf(target)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() || !isMultiDimSlice(rv.Type().Elem()) {
 		return fmt.Errorf("pgxexec: cannot scan a multidimensional array into %T", target)
 	}
-	return p.next.Scan(src, multiDimArrayGuard{next: setter, typ: typ})
+	return p.next.Scan(src, &multiDimArrayGuard{target: rv.Elem(), typ: rv.Type().Elem()})
 }
 
 var (
@@ -244,14 +288,8 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 	// named slices with their own scan path, net.IP is a byte slice with a
 	// text form): those are a one-dimensional array of composite elements
 	// and must not be interpreted as nested dimensions.
-	if el := st.Elem(); el.Kind() == reflect.Slice && !sliceElemIsScalar(el) {
-		// pgx's multi-dim setter silently rewrites the lower bounds and
-		// flattens unusual shapes; keep its shape building, check bounds.
-		setter, _, ok := multiDimArraySetter(target)
-		if !ok {
-			return nil, nil, false
-		}
-		return &multiDimGuardPlan{}, multiDimArrayGuard{next: setter, typ: st}, true
+	if isMultiDimSlice(st) {
+		return &multiDimGuardPlan{}, &multiDimArrayGuard{target: rv.Elem(), typ: st}, true
 	}
 	return &arrayGuardPlan{}, sliceArrayGuard{rv.Elem()}, true
 }
@@ -272,17 +310,127 @@ func tryWrapArrayGuard(target any) (pgtype.WrappedScanPlanNextSetter, any, bool)
 // own multi-dimensional slice plan — binary encoding then failed (or
 // double-encoded in text). Declining here lets that element plan fail, so
 // the multi-dimensional wrapper is reached instead.
+func isMultiDimSlice(rt reflect.Type) bool {
+	return rt != nil && rt.Kind() == reflect.Slice && rt.Elem().Kind() == reflect.Slice && !sliceElemIsScalar(rt.Elem())
+}
+
+func checkMultiDimSlice(rv reflect.Value) error {
+	if !rv.IsValid() || !isMultiDimSlice(rv.Type()) || rv.IsNil() || rv.Len() == 0 {
+		return nil
+	}
+	firstLen := rv.Index(0).Len()
+	if firstLen == 0 {
+		return fmt.Errorf("pgxexec: cannot encode %s with empty inner slice", rv.Type())
+	}
+	for i := 0; i < rv.Len(); i++ {
+		sub := rv.Index(i)
+		if sub.Len() != firstLen {
+			return fmt.Errorf("pgxexec: cannot encode ragged %s", rv.Type())
+		}
+		if err := checkMultiDimSlice(sub); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type multiDimSliceGetter struct {
+	slice reflect.Value
+	dims  []pgtype.ArrayDimension
+}
+
+func (a *multiDimSliceGetter) Dimensions() []pgtype.ArrayDimension {
+	if a.slice.IsNil() {
+		return nil
+	}
+	a.dims = a.dims[:0]
+	s := a.slice
+	for {
+		a.dims = append(a.dims, pgtype.ArrayDimension{Length: int32(s.Len()), LowerBound: 1})
+		if s.Len() == 0 {
+			break
+		}
+		s = s.Index(0)
+		if s.Kind() != reflect.Slice || sliceElemIsScalar(s.Type()) {
+			break
+		}
+	}
+	return a.dims
+}
+
+func (a *multiDimSliceGetter) Index(i int) any {
+	if len(a.dims) == 1 {
+		return a.slice.Index(i).Interface()
+	}
+	v := a.slice
+	rem := i
+	for d := 0; d < len(a.dims); d++ {
+		stride := 1
+		for k := d + 1; k < len(a.dims); k++ {
+			stride *= int(a.dims[k].Length)
+		}
+		v = v.Index(rem / stride)
+		rem %= stride
+	}
+	return v.Interface()
+}
+
+func (a *multiDimSliceGetter) IndexType() any {
+	t := a.slice.Type()
+	for t.Elem().Kind() == reflect.Slice && !sliceElemIsScalar(t.Elem()) {
+		t = t.Elem()
+	}
+	return reflect.New(t.Elem()).Elem().Interface()
+}
+
+type multiDimSlicePlan struct{ next pgtype.EncodePlan }
+
+func (p *multiDimSlicePlan) SetNext(n pgtype.EncodePlan) { p.next = n }
+func (p *multiDimSlicePlan) Encode(value any, buf []byte) ([]byte, error) {
+	rv := reflect.ValueOf(value)
+	if err := checkMultiDimSlice(rv); err != nil {
+		return nil, err
+	}
+	return p.next.Encode(&multiDimSliceGetter{slice: rv}, buf)
+}
+
 type arrayLiteral struct{ rv reflect.Value }
 
 func (a arrayLiteral) Value() (driver.Value, error) {
 	if a.rv.Kind() == reflect.Slice && a.rv.IsNil() {
 		return nil, nil
 	}
-	parts := make([]string, a.rv.Len())
+	return encodeArrayLiteralSlice(a.rv)
+}
+
+func encodeArrayLiteralSlice(rv reflect.Value) (string, error) {
+	if isMultiDimSlice(rv.Type()) {
+		if rv.Len() == 0 {
+			return "{}", nil
+		}
+		firstLen := rv.Index(0).Len()
+		if firstLen == 0 {
+			return "", fmt.Errorf("pgxexec: cannot encode %s with empty inner slice", rv.Type())
+		}
+		parts := make([]string, rv.Len())
+		for i := range parts {
+			sub := rv.Index(i)
+			if sub.Len() != firstLen {
+				return "", fmt.Errorf("pgxexec: cannot encode ragged %s", rv.Type())
+			}
+			s, err := encodeArrayLiteralSlice(sub)
+			if err != nil {
+				return "", err
+			}
+			parts[i] = s
+		}
+		return "{" + strings.Join(parts, ",") + "}", nil
+	}
+	parts := make([]string, rv.Len())
 	for i := range parts {
-		s, err := pgtext.ArrayElem(a.rv.Index(i).Interface())
+		s, err := pgtext.ArrayElem(rv.Index(i).Interface())
 		if err != nil {
-			return nil, fmt.Errorf("array element %d: %w", i, err)
+			return "", fmt.Errorf("array element %d: %w", i, err)
 		}
 		parts[i] = s
 	}
@@ -296,31 +444,25 @@ func (p *arrayLiteralPlan) Encode(value any, buf []byte) ([]byte, error) {
 	return p.next.Encode(arrayLiteral{reflect.ValueOf(value)}, buf)
 }
 
-// tryWrapMultiDimSliceEncode runs pgx's multi-dimensional slice planner before
-// pgx's 1-D TryWrapSliceEncodePlan when the element type is itself a slice
-// that represents another dimension (not []byte, qt.Vector, qt.Multirange,
-// etc.). Without this, pgx's 1-D slice wrapper tries to plan an inner []T
-// (such as []qt.Null[string] or []MyEnum) against the scalar element OID and
-// hits tryWrapArrayLiteral, silently corrupting [][]qt.Null[string] into a 1-D
-// text[] of "{...}" literals or failing on enums with SQLSTATE 22P02.
+// tryWrapMultiDimSliceEncode plans non-scalar multi-dimensional slices before
+// pgx's 1-D TryWrapSliceEncodePlan so inner slices (such as []qt.Null[string]
+// or []MyEnum) do not hit tryWrapArrayLiteral, ragged inputs never poison the
+// plan cache or fall back to 1-D flattening, and scalar slice elements such as
+// [][]byte use their true leaf type.
 func tryWrapMultiDimSliceEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
 	if _, isValuer := value.(driver.Valuer); isValuer {
 		return nil, nil, false
 	}
-	rt := reflect.TypeOf(value)
-	if rt == nil || rt.Kind() != reflect.Slice {
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() || !isMultiDimSlice(rv.Type()) {
 		return nil, nil, false
 	}
-	et := rt.Elem()
-	if et.Kind() != reflect.Slice || sliceElemIsScalar(et) {
-		return nil, nil, false
-	}
-	return pgtype.TryWrapMultiDimSliceEncodePlan(value)
+	return &multiDimSlicePlan{}, &multiDimSliceGetter{slice: rv}, true
 }
 
 func tryWrapArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
 	rv := reflect.ValueOf(value)
-	if _, isValuer := value.(driver.Valuer); isValuer || rv.Kind() != reflect.Slice {
+	if _, isValuer := value.(driver.Valuer); isValuer || !rv.IsValid() || rv.Kind() != reflect.Slice {
 		return nil, nil, false // a slice type with its own text form (qt.Multirange, qt.Vector)
 	}
 	if et := rv.Type().Elem(); et.Kind() == reflect.Uint8 ||
@@ -339,6 +481,21 @@ func tryWrapArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bo
 	}
 	if elementHasRegisteredPgType(rv.Type().Elem()) {
 		return nil, nil, false // pgx plans this element itself; see arrayLiteral
+	}
+	return &arrayLiteralPlan{}, arrayLiteral{rv}, true
+}
+
+// tryWrapMultiDimArrayLiteral is the simple-protocol (OID 0) last resort for
+// non-scalar multi-dimensional slices ([][]int32, [][]qt.Null[string], [][]Enum,
+// [][][]byte). Extended-protocol calls (OID != 0) are claimed earlier by
+// tryWrapMultiDimSliceEncode.
+func tryWrapMultiDimArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+	if _, isValuer := value.(driver.Valuer); isValuer {
+		return nil, nil, false
+	}
+	rv := reflect.ValueOf(value)
+	if !rv.IsValid() || !isMultiDimSlice(rv.Type()) {
+		return nil, nil, false
 	}
 	return &arrayLiteralPlan{}, arrayLiteral{rv}, true
 }

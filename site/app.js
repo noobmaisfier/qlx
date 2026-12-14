@@ -642,7 +642,7 @@ _, err := client.One[int64](ctx,
 
     // Clauses & Joins
     { sql: 'DISTINCT / DISTINCT ON (expr)', qlx: '.Distinct() / .DistinctOn(cols...)', cat: 'Clauses', note: 'V029 verifies DISTINCT ON expressions lead the ORDER BY.' },
-    { sql: 'INNER / LEFT / RIGHT / FULL / CROSS JOIN', qlx: '.Join / .LeftJoin / .RightJoin / .FullJoin / .CrossJoin', cat: 'Clauses', note: 'Use .On(pred) or .OnFK(fk); wrap optional-side columns in q.Nullable(col).' },
+    { sql: 'INNER / LEFT / RIGHT / FULL / CROSS / NATURAL JOIN', qlx: '.Join / .LeftJoin / .RightJoin / .FullJoin / .CrossJoin / .Natural*Join', cat: 'Clauses', note: 'Use .On(pred), .OnFK(fk), or .Using(cols...); wrap optional-side columns in q.Nullable(col).' },
     { sql: 'LATERAL (subquery)', qlx: 'q.Lateral(subquery, "alias")', cat: 'Clauses', note: 'Renderer enforces PostgreSQL left-to-right LATERAL scope visibility (ErrScope).' },
     { sql: 'ORDER BY ... DESC NULLS LAST', qlx: '.OrderBy(col.Desc().NullsLast())', cat: 'Clauses', note: 'For untrusted URL sort strings, map allowlists with q.NewSorts(...).' },
     { sql: 'FETCH FIRST n ROWS WITH TIES', qlx: '.FetchFirst(n).WithTies()', cat: 'Clauses', note: 'ErrShape rejects mixing Limit with FetchFirst, or WithTies without OrderBy.' },

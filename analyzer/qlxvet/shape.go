@@ -399,7 +399,10 @@ func (c *checker) outWidthDepth(e ast.Expr, depth int) (int, bool) {
 	return 0, false
 }
 
-var joinMethods = map[string]bool{"Join": true, "LeftJoin": true, "RightJoin": true, "FullJoin": true, "CrossJoin": true}
+var joinMethods = map[string]bool{
+	"Join": true, "LeftJoin": true, "RightJoin": true, "FullJoin": true, "CrossJoin": true,
+	"NaturalJoin": true, "NaturalLeftJoin": true, "NaturalRightJoin": true, "NaturalFullJoin": true,
+}
 
 // shapeChain checks one complete method chain.
 func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {

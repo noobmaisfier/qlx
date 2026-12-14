@@ -87,6 +87,10 @@ func selects() {
 	use(q.Select(Users.ID).From(Users).OrderBy(Users.ID.Asc()).FetchFirst(1).WithTies())                    // fine
 	use(q.Select(Users.ID).CrossJoin(Orders))                                                               // want `V012 CrossJoin without From` `V006`
 	use(q.Select(Users.ID).From(Users).CrossJoin(Orders))                                                   // fine
+	use(q.Select(Users.ID).NaturalJoin(Orders))                                                             // want `V012 NaturalJoin without From` `V006`
+	use(q.Select(Users.ID).From(Users).NaturalJoin(Orders).ForUpdate().Of(Orders))                          // fine
+	use(q.Select(Users.ID).From(Users).Join(Orders).Using("id").ForUpdate().Of(Orders))                     // fine
+	use(q.Select(Users.ID, Accounts.ID).From(Users).Join(Orders).Using("id"))                               // want `V006 column Accounts.ID`
 	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Orders))                                              // want `V016 Of\(Orders\)`
 	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Users))                                               // fine
 	use(q.Select(Users.ID).From(Users).ForUpdate().Of(Users.Only()))                                        // want `V013 FOR UPDATE OF does not accept ONLY`

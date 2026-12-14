@@ -517,3 +517,71 @@ func TestRepackWithoutTable(t *testing.T) {
 		t.Fatalf("Repack with a table: %q %v", sql, err)
 	}
 }
+
+func TestJoinUsingAndNatural(t *testing.T) {
+	d := q.Dialect{Version: q.PG18}
+	u := Users.As("u")
+	o := Orders.As("o")
+
+	cases := []struct {
+		name string
+		q    q.Statement
+		want string
+	}{
+		{
+			"inner using single",
+			q.Select(u.ID, o.Total).From(u).Join(o).Using("id"),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" JOIN "public"."orders" AS "o" USING ("id")`,
+		},
+		{
+			"left using multiple",
+			q.Select(u.ID, o.Total).From(u).LeftJoin(o).Using("id", "user_id"),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" LEFT JOIN "public"."orders" AS "o" USING ("id", "user_id")`,
+		},
+		{
+			"right using",
+			q.Select(u.ID, o.Total).From(u).RightJoin(o).Using("id"),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" RIGHT JOIN "public"."orders" AS "o" USING ("id")`,
+		},
+		{
+			"full using",
+			q.Select(u.ID, o.Total).From(u).FullJoin(o).Using("id"),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" FULL JOIN "public"."orders" AS "o" USING ("id")`,
+		},
+		{
+			"natural join",
+			q.Select(u.ID, o.Total).From(u).NaturalJoin(o),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" NATURAL JOIN "public"."orders" AS "o"`,
+		},
+		{
+			"natural left join",
+			q.Select(u.ID, o.Total).From(u).NaturalLeftJoin(o),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" NATURAL LEFT JOIN "public"."orders" AS "o"`,
+		},
+		{
+			"natural right join",
+			q.Select(u.ID, o.Total).From(u).NaturalRightJoin(o),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" NATURAL RIGHT JOIN "public"."orders" AS "o"`,
+		},
+		{
+			"natural full join",
+			q.Select(u.ID, o.Total).From(u).NaturalFullJoin(o),
+			`SELECT "u"."id", "o"."total" FROM "public"."users" AS "u" NATURAL FULL JOIN "public"."orders" AS "o"`,
+		},
+	}
+	for _, tc := range cases {
+		sql, _, err := q.SQL(d, tc.q)
+		if err != nil || sql != tc.want {
+			t.Errorf("%s:\n got  %q (err=%v)\n want %q", tc.name, sql, err, tc.want)
+		}
+	}
+
+	// Mutating the caller's slice passed to Using must not alter the rendered query.
+	cols := []string{"id", "tenant_id"}
+	st := q.Select(u.ID).From(u).Join(o).Using(cols...)
+	cols[0] = "mutated"
+	sql, _, err := q.SQL(d, st)
+	if err != nil || !strings.Contains(sql, `USING ("id", "tenant_id")`) {
+		t.Fatalf("Using slice aliasing: got %q err=%v", sql, err)
+	}
+}
