@@ -69,6 +69,7 @@ func RegisterRangeTypes(m *pgtype.Map) {
 		tryWrapDateEncode,
 		tryWrapLocalTimeEncode,
 		tryWrapNumericEncode,
+		tryWrapMultiDimSliceEncode,
 	}, m.TryWrapEncodePlanFuncs...)
 	m.TryWrapEncodePlanFuncs = append(m.TryWrapEncodePlanFuncs, tryWrapArrayLiteral) // last resort: text form, for the simple protocol
 	m.TryWrapScanPlanFuncs = append([]pgtype.TryWrapScanPlanFunc{tryWrapRangeScan, tryWrapMultirangeScan, tryWrapArrayGuard}, m.TryWrapScanPlanFuncs...)

@@ -296,6 +296,28 @@ func (p *arrayLiteralPlan) Encode(value any, buf []byte) ([]byte, error) {
 	return p.next.Encode(arrayLiteral{reflect.ValueOf(value)}, buf)
 }
 
+// tryWrapMultiDimSliceEncode runs pgx's multi-dimensional slice planner before
+// pgx's 1-D TryWrapSliceEncodePlan when the element type is itself a slice
+// that represents another dimension (not []byte, qt.Vector, qt.Multirange,
+// etc.). Without this, pgx's 1-D slice wrapper tries to plan an inner []T
+// (such as []qt.Null[string] or []MyEnum) against the scalar element OID and
+// hits tryWrapArrayLiteral, silently corrupting [][]qt.Null[string] into a 1-D
+// text[] of "{...}" literals or failing on enums with SQLSTATE 22P02.
+func tryWrapMultiDimSliceEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
+	if _, isValuer := value.(driver.Valuer); isValuer {
+		return nil, nil, false
+	}
+	rt := reflect.TypeOf(value)
+	if rt == nil || rt.Kind() != reflect.Slice {
+		return nil, nil, false
+	}
+	et := rt.Elem()
+	if et.Kind() != reflect.Slice || sliceElemIsScalar(et) {
+		return nil, nil, false
+	}
+	return pgtype.TryWrapMultiDimSliceEncodePlan(value)
+}
+
 func tryWrapArrayLiteral(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
 	rv := reflect.ValueOf(value)
 	if _, isValuer := value.(driver.Valuer); isValuer || rv.Kind() != reflect.Slice {

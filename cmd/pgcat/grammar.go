@@ -35,6 +35,16 @@ var trackedNonterminals = []string{
 
 func grammarCmd(y, mapPath, outPath, cheat string, fill bool, out io.Writer) error {
 	if y == "" {
+		if cheat != "" && !fill && outPath == "" {
+			m, err := grammar.LoadMap(mapPath)
+			if err != nil {
+				return err
+			}
+			if ps := grammar.Validate(m); len(ps) > 0 {
+				return fmt.Errorf("grammar: %d invalid entries, first: %v", len(ps), ps[0])
+			}
+			return os.WriteFile(cheat, []byte(grammar.Cheatsheet(m)), 0o644)
+		}
 		return fmt.Errorf("grammar: -y gram.y is required (paths or https URLs, comma-separated: one per PostgreSQL version)")
 	}
 	var ledgers []*grammar.Ledger

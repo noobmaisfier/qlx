@@ -276,3 +276,15 @@ func TestGroupingRefOnBaseTable(t *testing.T) {
 	_ = wantOK(t, "derived grouped by itself",
 		q.Select(q.Ref(sub, Users.Email.As("em")), q.CountAll().As("c")).From(sub).GroupBy(q.Ref(sub, Users.Email.As("em"))))
 }
+
+func TestSubqueryPredicatesRequireOneColumn(t *testing.T) {
+	sub2 := q.Select(Orders.ID, Orders.UserID).From(Orders)
+	for name, pred := range map[string]q.Pred{
+		"InSelect":    q.InSelect(Users.ID.Expr, sub2),
+		"NotInSelect": q.NotInSelect(Users.ID, sub2),
+		"AnySelect":   q.AnySelect(Users.ID, q.OpEq, sub2),
+		"AllSelect":   q.AllSelect(Users.ID, q.OpNe, sub2),
+	} {
+		wantErrShape(t, name, q.Select(Users.ID).From(Users).Where(pred))
+	}
+}

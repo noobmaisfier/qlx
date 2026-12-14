@@ -442,8 +442,7 @@ type inSelectNode struct {
 }
 
 func (n inSelectNode) render(b *builder) {
-	if isTypedNil(n.q) {
-		b.fail(fmt.Errorf("%w: InSelect has nil query", ErrShape))
+	if !checkOneColSubquery(b, n.q, "InSelect") {
 		return
 	}
 	wrapIfCompound(b, n.l)

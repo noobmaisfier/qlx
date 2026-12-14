@@ -1,7 +1,6 @@
 package qlx
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/noobmaisfier/qlx/qt"
@@ -335,8 +334,7 @@ type quantNode struct {
 }
 
 func (n quantNode) render(b *builder) {
-	if isTypedNil(n.sub) {
-		b.fail(fmt.Errorf("%w: %s SELECT has nil query", ErrShape, n.q))
+	if !checkOneColSubquery(b, n.sub, n.q+" SELECT") {
 		return
 	}
 	if !CmpOp(n.op).valid() {

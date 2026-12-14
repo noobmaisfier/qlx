@@ -84,10 +84,11 @@ scripts/with_pg.sh go test ./...
 
 ### 1.3 Bump the release version in documentation
 
-Update `README.md` to reference `vX.Y.Z` in:
+Update `README.md` (and `site/*.html` badges/footers) to reference `vX.Y.Z` in:
 - The "Current release:" status callout.
 - The "Modules" table.
 - The "Verification" section ("including the vX.Y.Z release").
+- `site/*.html` (`brand-badge` and footer version).
 
 Commit the changes:
 

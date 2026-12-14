@@ -57,7 +57,7 @@ func (t *Tx) Exec(ctx context.Context, st qlx.Statement, binds ...qlx.Binding) (
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return t.tx.Exec(ctx, sql, args...)
+	return t.tx.Exec(ctx, sql, withExecArgs(sql, args)...)
 }
 
 // ExecAffected runs st inside the transaction and reports how many rows

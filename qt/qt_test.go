@@ -151,3 +151,16 @@ func TestOptSome(t *testing.T) {
 		t.Fatalf("OptSome(Of(\"\")) = %+v, want set Some(\"\")", got)
 	}
 }
+
+func TestNullScanOid8(t *testing.T) {
+	var o qt.Null[qt.Oid8]
+	if err := o.Scan(int64(42)); err != nil || !o.Valid || o.V != "42" {
+		t.Fatalf("Null[Oid8].Scan(int64(42)) = %+v, err=%v", o, err)
+	}
+	if err := o.Scan(uint64(18446744073709551615)); err != nil || !o.Valid || o.V != "18446744073709551615" {
+		t.Fatalf("Null[Oid8].Scan(uint64 max) = %+v, err=%v", o, err)
+	}
+	if err := o.Scan("99"); err != nil || !o.Valid || o.V != "99" {
+		t.Fatalf("Null[Oid8].Scan(\"99\") = %+v, err=%v", o, err)
+	}
+}

@@ -121,6 +121,8 @@ OVERRIDE = [
  (r"^func_application: func_name '\(' VARIADIC|^func_application: func_name '\(' func_arg_list ',' VARIADIC", {"status": "partial", "symbol": "generated wrappers for variadic functions take a slice", "reason": "VARIADIC is applied by the wrapper, not spelled by the caller"}),
  (r"^func_application", {"status": "supported", "symbol": "generated pgcat wrappers, AggExpr (DISTINCT via CountDistinct, ORDER BY via OrderedAgg)"}),
  (r"^table_ref: .*xmltable", {"status": "unsupported", "reason": "XMLTABLE is not modelled (XML)"}),
+ (r"^join_qual: USING ", {"status": "unsupported", "reason": "JOIN ... USING is not modelled; write the equality predicate explicitly with JoinBuilder.On"}),
+ (r"^joined_table: .*NATURAL ", {"status": "unsupported", "reason": "NATURAL JOIN is not modelled; write explicit JoinBuilder.On or OnFK conditions instead"}),
 ]
 def prod_entry(key, nt):
     for rx, e in OVERRIDE:

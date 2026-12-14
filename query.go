@@ -716,6 +716,19 @@ func (s SampledTable) renderFrom(b *builder) {
 // Scalar subqueries
 // ---------------------------------------------------------------------------
 
+func checkOneColSubquery(b *builder, q Query, what string) bool {
+	if isTypedNil(q) {
+		b.fail(fmt.Errorf("%w: %s has nil query", ErrShape, what))
+		return false
+	}
+	cols := q.outNames()
+	if len(cols) != 1 {
+		b.fail(fmt.Errorf("%w: %s subquery must select 1 column (got %d)", ErrShape, what, len(cols)))
+		return false
+	}
+	return true
+}
+
 func checkSingleColSubquery(b *builder, q Query, name, what string) bool {
 	if isTypedNil(q) {
 		b.fail(fmt.Errorf("%w: %s has nil query", ErrShape, what))

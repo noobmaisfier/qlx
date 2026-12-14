@@ -130,6 +130,39 @@ func TestMultiDimSliceEncodeInt4Array(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "2024-01-01") {
 		t.Errorf("[]Date vs OID 0 = %q %v", b, err)
 	}
+
+	// W3-4: 2-D [][]qt.Null[string] and [][]Mood must take pgx's multi-dim plan,
+	// never the 1-D arrayLiteral fallback.
+	type mood string
+	m.RegisterType(&pgtype.Type{Name: "mood", OID: 90001, Codec: &pgtype.EnumCodec{}})
+	m.RegisterType(&pgtype.Type{Name: "_mood", OID: 90002, Codec: &pgtype.ArrayCodec{ElementType: &pgtype.Type{Name: "mood", OID: 90001, Codec: &pgtype.EnumCodec{}}}})
+
+	inNulls := [][]qt.Null[string]{
+		{qt.Some("a"), qt.None[string]()},
+		{qt.Some("b"), qt.Some("c")},
+	}
+	for _, format := range []int16{pgtype.BinaryFormatCode, pgtype.TextFormatCode} {
+		b, err := m.Encode(pgtype.TextArrayOID, format, inNulls, nil)
+		if err != nil {
+			t.Fatalf("format=%d encode [][]Null[string]: %v", format, err)
+		}
+		var out [][]qt.Null[string]
+		if err := m.Scan(pgtype.TextArrayOID, format, b, &out); err != nil || !reflect.DeepEqual(out, inNulls) {
+			t.Errorf("format=%d [][]Null[string] round trip = %v %v (encoded %q)", format, out, err, b)
+		}
+	}
+
+	inMoods := [][]mood{{"happy", "sad"}, {"calm", "bold"}}
+	for _, format := range []int16{pgtype.BinaryFormatCode, pgtype.TextFormatCode} {
+		b, err := m.Encode(90002, format, inMoods, nil)
+		if err != nil {
+			t.Fatalf("format=%d encode [][]mood: %v", format, err)
+		}
+		var out [][]mood
+		if err := m.Scan(90002, format, b, &out); err != nil || !reflect.DeepEqual(out, inMoods) {
+			t.Errorf("format=%d [][]mood round trip = %v %v (encoded %q)", format, out, err, b)
+		}
+	}
 }
 
 // *Null[Range[T]] / *Null[Multirange[T]] scan through Map.Scan in binary

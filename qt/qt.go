@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/noobmaisfier/qlx/internal/pgtext"
@@ -77,6 +78,18 @@ func (n *Null[T]) Scan(src any) error {
 		text = x
 	case []byte:
 		text = string(x)
+	case int64, uint64:
+		var v T
+		if rv := reflect.ValueOf(&v).Elem(); rv.Kind() == reflect.String {
+			if i, ok := x.(int64); ok {
+				rv.SetString(strconv.FormatInt(i, 10))
+			} else {
+				rv.SetString(strconv.FormatUint(x.(uint64), 10))
+			}
+			n.V, n.Valid = v, true
+			return nil
+		}
+		return err
 	default:
 		return err
 	}

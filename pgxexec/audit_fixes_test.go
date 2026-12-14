@@ -3,6 +3,8 @@ package pgxexec_test
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -211,6 +213,37 @@ func TestExecuteAndArrayEmptyLivePG(t *testing.T) {
 		if cnt, err := pgxexec.One[int64](ctx, tx, render(t, q.Select(q.CountAll()).From(Users).Where(Users.Email.Eq("arr@test.local"), Users.Email.IsNotNull()))); err != nil || cnt != 1 {
 			t.Fatalf("sanity count: cnt=%d err=%v", cnt, err)
 		}
+
+		// W3-1: Client/Tx.Exec also switches parameterized EXECUTE to simple protocol.
+		d, err := pgxexec.DetectDialect(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cli := &pgxexec.Client{Pool: p, Dialect: d, Shapes: q.DefaultShapes}
+		rollbackSentinel := errors.New("rollback test tx")
+		err = cli.InTx(ctx, pgx.TxOptions{}, pgxexec.Retry{}, func(ctx context.Context, cliTx *pgxexec.Tx) error {
+			if _, err := cliTx.Exec(ctx, q.InsertInto(Users).Row(Users.Email.To("tx-exec@test.local"), Users.Balance.To(1))); err != nil {
+				return err
+			}
+			ep := q.NewParam[string]()
+			if _, err := cliTx.Exec(ctx, q.Prepare("audit_exec_del_tx", q.DeleteFrom(Users).Where(Users.Email.EqX(ep)), q.Declare(ep, q.PgText))); err != nil {
+				return err
+			}
+			defer func() {
+				_, _ = cliTx.Exec(ctx, q.Deallocate("audit_exec_del_tx"))
+			}()
+			tag, err := cliTx.Exec(ctx, q.Execute("audit_exec_del_tx", "tx-exec@test.local"))
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("rows affected = %d, want 1", tag.RowsAffected())
+			}
+			return rollbackSentinel
+		})
+		if !errors.Is(err, rollbackSentinel) {
+			t.Fatalf("Tx.Exec bound Execute: %v", err)
+		}
 	})
 }
 
@@ -237,4 +270,47 @@ func TestLTreeQueryArrayLivePG(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ltree ? []qt.LQuery via Connect: ok=%v err=%v", ok, err)
 	}
+}
+
+func TestMultiDimNullAndEnumLivePG(t *testing.T) {
+	p := pool(t)
+	inRollbackTx(t, p, func(ctx context.Context, tx pgx.Tx) {
+		type auditMood string
+		if _, err := tx.Exec(ctx, "CREATE TYPE audit_mood AS ENUM ('happy', 'sad', 'calm')"); err != nil {
+			t.Fatal(err)
+		}
+		if err := pgxexec.LoadTypes(ctx, tx.Conn()); err != nil {
+			t.Fatalf("LoadTypes: %v", err)
+		}
+		if _, err := tx.Exec(ctx, "CREATE TEMP TABLE md_test (ns text[][], ms audit_mood[][])"); err != nil {
+			t.Fatal(err)
+		}
+
+		inNulls := [][]qt.Null[string]{
+			{qt.Some("a"), qt.None[string]()},
+			{qt.Some("b"), qt.Some("c")},
+		}
+		inMoods := [][]auditMood{
+			{"happy", "sad"},
+			{"calm", "happy"},
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO md_test (ns, ms) VALUES ($1, $2)", inNulls, inMoods); err != nil {
+			t.Fatalf("INSERT 2-D Null/Enum: %v", err)
+		}
+		var ndims int
+		if err := tx.QueryRow(ctx, "SELECT array_ndims(ns) FROM md_test").Scan(&ndims); err != nil || ndims != 2 {
+			t.Fatalf("array_ndims(ns) = %d err=%v, want 2", ndims, err)
+		}
+		var outNulls [][]qt.Null[string]
+		var outMoods [][]auditMood
+		if err := tx.QueryRow(ctx, "SELECT ns, ms FROM md_test").Scan(&outNulls, &outMoods); err != nil {
+			t.Fatalf("SELECT 2-D Null/Enum: %v", err)
+		}
+		if !reflect.DeepEqual(outNulls, inNulls) {
+			t.Fatalf("[][]Null[string] round trip = %v, want %v", outNulls, inNulls)
+		}
+		if !reflect.DeepEqual(outMoods, inMoods) {
+			t.Fatalf("[][]auditMood round trip = %v, want %v", outMoods, inMoods)
+		}
+	})
 }

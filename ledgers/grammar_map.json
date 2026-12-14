@@ -1327,8 +1327,8 @@
       "symbol": "JoinBuilder.On / OnFK"
     },
     "join_qual: USING '(' name_list ')' opt_alias_clause_for_join_using": {
-      "status": "supported",
-      "symbol": "JoinBuilder.On / OnFK"
+      "reason": "JOIN ... USING is not modelled; write the equality predicate explicitly with JoinBuilder.On",
+      "status": "unsupported"
     },
     "join_type: FULL opt_outer": {
       "status": "supported",
@@ -1359,12 +1359,12 @@
       "symbol": "SelectQuery.Join / LeftJoin / RightJoin / FullJoin / CrossJoin"
     },
     "joined_table: table_ref NATURAL JOIN table_ref": {
-      "status": "supported",
-      "symbol": "SelectQuery.Join / LeftJoin / RightJoin / FullJoin / CrossJoin"
+      "reason": "NATURAL JOIN is not modelled; write explicit JoinBuilder.On or OnFK conditions instead",
+      "status": "unsupported"
     },
     "joined_table: table_ref NATURAL join_type JOIN table_ref": {
-      "status": "supported",
-      "symbol": "SelectQuery.Join / LeftJoin / RightJoin / FullJoin / CrossJoin"
+      "reason": "NATURAL JOIN is not modelled; write explicit JoinBuilder.On or OnFK conditions instead",
+      "status": "unsupported"
     },
     "joined_table: table_ref join_type JOIN table_ref join_qual": {
       "status": "supported",
