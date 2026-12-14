@@ -119,7 +119,7 @@ client, err := pgxexec.Connect(ctx, os.Getenv("DATABASE_URL"), pgxexec.ConnectOp
     Mode:         pgxexec.CacheStatements, // Zero value: preserves DSN default_query_exec_mode; use CacheDescribe (PgBouncer) or Simple
     Spec:         &db.Spec,                // Target PostgreSQL versions and table fingerprints
     MinServer:    16,                      // Minimum supported PostgreSQL major version
-    AfterConnect: db.RegisterTypes,        // Optional additional per-connection registration
+    // AfterConnect: myCustomCodecs,       // Optional: extra codecs (pgxexec already runs RegisterRangeTypes + LoadTypes)
     Tracer:       tracer,                  // Optional pgxexec.Tracer (or pgxexec.Tracers{...})
     Shapes:       qlx.DefaultShapes,       // Optional custom *qlx.ShapeCache
     OnAhead:      func(serverMajor int, targets []int) { /* server newer than Spec.Targets */ },

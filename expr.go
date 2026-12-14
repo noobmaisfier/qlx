@@ -3,6 +3,7 @@ package qlx
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,13 +23,23 @@ type TableRef struct {
 	only                bool     // from Only(): render ONLY in FROM/JOIN and DML targets
 }
 
+func (t TableRef) clone() TableRef {
+	t.Required = slices.Clone(t.Required)
+	t.PK = slices.Clone(t.PK)
+	return t
+}
+
 // Only returns the table with ONLY: the rows of the table itself, not those of
 // its inheritance children or partitions. PostgreSQL accepts it in SELECT's
 // FROM/JOIN, UPDATE, DELETE, MERGE and LOCK TABLE; everywhere else the
 // renderer refuses it (ErrShape), including TRUNCATE and VACUUM/ANALYZE
 // targets: those statements have their own statement-level Only methods
 // (TruncateStmt.Only, MaintTarget.Only) instead of taking it on the table.
-func (t TableRef) Only() TableRef { t.only = true; return t }
+func (t TableRef) Only() TableRef {
+	t = t.clone()
+	t.only = true
+	return t
+}
 
 func (t TableRef) key() string {
 	if t.Alias != "" {
@@ -42,7 +53,7 @@ func (t TableRef) scopeKey() string { return t.key() }
 // Table is implemented by every generated table symbol (it embeds TableRef).
 type Table interface{ tableRef() TableRef }
 
-func (t TableRef) tableRef() TableRef { return t }
+func (t TableRef) tableRef() TableRef { return t.clone() }
 
 func (t TableRef) renderName(b *builder) {
 	if t.Schema != "" {
@@ -88,6 +99,10 @@ func (t TableRef) renderFrom(b *builder) {
 type FromItem interface {
 	renderFrom(b *builder)
 	scopeKey() string
+}
+
+func newColRef(t TableRef, name string) colRef {
+	return colRef{t: t.clone(), name: name}
 }
 
 type colRef struct {
@@ -1020,7 +1035,7 @@ type Col[T any] struct {
 
 // NewCol is used by generated code.
 func NewCol[T any](t TableRef, name string) Col[T] {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return Col[T]{Expr[T]{r}, colOps[T]{r}}
 }
 
@@ -1093,7 +1108,7 @@ type NumCol[T Num] struct {
 
 // NewNumCol is used by generated code.
 func NewNumCol[T Num](t TableRef, name string) NumCol[T] {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return NumCol[T]{NumExpr[T]{Expr[T]{r}}, colOps[T]{r}}
 }
 
@@ -1145,7 +1160,7 @@ type TextCol[T Text] struct {
 
 // NewTextCol is used by generated code.
 func NewTextCol[T Text](t TableRef, name string) TextCol[T] {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return TextCol[T]{TextExpr[T]{Expr[T]{r}}, colOps[T]{r}}
 }
 
@@ -1175,7 +1190,7 @@ type TimeCol[T TimeT] struct {
 
 // NewTimeCol is used by generated code.
 func NewTimeCol[T TimeT](t TableRef, name string) TimeCol[T] {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return TimeCol[T]{TimeExpr[T]{Expr[T]{r}}, colOps[T]{r}}
 }
 
@@ -1211,7 +1226,7 @@ type DateCol[T DateT] struct {
 
 // NewDateCol is used by generated code.
 func NewDateCol[T DateT](t TableRef, name string) DateCol[T] {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return DateCol[T]{DateExpr[T]{Expr[T]{r}}, colOps[T]{r}}
 }
 

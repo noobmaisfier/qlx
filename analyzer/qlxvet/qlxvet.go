@@ -93,6 +93,7 @@ type checker struct {
 	assigns    map[types.Object]ast.Expr // single-assignment variable initializers (V025)
 	selInit    map[types.Object]ast.Expr // variable initializers, for the Select a variable holds (V018)
 	selExt     map[types.Object][]link   // self-extension links of a variable (sel = sel.LeftJoin(...), ...)
+	selCondExt map[types.Object]bool     // variables extended inside conditional/loop branches
 	selBad     map[types.Object]bool     // variables reassigned to something else, or whose address is taken
 	reassigned map[types.Object]bool
 	aliases    map[aliasKey]types.Object // one object per (table variable, alias literal)
@@ -493,9 +494,10 @@ func hasLink(ls []link, names ...string) bool {
 // about the invisible head of the chain may run on it.
 
 type qchain struct {
-	root  *ast.CallExpr // literal q.Select/q.Update/... root, or nil when unresolved
-	links []link
-	kind  string // Select, SelectExists, Update, DeleteFrom, InsertInto, Merge
+	root    *ast.CallExpr // literal q.Select/q.Update/... root, or nil when unresolved
+	links   []link
+	kind    string // Select, SelectExists, Update, DeleteFrom, InsertInto, Merge
+	condExt bool   // chain went through a variable extended inside an if/switch/loop
 }
 
 func queryKindOfFunc(fn *types.Func) string {
@@ -618,6 +620,14 @@ func (c *checker) extensionLinks(obj types.Object) []link {
 	return out
 }
 
+func (c *checker) hasCondExt(obj types.Object) bool {
+	if obj == nil {
+		return false
+	}
+	c.indexSelectVars()
+	return c.selCondExt[obj]
+}
+
 func (c *checker) resolveQueryChain(call *ast.CallExpr) qchain {
 	return c.resolveQueryExpr(call, 0)
 }
@@ -630,13 +640,16 @@ func (c *checker) resolveQueryExpr(e ast.Expr, depth int) qchain {
 	if !ok {
 		// A variable (or other expression) standing for a whole query.
 		if obj := c.varObj(e); obj != nil {
+			condExt := c.hasCondExt(obj)
 			if init := c.queryVarInit(obj); init != nil {
 				qc := c.resolveQueryExpr(init, depth+1)
 				if qc.kind != "" {
 					qc.links = dedupeLinks(append(qc.links, c.extensionLinks(obj)...))
+					qc.condExt = qc.condExt || condExt
 					return qc
 				}
 			}
+			return qchain{kind: queryKindOfType(c.exprType(e)), condExt: condExt}
 		}
 		return qchain{kind: queryKindOfType(c.exprType(e))}
 	}
@@ -649,9 +662,9 @@ func (c *checker) resolveQueryExpr(e ast.Expr, depth int) qchain {
 		}
 		bc := c.resolveQueryExpr(base, depth+1)
 		if bc.kind == "" {
-			return qchain{links: eff, kind: queryKindOfType(c.exprType(base))}
+			return qchain{links: eff, kind: queryKindOfType(c.exprType(base)), condExt: bc.condExt}
 		}
-		return qchain{root: bc.root, links: dedupeLinks(append(bc.links, eff...)), kind: bc.kind}
+		return qchain{root: bc.root, links: dedupeLinks(append(bc.links, eff...)), kind: bc.kind, condExt: bc.condExt}
 	}
 	fn := c.callee(rootCall)
 	if kind := queryKindOfFunc(fn); kind != "" {
@@ -660,7 +673,7 @@ func (c *checker) resolveQueryExpr(e ast.Expr, depth int) qchain {
 	if (isFunc(fn, "Tagged") || isFunc(fn, "Register")) && len(rootCall.Args) == 2 {
 		inner := c.resolveQueryExpr(rootCall.Args[1], depth+1)
 		if inner.kind != "" {
-			return qchain{root: inner.root, links: dedupeLinks(append(inner.links, links...)), kind: inner.kind}
+			return qchain{root: inner.root, links: dedupeLinks(append(inner.links, links...)), kind: inner.kind, condExt: inner.condExt}
 		}
 	}
 	// A helper that is one `return <chain>`.
@@ -668,7 +681,7 @@ func (c *checker) resolveQueryExpr(e ast.Expr, depth int) qchain {
 		if ret := c.helperReturn(lf); ret != nil && !hasLink(links, "Union", "UnionAll", "Intersect", "IntersectAll", "Except", "ExceptAll") {
 			inner := c.resolveQueryExpr(ret, depth+1)
 			if inner.kind != "" {
-				return qchain{root: inner.root, links: dedupeLinks(append(inner.links, links...)), kind: inner.kind}
+				return qchain{root: inner.root, links: dedupeLinks(append(inner.links, links...)), kind: inner.kind, condExt: inner.condExt}
 			}
 		}
 	}
@@ -693,7 +706,7 @@ func (c *checker) unboundedDML(call *ast.CallExpr, stack []ast.Node) {
 	default:
 		return
 	}
-	if hasLink(qc.links, "Where", "All") || !c.handedOn(call, stack) {
+	if hasLink(qc.links, "Where", "All") || qc.condExt || !c.handedOn(call, stack) {
 		return
 	}
 	c.report(call, "V002", kind+" chain has neither Where nor All; it will not render (add Where, or All() to mean every row)")
@@ -1659,11 +1672,14 @@ func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
 
 // rowUseOf classifies every RowValues call by how it is consumed across the
 // package (INSERT Values/Chunks, UpdateQuery.SetPatch, or standalone/other),
-// following variables assigned once.
+// following single-init and reassigned variables.
 func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 	if c.rowUses == nil {
 		c.rowUses = map[*ast.CallExpr]rowUse{}
 		handled := map[*ast.CallExpr]bool{}
+		varAssigns := map[types.Object][]*ast.CallExpr{}
+		lhsIdents := map[*ast.Ident]bool{}
+		argVarUses := map[*ast.Ident]bool{}
 		markInsert := func(rv *ast.CallExpr, n int) {
 			u := c.rowUses[rv]
 			if n > u.insertMaxRows {
@@ -1674,6 +1690,61 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 		markDirect := func(e ast.Expr) {
 			if rv, ok := ast.Unparen(e).(*ast.CallExpr); ok && isFunc(c.callee(rv), "RowValues") {
 				handled[rv] = true
+			}
+		}
+		for _, f := range c.pass.Files {
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch s := n.(type) {
+				case *ast.ValueSpec:
+					if len(s.Names) == len(s.Values) {
+						for i, id := range s.Names {
+							if o := c.pass.TypesInfo.Defs[id]; o != nil {
+								if rv, ok := ast.Unparen(s.Values[i]).(*ast.CallExpr); ok && isFunc(c.callee(rv), "RowValues") {
+									varAssigns[o] = append(varAssigns[o], rv)
+								}
+							}
+						}
+					}
+				case *ast.AssignStmt:
+					if len(s.Lhs) != len(s.Rhs) {
+						return true
+					}
+					for i, l := range s.Lhs {
+						id, ok := ast.Unparen(l).(*ast.Ident)
+						if !ok {
+							continue
+						}
+						lhsIdents[id] = true
+						var o types.Object
+						if s.Tok == token.DEFINE {
+							o = c.pass.TypesInfo.Defs[id]
+						} else {
+							o = c.pass.TypesInfo.Uses[id]
+						}
+						if o == nil {
+							continue
+						}
+						if rv, ok := ast.Unparen(s.Rhs[i]).(*ast.CallExpr); ok && isFunc(c.callee(rv), "RowValues") {
+							varAssigns[o] = append(varAssigns[o], rv)
+						}
+					}
+				}
+				return true
+			})
+		}
+		handleArg := func(e ast.Expr, apply func(rv *ast.CallExpr)) {
+			markDirect(e)
+			if rv, ok := c.rowValuesCall(e, 0); ok {
+				apply(rv)
+				return
+			}
+			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+				if o := c.varObj(id); o != nil && c.singleInit(o) == nil && len(varAssigns[o]) > 0 {
+					argVarUses[id] = true
+					for _, rv := range varAssigns[o] {
+						apply(rv)
+					}
+				}
 			}
 		}
 		for _, f := range c.pass.Files {
@@ -1693,10 +1764,7 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 						nrows = 2 // unknown/spread: treat conservatively as multi-row
 					}
 					for _, a := range cl.Args {
-						markDirect(a)
-						if rv, ok := c.rowValuesCall(a, 0); ok {
-							markInsert(rv, nrows)
-						}
+						handleArg(a, func(rv *ast.CallExpr) { markInsert(rv, nrows) })
 					}
 				case fn.Name() == "Chunks" && recvName(fn) == "InsertQuery" && len(cl.Args) > 0:
 					elems := chunkElems(cl.Args[0])
@@ -1705,21 +1773,27 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 						nrows = 2
 					}
 					for _, a := range elems {
-						markDirect(a)
-						if rv, ok := c.rowValuesCall(a, 0); ok {
-							markInsert(rv, nrows)
-						}
+						handleArg(a, func(rv *ast.CallExpr) { markInsert(rv, nrows) })
 					}
 				case fn.Name() == "SetPatch" && recvName(fn) == "UpdateQuery" && len(cl.Args) == 1:
-					markDirect(cl.Args[0])
-					if rv, ok := c.rowValuesCall(cl.Args[0], 0); ok {
+					handleArg(cl.Args[0], func(rv *ast.CallExpr) {
 						u := c.rowUses[rv]
 						u.inSetPatch = true
 						c.rowUses[rv] = u
-					}
+					})
 				}
 				return true
 			})
+		}
+		for id, obj := range c.pass.TypesInfo.Uses {
+			if lhsIdents[id] || argVarUses[id] || c.singleInit(obj) != nil {
+				continue
+			}
+			for _, rv := range varAssigns[obj] {
+				u := c.rowUses[rv]
+				u.outside = true
+				c.rowUses[rv] = u
+			}
 		}
 		for _, f := range c.pass.Files {
 			ast.Inspect(f, func(n ast.Node) bool {
@@ -1727,7 +1801,7 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 				if !ok || !isFunc(c.callee(cl), "RowValues") || handled[cl] {
 					return true
 				}
-				// If cl is assigned to a single-init variable used only inside
+				// If cl is assigned to a variable used only inside
 				// Values/Chunks/SetPatch, it is already recorded in c.rowUses and
 				// must not also be marked outside unless another use exists.
 				// Any direct call not handled above (e.g. passed to use() or a

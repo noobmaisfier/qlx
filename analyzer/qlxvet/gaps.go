@@ -314,7 +314,7 @@ func (c *checker) gapChain(call *ast.CallExpr, stack []ast.Node) {
 		if qc := c.resolveQueryChain(call); qc.root != nil {
 			switch qc.kind {
 			case "Select":
-				c.windowScope(qc.root, qc.links, complete)
+				c.windowScope(qc.root, qc.links, complete && !qc.condExt)
 			case "InsertInto", "Update", "Merge":
 				c.foreignTargets(qc.root, qc.links)
 			}
@@ -472,6 +472,40 @@ func (c *checker) varOrigin(o types.Object) (types.Object, bool) {
 	}
 }
 
+// windowPGName resolves e to its PostgreSQL window name when built with
+// q.NewWindow("name", ...) directly or via single-assignment copies.
+func (c *checker) windowPGName(e ast.Expr) (string, bool) {
+	return c.windowPGNameDepth(e, 0)
+}
+
+func (c *checker) windowPGNameDepth(e ast.Expr, depth int) (string, bool) {
+	if depth > 4 || e == nil {
+		return "", false
+	}
+	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+		if isFunc(c.callee(call), "NewWindow") && len(call.Args) >= 1 {
+			if tv, ok := c.pass.TypesInfo.Types[call.Args[0]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+				if name := constant.StringVal(tv.Value); name != "" {
+					return name, true
+				}
+			}
+		}
+		return "", false
+	}
+	o := c.varObj(e)
+	if o == nil {
+		return "", false
+	}
+	init := c.singleInit(o)
+	if init == nil && !c.selReassigned(o) {
+		init = c.pkgVarInit(o)
+	}
+	if init == nil {
+		return "", false
+	}
+	return c.windowPGNameDepth(init, depth+1)
+}
+
 // windowScope: Over(w.Spec()) or Over(w.Extend()) where w is not in this
 // query's Windows(...).
 func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
@@ -479,6 +513,7 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 		return
 	}
 	defined := map[types.Object]bool{}
+	definedNames := map[string]bool{}
 	for _, l := range links {
 		if l.name != "Windows" {
 			continue
@@ -487,13 +522,23 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 			return
 		}
 		for _, a := range l.call.Args {
+			name, knownName := c.windowPGName(a)
+			if knownName {
+				definedNames[name] = true
+			}
 			o := c.varObj(a)
 			if o == nil {
-				return // inline NewWindow or a helper: unknown
+				if !knownName {
+					return // a helper: unknown
+				}
+				continue
 			}
 			orig, known := c.varOrigin(o)
 			if !known {
-				return // a reassigned copy: unknown, stay silent
+				if !knownName {
+					return // a reassigned copy: unknown, stay silent
+				}
+				continue
 			}
 			defined[orig] = true
 		}
@@ -510,6 +555,9 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 			}
 			sel, ok := ast.Unparen(ce.Fun).(*ast.SelectorExpr)
 			if !ok {
+				return
+			}
+			if name, knownName := c.windowPGName(sel.X); knownName && definedNames[name] {
 				return
 			}
 			if o := c.varObj(sel.X); o != nil {
@@ -612,6 +660,14 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 		switch l.name {
 		case "Set", "Row", "DoUpdate", "ThenUpdate", "ThenInsert":
 			assigns(l.name, l.call.Args)
+		case "SetPatch":
+			if len(l.call.Args) == 1 {
+				if rv, ok := c.rowValuesCall(l.call.Args[0], 0); ok {
+					assigns(l.name, rv.Args)
+					continue
+				}
+				assigns(l.name, l.call.Args)
+			}
 		case "Values":
 			// Values takes RowAssigners; RowValues(...) carries the column
 			// assignments (also through a variable assigned once), a

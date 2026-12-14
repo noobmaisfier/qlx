@@ -124,7 +124,7 @@ type BoolCol struct {
 
 // NewBoolCol is used by generated code.
 func NewBoolCol(t TableRef, name string) BoolCol {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return BoolCol{BoolExpr{Expr[bool]{r}}, colOps[bool]{r}}
 }
 
@@ -754,7 +754,7 @@ type ArrayCol[E any] struct {
 
 // NewArrayCol is used by generated code.
 func NewArrayCol[E any](t TableRef, name string) ArrayCol[E] {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return ArrayCol[E]{ArrayExpr[E]{Expr[[]E]{r}}, colOps[[]E]{r}}
 }
 
@@ -968,7 +968,7 @@ type JSONBCol[T any] struct {
 
 // NewJSONBCol is used by generated code.
 func NewJSONBCol[T any](t TableRef, name string) JSONBCol[T] {
-	r := colRef{t, name}
+	r := newColRef(t, name)
 	return JSONBCol[T]{JSONExpr[T]{Expr[T]{r}}, colOps[T]{r}}
 }
 

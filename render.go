@@ -738,8 +738,9 @@ type Param[T any] struct{ id int }
 // NewParam allocates a new parameter.
 func NewParam[T any]() Param[T] { return Param[T]{id: int(paramSeq.Add(1))} }
 
-// Bind pairs the parameter with a value.
-func (p Param[T]) Bind(v T) Binding { return Binding{id: p.id, value: v} }
+// Bind pairs the parameter with a value, snapshotting mutable values so later
+// caller mutations cannot affect the Binding or race with Args / Resolve.
+func (p Param[T]) Bind(v T) Binding { return Binding{id: p.id, value: cloneArg(v)} }
 
 func (p Param[T]) exprNode() node { return paramNode{p.id} }
 func (Param[T]) typ() (z T)       { return }

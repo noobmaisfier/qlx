@@ -52,3 +52,35 @@ type row struct {
 func sortsNoSort() {
 	_ = qpage.Sorts[row](qpage.Tiebreak(qpage.Desc(Users.ID))) // want `V033 qpage.Sorts has no Sort`
 }
+
+func wave5Fixes(t1, t2 UsersT, cond bool) {
+	// V016: parameters of the same generated table type may alias at run time.
+	use(q.Select(t1.ID).From(t1).ForUpdate().Of(t2))     // fine
+	use(q.Select(t1.ID).From(t1).ForUpdate().Of(Orders)) // want `V016 Of\(Orders\)`
+
+	// V020: distinct Go variables with the same PostgreSQL window name match.
+	w1 := q.NewWindow("w", q.Window().OrderBy(Users.ID.Asc()))
+	w2 := q.NewWindow("w", q.Window().OrderBy(Users.ID.Asc()))
+	use(q.Select(q.RowNumber().Over(w2.Spec())).From(Users).Windows(w1)) // fine
+
+	// V012 / V002: conditional branch extensions are skipped from missing checks.
+	up := q.Update(Users)
+	if cond {
+		up = up.Set(Users.Email.To("a"))
+	} else {
+		up = up.Set(Users.Balance.To(1))
+	}
+	use(up.Where(Users.ID.Eq(1))) // fine
+
+	// V008: reassigned RowValues consumed exclusively via SetPatch stays quiet.
+	var patch q.RowAssigner
+	if cond {
+		patch = q.RowValues(Users.Balance.To(1))
+	} else {
+		patch = q.RowValues(Users.Balance.To(2))
+	}
+	use(q.Update(Users).SetPatch(patch).Where(Users.ID.Eq(1))) // fine
+
+	// V026: SetPatch with a foreign table column is caught.
+	use(q.Update(Users).SetPatch(q.RowValues(Orders.Total.To(1))).Where(Users.ID.Eq(1))) // want `V026 SetPatch assigns Orders.Total` `V006`
+}

@@ -4,6 +4,7 @@ package qlx_test
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	q "github.com/noobmaisfier/qlx"
@@ -206,4 +207,106 @@ func TestRenderNilStatementIsAnError(t *testing.T) {
 	if _, err := q.Render(q.Dialect{Version: q.PG18}, nil); !errors.Is(err, q.ErrShape) {
 		t.Fatalf("want ErrShape, got %v", err)
 	}
+}
+
+func TestParamBindDoesNotAliasCallerValue(t *testing.T) {
+	tags := q.NewArrayCol[int64](Users.TableRef, "tags")
+	p := q.NewParam[[]int64]()
+	st, err := q.Render(q.Dialect{Version: q.PG18},
+		q.Select(Users.ID).From(Users).Where(tags.EqX(p)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := []int64{1, 2}
+	b := p.Bind(v)
+	v[0] = 999
+	args, err := st.Args(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := args[0].([]int64)
+	if !ok || len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("Param.Bind aliases caller slice: %v", args)
+	}
+
+	// Mutating the caller slice concurrently with st.Args(b2) must not race.
+	shared := []int64{7, 8}
+	b2 := p.Bind(shared)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			shared[0] = int64(i + 100)
+		}
+	}()
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				gotArgs, err := st.Args(b2)
+				if err != nil {
+					t.Errorf("Args: %v", err)
+					return
+				}
+				if s := gotArgs[0].([]int64); s[0] != 7 || s[1] != 8 {
+					t.Errorf("Param.Bind raced with caller mutation: %v", s)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestTableRefDoesNotAliasCallerSlices(t *testing.T) {
+	req := []string{"email"}
+	pk := []string{"id"}
+	tbl := q.TableRef{Schema: "public", Name: "t", Required: req, PK: pk}
+	idCol := q.NewNumCol[int64](tbl, "id")
+	emailCol := q.NewTextCol[string](tbl, "email")
+	nameCol := q.NewTextCol[string](tbl, "name")
+
+	ins := q.InsertInto(tbl).Row(emailCol.To("a@x"))
+	sel := q.Select(idCol, nameCol).From(tbl).GroupBy(idCol)
+
+	req[0] = "phantom"
+	pk[0] = "other"
+
+	if _, _, err := q.SQL(q.Dialect{Version: q.PG18}, ins); err != nil {
+		t.Fatalf("INSERT after Required mutation: %v", err)
+	}
+	if _, _, err := q.SQL(q.Dialect{Version: q.PG18}, sel); err != nil {
+		t.Fatalf("SELECT GROUP BY PK after PK mutation: %v", err)
+	}
+
+	// Concurrent render + caller mutation of TableRef slices must be race-clean.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			req[0] = "mutated_req"
+			pk[0] = "mutated_pk"
+		}
+	}()
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				if _, _, err := q.SQL(q.Dialect{Version: q.PG18}, ins); err != nil {
+					t.Errorf("concurrent INSERT: %v", err)
+					return
+				}
+				if _, _, err := q.SQL(q.Dialect{Version: q.PG18}, sel); err != nil {
+					t.Errorf("concurrent SELECT: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

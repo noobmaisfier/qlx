@@ -690,7 +690,7 @@ type SampledTable struct {
 }
 
 // TableSample samples a table: Users.TableSample(qlx.Bernoulli(10)).
-func (t TableRef) TableSample(m SampleMethod) SampledTable { return SampledTable{t: t, m: m} }
+func (t TableRef) TableSample(m SampleMethod) SampledTable { return SampledTable{t: t.clone(), m: m} }
 
 // Repeatable fixes the sampling seed.
 func (s SampledTable) Repeatable(seed int64) SampledTable { s.seed = &seed; return s }

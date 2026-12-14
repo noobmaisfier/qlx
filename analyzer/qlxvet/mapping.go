@@ -586,6 +586,7 @@ func (c *checker) indexSelectVars() {
 	}
 	c.selInit = map[types.Object]ast.Expr{}
 	c.selExt = map[types.Object][]link{}
+	c.selCondExt = map[types.Object]bool{}
 	c.selBad = map[types.Object]bool{}
 	type scopeDepth struct{ branch, fn int }
 	declDepth := map[types.Object]scopeDepth{}
@@ -671,6 +672,8 @@ func (c *checker) indexSelectVars() {
 					if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) && c.extendsSelf(n.Rhs[i], o) {
 						if declDepth[o] == depth {
 							c.selExt[o] = append(c.selExt[o], c.selfChainLinks(n.Rhs[i], o)...)
+						} else {
+							c.selCondExt[o] = true
 						}
 						continue
 					}

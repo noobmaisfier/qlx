@@ -437,7 +437,7 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 		}
 		return
 	}
-	complete := c.handedOn(call, stack)
+	complete := c.handedOn(call, stack) && !qc.condExt
 	if qc.root == nil {
 		// The head of the chain is not visible: only contradictions among
 		// the visible links can be judged, never a missing part.
@@ -759,7 +759,18 @@ func (c *checker) lockScope(links []link, stack []ast.Node) {
 	}
 	for _, l := range ofs {
 		for _, a := range l.call.Args {
-			if v := c.tableVar(a); v != nil && !tables[v] {
+			v := c.tableVar(a)
+			if v == nil || tables[v] {
+				continue
+			}
+			incomparable := false
+			for tv := range tables {
+				if !c.comparable(tv, v) {
+					incomparable = true
+					break
+				}
+			}
+			if !incomparable {
 				c.report(a, "V016", "Of("+types.ExprString(a)+"): the table is not in this query's FROM/JOIN")
 			}
 		}
