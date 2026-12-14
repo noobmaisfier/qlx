@@ -3,6 +3,33 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.10.0 - 2026-12-14
+
+### Added
+
+- **Join syntax (`SelectQuery` / `JoinBuilder`)**:
+  - `Using(cols ...string)` on `Join` / `LeftJoin` / `RightJoin` / `FullJoin` (`JOIN ... USING (...)`) and `NaturalJoin` / `NaturalLeftJoin` / `NaturalRightJoin` / `NaturalFullJoin`, including `Pretty` clause formatting, `internal/sql2go` merged-column resolution, and `qlxvet` `V012`/`V013` validation.
+- **Multi-dimensional Go slice arrays (`pgxexec`)**:
+  - Full encoding and decoding support for 2-D and higher Go slices (`[][]T`, `[][][]T`, `[][]Enum`, `[][]qt.Null[T]`, `[][][]byte`) across binary, extended, and `pgxexec.Simple` protocols (validates rectangular shapes across all inner branches, treats `[]byte` as a scalar element, rejects empty inner slices and ragged shapes client-side, and enforces lower bound 1).
+- **`q.Execute` / `pgxexec` / `pgvector`**:
+  - Bound `q.Execute` statements (`Execute` / `ExecuteInline`) automatically switch to simple protocol when needed across `Client`, `Tx.Exec`, and batches.
+  - Added binary `pgxexec` `vectorCodec` and improved `qt.Vector` text parser parity.
+- **`pgcat` & `qt`**:
+  - Regenerated catalog wrappers, version-gate ledgers, and docs across `pgcat` packages and extensions (`pgcat/ext/hstore`, `pgcat/geo`, `pgcat/ranges`, `pgcat/sys`, `pgcat/datetime`, `pgcat/jsonb`), filtered cast functions in `hstore` generation, and added `qt.Null[qt.Oid8]` coverage.
+
+### Fixed
+
+- **Core query builder & immutability**:
+  - `Param.Bind` snapshots mutable arguments with `cloneArg`, and `TableRef` clones `Required` and `PK` slices at builder/column capture (`tableRef`, `Only`, `TableSample`, `New*Col`), preventing post-build caller aliasing and concurrent data races.
+  - Fixed static `NULL` `EqX`/`NeX` checks, non-nil empty array operators, subquery arity validation, and inline literal quoting (`ExecuteInline` / `sqlLiteral`).
+- **`pgxexec`, `qjson` & `otelqlx`**:
+  - Fixed `Tx.Exec` simple-protocol handling, `otelsql`/zero-cache guards, and `qlx` runtime edge cases surfaced by audit waves 2–5.
+- **`qlxvet` static analyzer**:
+  - Eliminated false positives for `V016` (table parameters of the same generated type), `V020` (distinct Go `NamedWindow` variables naming the same PostgreSQL window), `V012`/`V002` (builder variables extended conditionally inside branches), and `V008` (reassigned `RowValues` consumed exclusively in `SetPatch`).
+  - Added `V026` foreign-target validation for `SetPatch` and `V012`/`V013` checks on `JoinBuilder.Using`.
+- **Documentation & ledgers**:
+  - Updated `llms-full.txt`, `README.md`, `docs/limits.md`, `docs/decisions.md`, `docs/sql-to-go.md`, `site/*`, `scripts/triage_grammar.py`, and `ledgers/grammar_map.json`.
+
 ## v1.9.1 - 2026-12-13
 
 ### Fixed
