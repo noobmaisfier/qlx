@@ -3,6 +3,25 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.11.0 - 2026-12-14
+
+### Added
+
+- **`CopyOut` streaming execution (`pgxexec`)**:
+  - Added `CopyOut(ctx, db, dialect, st, w)` plus `(*Client).CopyOut(ctx, st, w)` and `(*Tx).CopyOut(ctx, st, w)` for `qlx.CopyOut` statements (`q.CopyTableOut` / `q.CopyQueryOut`), streaming `COPY ... TO STDOUT` output into an `io.Writer` across `*pgxpool.Pool`, `*pgxpool.Conn`, `pgx.Tx`, `*pgx.Conn`, `*pgconn.PgConn`, `CopyToer`, `Traced`, and `Observed`.
+- **Numeric aggregates (`qlx`)**:
+  - Added `SumNumeric[T NumericT]` and `AvgNumeric[T NumericT]` accepting `qt.Numeric` and `qt.Null[qt.Numeric]` operands, tracked by `qlxvet` `V007`.
+- **Extension codecs & `qt` `Scan`/`Value` (`qt`, `pgxexec`)**:
+  - Added `sql.Scanner` and `driver.Valuer` implementations (rejecting SQL `NULL` on non-nullable value types) for `qt.SparseVector`, `qt.Geometry`, `qt.Geography`, `qt.LTree`, `qt.LQuery`, and `qt.LTxtQuery`.
+  - Added binary+text wire codecs in `pgxexec` for `halfvec`, `sparsevec`, `ltree`, `lquery`, and `ltxtquery` (including arrays), auto-registered by `pgxexec.Connect` / `pgxexec.LoadTypes` and exposed via `pgxexec.RegisterHalfVectorType`, `pgxexec.RegisterSparseVectorType`, and `pgxexec.RegisterLTreeType` for raw `pgtype.Map` configurations.
+
+### Fixed
+
+- **`qlxvet` static analyzer**:
+  - Eliminated `V006` false positives when correlated subqueries (`Exists`, `Lateral`, `Scalar`, `InSelect`, `NotInSelect`, `AnySelect`, `AllSelect`) are assigned to Go variables or appended into predicate slices (`wheres = append(...)`), while keeping strict outer-scope checking for inline correlated subqueries.
+- **Documentation**:
+  - Updated `README.md`, `pgxexec/README.md`, `llms-full.txt`, and `site/*` for `v1.11.0`.
+
 ## v1.10.0 - 2026-12-14
 
 ### Added

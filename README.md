@@ -13,7 +13,7 @@ columns cannot receive a plain value, and a required `INSERT` column cannot be
 forgotten. The analyzer catches the SQL mistakes the Go compiler cannot, and a
 real `PREPARE` checks the rest in tests.
 
-> **Status: general availability.** Current release: `v1.10.0`. The core,
+> **Status: general availability.** Current release: `v1.11.0`. The core,
 > generator, executor and analyzer are verified on PostgreSQL 16, 17, 18 and
 > 19. See [Verification](#verification) for what has been run.
 
@@ -415,8 +415,9 @@ articles, err := client.All[ArticleRow](ctx,
   HNSW/IVFFlat index applies, and returns NULL-safe `qlx.Expr[qt.Null[float64]]`.
   Smaller is closer for all four; order ascending.
   `SetEfSearch(100)` and `SetProbes(10)` are transaction-local. `pgxexec.Connect`
-  (`LoadTypes`) registers `vector` in both binary (`CopyIn`) and text form plus
-  `[]qt.Vector` for `= ANY`.
+  (`LoadTypes`) registers `vector`, `halfvec` and `sparsevec` in both binary
+  (`CopyIn`) and text form plus `[]qt.Vector` / `[]qt.HalfVector` /
+  `[]qt.SparseVector` for `= ANY`.
 - **pg_trgm.** `trgm.Similar(Users.Name, "jon")` is `name % $1`;
   `WordSimilar` is `$1 <% name`, better for a short query against long text.
   `Similar` and `WordSimilar` can use a GIN or GiST trigram index; `Distance`
@@ -431,8 +432,9 @@ articles, err := client.All[ArticleRow](ctx,
   `GeoJSON(col, 6)` limits the output to six decimals.
 - **ltree.** `IsDescendant(path, of)` is `path <@ of`; `IsAncestor` is `@>`;
   `Matches(path, "*.physics.*")` casts the query to `lquery`; `Depth` is
-  `nlevel(path)`. Array parameters (`[]qt.LQuery`, `[]qt.LTree`, e.g. for `?`)
-  require `pgxexec.Connect`, `AfterConnect`, or `LoadTypes`.
+  `nlevel(path)`. `pgxexec.Connect` (`LoadTypes`) registers `ltree`, `lquery`
+  and `ltxtquery` in both binary (`CopyIn` / `CopyOut`) and text form, including
+  `[]qt.LTree` and `[]qt.LQuery` array parameters.
 - **hstore.** `Get` returns `qt.Null[string]` (NULL when the key is missing);
   `HasKey`, `Contains` and `Merge` map to `exist`, `@>` and `||` (`b` wins on a
   duplicate key).
@@ -544,10 +546,11 @@ including a string like `x' OR '1'='1`, is refused with `ErrParams` instead of
 escaped.
 
 `pgxexec.CopyIn` uses binary COPY, so every column needs a codec with a binary
-format. A non-NULL value of a text-only type (`money`, `timetz`, an extension
-type registered by `LoadTypes`) is refused with an error instead of writing its
-text bytes as binary; use a type pgx has a binary codec for, or copy through
-text.
+format (`vector`/`halfvec`/`sparsevec` and `ltree`/`lquery`/`ltxtquery` have
+binary codecs via `LoadTypes`). A non-NULL value of a text-only type (`money`,
+`timetz`, `hstore`, `geometry`, ...) is refused with an error instead of writing
+its text bytes as binary; use a type with a binary codec, or copy through text
+(`pgxexec.CopyOut` streams `CopyQueryOut`/`CopyTableOut` into an `io.Writer`).
 
 ### UPDATE and DELETE
 
@@ -702,7 +705,7 @@ err := client.InTx(ctx, pgx.TxOptions{}, pgxexec.Retry{Attempts: 3},
 
 `tx` has the methods of the client: `Exec`, `ExecAffected`, `ExecOne`, `Exists`,
 `All[R]`, `One[R]`, `Maybe[R]`, `Each[R]`, `Page[R]`, `InsertMany`,
-`InsertManyReturning[R]`, `CopyIn`, `RunPipeline`, plus
+`InsertManyReturning[R]`, `CopyIn`, `CopyOut`, `RunPipeline`, plus
 `Savepoint` for a partial rollback. It uses the client's dialect, shape cache
 and tracer. `tx.Pgx()` returns the raw `pgx.Tx` for anything else; do not
 commit or roll it back, `InTx` does.
@@ -869,8 +872,8 @@ with a message asking you to regenerate it (`qlx gen`).
 
 The root module has no third-party dependencies. Anything that needs one lives
 in its own module, so your `go.mod` only gains what you import. The published
-modules are tagged separately (`v1.10.0`, `analyzer/v1.10.0`,
-`pgxexec/v1.10.0`, `otelqlx/v1.10.0`, `qjson/validator/v1.10.0`);
+modules are tagged separately (`v1.11.0`, `analyzer/v1.11.0`,
+`pgxexec/v1.11.0`, `otelqlx/v1.11.0`, `qjson/validator/v1.11.0`);
 `bench` is internal and is not released.
 
 ## Types in custom structs
@@ -1287,7 +1290,7 @@ your `-targets` is caught by V009 and by the renderer.
 | Analyzer | real `analysistest`, including Go 1.27 generic methods |
 | Executor | integration suite green on all four majors |
 
-GitHub Actions runs on the PostgreSQL 16–19 matrix (`postgres:16`..`postgres:19`), including the `v1.10.0` release.
+GitHub Actions runs on the PostgreSQL 16–19 matrix (`postgres:16`..`postgres:19`), including the `v1.11.0` release.
 
 ## Documentation
 

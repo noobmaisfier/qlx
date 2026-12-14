@@ -222,6 +222,10 @@ type (
 	FloatT interface {
 		~float32 | ~float64 | qt.Null[float32] | qt.Null[float64]
 	}
+	// NumericT is numeric, nullable or not.
+	NumericT interface {
+		qt.Numeric | qt.Null[qt.Numeric]
+	}
 )
 
 // Sum of int2 or int4 is bigint; sum of no rows is NULL.
@@ -232,6 +236,11 @@ func SumBig[T BigInt](o Operand[T]) AggExpr[qt.Null[qt.Numeric]] {
 	return agg1[qt.Null[qt.Numeric]]("sum", o)
 }
 
+// SumNumeric is sum over numeric.
+func SumNumeric[T NumericT](o Operand[T]) AggExpr[qt.Null[qt.Numeric]] {
+	return agg1[qt.Null[qt.Numeric]]("sum", o)
+}
+
 // SumFloat is sum over float8.
 func SumFloat[T FloatT](o Operand[T]) AggExpr[qt.Null[float64]] {
 	return agg1[qt.Null[float64]]("sum", o)
@@ -239,6 +248,11 @@ func SumFloat[T FloatT](o Operand[T]) AggExpr[qt.Null[float64]] {
 
 // Avg of any integer is numeric.
 func Avg[T AnyInt](o Operand[T]) AggExpr[qt.Null[qt.Numeric]] {
+	return agg1[qt.Null[qt.Numeric]]("avg", o)
+}
+
+// AvgNumeric is avg over numeric.
+func AvgNumeric[T NumericT](o Operand[T]) AggExpr[qt.Null[qt.Numeric]] {
 	return agg1[qt.Null[qt.Numeric]]("avg", o)
 }
 

@@ -296,3 +296,17 @@ func TestJoinUsingValidation(t *testing.T) {
 	wantErrShape(t, "zero JoinBuilder On", (q.JoinBuilder{}).On(q.True))
 	wantErrShape(t, "zero JoinBuilder Using", (q.JoinBuilder{}).Using("id"))
 }
+
+func TestSumAndAvgNumericRender(t *testing.T) {
+	amt := q.NewCol[qt.Numeric](Orders.TableRef, "amount")
+	amtN := q.NewCol[qt.Null[qt.Numeric]](Orders.TableRef, "amount_opt")
+	sql, args, err := q.SQL(q.Dialect{Version: q.PG18},
+		q.Select(q.SumNumeric(amt), q.SumNumeric(amtN), q.AvgNumeric(amt)).From(Orders))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `SELECT sum("orders"."amount"), sum("orders"."amount_opt"), avg("orders"."amount") FROM "public"."orders"`
+	if sql != want || len(args) != 0 {
+		t.Fatalf("got SQL=%q args=%v, want %q", sql, args, want)
+	}
+}

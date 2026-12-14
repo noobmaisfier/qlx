@@ -2,6 +2,7 @@ package pgxexec
 
 import (
 	"context"
+	"io"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -98,6 +99,11 @@ func (t *Tx) CopyIn(ctx context.Context, st qlx.CopyFromStdin, rows pgx.CopyFrom
 	return CopyIn(ctx, t.tx, st, rows)
 }
 
+// CopyOut streams COPY (... | table) TO STDOUT into w inside the transaction.
+func (t *Tx) CopyOut(ctx context.Context, st qlx.CopyOut, w io.Writer) (int64, error) {
+	return CopyOut(ctx, t.tx, t.c.Dialect, st, w)
+}
+
 // RunPipeline sends the pipeline's statements in one round trip inside the transaction.
 func (t *Tx) RunPipeline(ctx context.Context, p *Pipeline) error {
 	return p.Run(ctx, t.tx)
@@ -145,6 +151,11 @@ func (c *Client) InsertMany(ctx context.Context, base qlx.InsertQuery, rows []ql
 // path.
 func (c *Client) CopyIn(ctx context.Context, st qlx.CopyFromStdin, rows pgx.CopyFromSource) (int64, error) {
 	return CopyIn(ctx, c.Pool, st, rows)
+}
+
+// CopyOut streams COPY (... | table) TO STDOUT into w.
+func (c *Client) CopyOut(ctx context.Context, st qlx.CopyOut, w io.Writer) (int64, error) {
+	return CopyOut(ctx, c.db, c.Dialect, st, w)
 }
 
 // RunPipeline sends the pipeline's statements in one round trip (see Pipeline).

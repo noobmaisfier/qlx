@@ -5,6 +5,7 @@ import (
 	. "github.com/noobmaisfier/qlx/fixture"
 	"github.com/noobmaisfier/qlx/pgcat/num"
 	"github.com/noobmaisfier/qlx/qpage"
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 func use(...any) {}
@@ -83,4 +84,22 @@ func wave5Fixes(t1, t2 UsersT, cond bool) {
 
 	// V026: SetPatch with a foreign table column is caught.
 	use(q.Update(Users).SetPatch(q.RowValues(Orders.Total.To(1))).Where(Users.ID.Eq(1))) // want `V026 SetPatch assigns Orders.Total` `V006`
+}
+
+func correlatedExistsInVarsAndSlices() {
+	ex := q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID)))
+	var wheres []q.Pred
+	wheres = append(wheres, ex)
+	wheres = append(wheres, q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID))))
+	wheres = append(wheres, q.And(Users.ID.Gt(0), q.Exists(q.Select(Orders.ID).From(Orders).Where(Orders.UserID.EqX(Users.ID)))))
+	use(q.Select(Users.ID).From(Users).Where(wheres...))
+
+	// Inline correlated EXISTS with an unrelated table still fails V006.
+	use(q.Select(Users.ID).From(Users).Where(q.Exists(q.Select(Orders.ID).From(Orders).Where(Accounts.ID.Eq(1))))) // want `V006 column Accounts.ID`
+
+	// SumNumeric and AvgNumeric count as aggregates for V007.
+	amt := q.NewCol[qt.Numeric](Orders.TableRef, "amt")
+	use(q.Select(Orders.ID, q.SumNumeric(amt)).From(Orders)) // want `V007 column Orders.ID`
+	use(q.Select(Orders.ID, q.AvgNumeric(amt)).From(Orders)) // want `V007 column Orders.ID`
+	use(q.Select(q.SumNumeric(amt)).From(Orders))            // fine
 }

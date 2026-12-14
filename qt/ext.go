@@ -54,12 +54,30 @@ func (v *HalfVector) Scan(src any) error { return (*Vector)(v).Scan(src) }
 // SparseVector is a pgvector sparsevec in text form, "{1:0.5,3:2}/5".
 type SparseVector string
 
+// Scan implements sql.Scanner.
+func (v *SparseVector) Scan(src any) error { return scanText((*string)(v), src, "qt.SparseVector") }
+
+// Value implements driver.Valuer: the sparsevec text form.
+func (v SparseVector) Value() (driver.Value, error) { return string(v), nil }
+
 // Geometry is a PostGIS geometry as extended well-known binary in hex, the
 // text form PostgreSQL uses for it.
 type Geometry string
 
+// Scan implements sql.Scanner.
+func (v *Geometry) Scan(src any) error { return scanText((*string)(v), src, "qt.Geometry") }
+
+// Value implements driver.Valuer: the hex EWKB text form.
+func (v Geometry) Value() (driver.Value, error) { return string(v), nil }
+
 // Geography is a PostGIS geography as extended well-known binary in hex.
 type Geography string
+
+// Scan implements sql.Scanner.
+func (v *Geography) Scan(src any) error { return scanText((*string)(v), src, "qt.Geography") }
+
+// Value implements driver.Valuer: the hex EWKB text form.
+func (v Geography) Value() (driver.Value, error) { return string(v), nil }
 
 // Box2D, Box2DF, Box3D, GIDX, Spheroid, GeometryDump and ValidDetail are the
 // other PostGIS types in PostgreSQL's text form: "BOX(1 2,3 4)", "BOX(1 2 3,4 5 6)",
@@ -81,12 +99,30 @@ type (
 // pgxexec.AfterConnect, or pgxexec.LoadTypes so the database array OIDs are known.
 type LTree string
 
+// Scan implements sql.Scanner.
+func (v *LTree) Scan(src any) error { return scanText((*string)(v), src, "qt.LTree") }
+
+// Value implements driver.Valuer: the label path text.
+func (v LTree) Value() (driver.Value, error) { return string(v), nil }
+
 // LQuery is an ltree lquery pattern. Passing []qt.LQuery (e.g. for ltree ?)
 // requires pgxexec.Connect, pgxexec.AfterConnect, or pgxexec.LoadTypes.
 type LQuery string
 
+// Scan implements sql.Scanner.
+func (v *LQuery) Scan(src any) error { return scanText((*string)(v), src, "qt.LQuery") }
+
+// Value implements driver.Valuer: the lquery pattern text.
+func (v LQuery) Value() (driver.Value, error) { return string(v), nil }
+
 // LTxtQuery is an ltree ltxtquery full-text pattern.
 type LTxtQuery string
+
+// Scan implements sql.Scanner.
+func (v *LTxtQuery) Scan(src any) error { return scanText((*string)(v), src, "qt.LTxtQuery") }
+
+// Value implements driver.Valuer: the ltxtquery pattern text.
+func (v LTxtQuery) Value() (driver.Value, error) { return string(v), nil }
 
 // Hstore is an hstore: string keys to nullable string values.
 type Hstore map[string]Null[string]

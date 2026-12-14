@@ -119,7 +119,7 @@ client, err := pgxexec.Connect(ctx, os.Getenv("DATABASE_URL"), pgxexec.ConnectOp
     Mode:         pgxexec.CacheStatements, // Zero value: preserves DSN default_query_exec_mode; use CacheDescribe (PgBouncer) or Simple
     Spec:         &db.Spec,                // Target PostgreSQL versions and table fingerprints
     MinServer:    16,                      // Minimum supported PostgreSQL major version
-    // AfterConnect: myCustomCodecs,       // Optional: extra codecs (pgxexec already runs RegisterRangeTypes + LoadTypes)
+    // AfterConnect: myCustomCodecs,       // Optional: extra codecs (pgxexec already runs RegisterRangeTypes + LoadTypes; RegisterVectorType / RegisterHalfVectorType / RegisterSparseVectorType / RegisterLTreeType also exist for raw pgtype.Map)
     Tracer:       tracer,                  // Optional pgxexec.Tracer (or pgxexec.Tracers{...})
     Shapes:       qlx.DefaultShapes,       // Optional custom *qlx.ShapeCache
     OnAhead:      func(serverMajor int, targets []int) { /* server newer than Spec.Targets */ },
@@ -148,6 +148,7 @@ defer client.Close()
 * `client.InsertManyReturning[R](ctx, base, rows, opt)`: Bulk insert collecting RETURNING columns into `[]R`.
 * `client.InTx(ctx, opts, retry, func(ctx, tx *pgxexec.Tx) error)`: Runs closure in a managed transaction with automatic retry on deadlocks/serialization failures (`40001`, `40P01`).
 * `client.CopyIn(ctx, st, rows)`: High-speed binary COPY (`st` is `q.CopyIn(Table, cols...)`, `rows` is `pgx.CopyFromSource` such as `pgxexec.CopyRows(...)`).
+* `client.CopyOut(ctx, st, w)`: Streams `q.CopyTableOut(...)` / `q.CopyQueryOut(...).InlineArgs()` (`COPY ... TO STDOUT`) into an `io.Writer`, returning the exported row count.
 * `client.RunPipeline(ctx, &p)`: Sends a `*pgxexec.Pipeline` in one round trip.
 * `client.Render(stmt)`: Renders `stmt` for `client.Dialect`, returning `(qlx.Stmt, error)`. (Use `qlx.SQL(dialect, stmt)` for `(string, []any, error)` directly.)
 * `client.DB()`: Returns underlying `pgxexec.Querier` (wrapped with tracer if configured).
@@ -167,6 +168,7 @@ Transactions started with `client.InTx` receive a `*pgxexec.Tx` wrapper carrying
 * `tx.InsertMany(ctx, base, rows, opt)`
 * `tx.InsertManyReturning[R](ctx, base, rows, opt)`
 * `tx.CopyIn(ctx, st, rows)`
+* `tx.CopyOut(ctx, st, w)`
 * `tx.RunPipeline(ctx, &p)`: Sends a `*pgxexec.Pipeline` in one round trip inside the transaction.
 * `tx.Savepoint(ctx, name, func(ctx) error)`: Partial rollback savepoint.
 * `tx.Pgx()`: Underlying `pgx.Tx` for raw pgx operations if needed.
@@ -221,10 +223,10 @@ ids, err := client.InsertManyReturning[int64](ctx,
 - **Recommended insert style**: `.Row(...)` and `q.RowValues(...)` are the recommended, complete, and safest APIs for DTOs (`qt.Opt`) and bulk inserts: they support `To`, `ToOrDefault`, and `ToX`, preserve identical column lists across rows in `InsertMany`, and are statically verified by `qlxvet` (`V008` for missing `NOT NULL` columns, `V013` against `ToIf` in bulk rows). Generated `New<Table>Insert` / `<Table>Insert` builders remain available as an optional shortcut for simple hand-written concrete inserts when you want the Go compiler to enforce mandatory columns directly.
 - Lower `BulkOptions{MaxParams: ...}` if rows use `ToX` expressions that carry extra bound arguments.
 - To build or split statements without executing them, use `base.Values(rows...)` or `base.Chunks(rows, maxParams)`.
-- Package-level equivalents also exist for any `Querier`: `pgxexec.Exists`, `pgxexec.ExecAffected`, `pgxexec.ExecOne`, `pgxexec.InsertMany`, `pgxexec.InsertManyReturning[R]`.
+- Package-level equivalents also exist for any `Querier`: `pgxexec.Exists`, `pgxexec.ExecAffected`, `pgxexec.ExecOne`, `pgxexec.CopyOut`, `pgxexec.InsertMany`, `pgxexec.InsertManyReturning[R]`.
 
-#### Binary COPY (`CopyIn` & `CopyRows`)
-For maximum throughput when `ON CONFLICT` / `RETURNING` are not needed, use PostgreSQL's binary COPY protocol (`q.CopyIn` + `pgxexec.CopyRows` or `pgx.CopyFromSlice`):
+#### Binary COPY (`CopyIn`, `CopyRows` & `CopyOut`)
+For maximum throughput when `ON CONFLICT` / `RETURNING` are not needed, use PostgreSQL's binary COPY protocol (`q.CopyIn` + `pgxexec.CopyRows` or `pgx.CopyFromSlice`) or export streams with `client.CopyOut` / `tx.CopyOut` / `pgxexec.CopyOut`:
 
 ```go
 st := q.CopyIn(Users, Users.Email, Users.Tier)
@@ -232,9 +234,13 @@ n, err := client.CopyIn(ctx, st, pgxexec.CopyRows([][]any{
     {"a@example.com", "pro"},
     {"b@example.com", "free"},
 }))
+
+// Streaming COPY ... TO STDOUT:
+var buf bytes.Buffer
+exported, err := client.CopyOut(ctx, q.CopyQueryOut(q.Select(Users.ID, Users.Email).From(Users).Where(Users.Active.IsTrue()), q.WithFormat(q.CopyCSV)).InlineArgs(), &buf)
 ```
-- `q.CopyIn(...).Where(...).InlineArgs()` is also available; arguments in `Where` must be inlineable because `COPY` does not accept bound parameters.
-- Binary COPY needs a codec with a binary format for every column: a non-NULL value of a text-only type (`money`, `timetz`, an extension type registered by `LoadTypes`) is refused with an error instead of writing its text bytes as binary (a NULL still copies). Use a type pgx has a binary codec for, or copy through text.
+- `q.CopyIn(...).Where(...).InlineArgs()` and `q.CopyQueryOut(...).InlineArgs()` are available; arguments in `Copy` statements must be inlineable because `COPY` does not accept bound parameters.
+- Binary COPY needs a codec with a binary format for every column: a non-NULL value of a text-only type (`money`, `timetz`, or a text-only extension/composite type such as `geometry`/`geography` registered via `LoadTypes`) is refused with an error instead of writing its text bytes as binary (a NULL still copies). `vector`, `halfvec`, `sparsevec`, `ltree`, `lquery`, `ltxtquery`, enums, ranges, and their arrays support binary COPY when registered by `Connect`/`LoadTypes` (or `RegisterVectorType`, `RegisterHalfVectorType`, `RegisterSparseVectorType`, `RegisterLTreeType`).
 - For SQL `COPY` with options (e.g. `CopyTableOut` / `CopyQueryOut` / `CopyIn`), options include `q.WithFormat(...)`, `q.WithDelimiter(...)`, `q.WithQuote(...)`, `q.WithNull(...)`, `q.WithHeader(...)`, `q.WithOnError(...)`, `q.WithRejectLimit(...)`, `q.WithLogVerbosity(...)`, `q.WithForceQuote(...)`, `q.WithForceNotNull(...)`, `q.WithForceNull(...)`.
 
 #### Pipelines & Batches (One Round Trip)
@@ -374,10 +380,10 @@ The integer domain is `0 <= n < 2^48`. `IDOf` itself does not check it (it just 
 
 ### 5.7 Extension & PostgreSQL Text-Form Types
 - **Extensions**:
-  - `qt.Vector` (`[]float32`), `qt.HalfVector` (`[]float32`), `qt.SparseVector` (`string`) for `pgvector`.
-  - `qt.Geometry` (`string`), `qt.Geography` (`string`) for PostGIS.
-  - `qt.LTree` (`string`), `qt.LQuery` (`string`), `qt.LTxtQuery` (`string`) for `ltree`.
-  - `qt.Hstore` (`map[string]qt.Null[string]`) for `hstore`.
+  - `qt.Vector` (`[]float32`), `qt.HalfVector` (`[]float32`), `qt.SparseVector` (`string`) for `pgvector` (`Connect`/`LoadTypes` or `RegisterVectorType`/`RegisterHalfVectorType`/`RegisterSparseVectorType` provide binary+text codecs; `SparseVector` implements `sql.Scanner`/`driver.Valuer`, rejecting SQL `NULL`).
+  - `qt.Geometry` (`string`), `qt.Geography` (`string`) for PostGIS (implement `sql.Scanner`/`driver.Valuer`, rejecting SQL `NULL`; text-only wire codec via `LoadTypes`).
+  - `qt.LTree` (`string`), `qt.LQuery` (`string`), `qt.LTxtQuery` (`string`) for `ltree` (implement `sql.Scanner`/`driver.Valuer`, rejecting SQL `NULL`; `Connect`/`LoadTypes` or `RegisterLTreeType` provide binary+text codecs).
+  - `qt.Hstore` (`map[string]qt.Null[string]`) for `hstore` (`Connect`/`LoadTypes` register array/text mapping).
 - **PostgreSQL Text-Form & System Types** (named `string` types preventing cross-type mixups):
   - `qt.TSVector`, `qt.TSQuery`, `qt.Bit` (`bit`/`varbit`), `qt.Money`, `qt.XML`, `qt.JSONPath`
   - Geometry: `qt.Point`, `qt.Line`, `qt.Lseg`, `qt.Box`, `qt.Path`, `qt.Polygon`, `qt.Circle`
@@ -646,8 +652,9 @@ q.Count(col)                             // count(col) -> AggExpr[int64]
 q.CountDistinct(col)                     // count(DISTINCT col) -> AggExpr[int64]
 q.Sum(smallIntCol)                       // sum(col) -> AggExpr[qt.Null[int64]]
 q.SumBig(bigIntCol)                      // sum(col) -> AggExpr[qt.Null[qt.Numeric]]
+q.SumNumeric(numericCol)                 // sum(col) -> AggExpr[qt.Null[qt.Numeric]]
 q.SumFloat(floatCol)                     // sum(col) -> AggExpr[qt.Null[float64]]
-q.Avg(intCol), q.AvgFloat(floatCol)      // AggExpr[qt.Null[qt.Numeric]] / AggExpr[qt.Null[float64]]
+q.Avg(intCol), q.AvgNumeric(numericCol), q.AvgFloat(floatCol) // AggExpr[qt.Null[qt.Numeric]] / [qt.Null[float64]]
 q.Min(col), q.Max(col)                   // AggExpr[qt.Null[T]]
 q.MinN(nullableCol), q.MaxN(nullableCol) // Operand[qt.Null[T]] -> AggExpr[qt.Null[T]] (not Null[Null[T]])
 q.BoolAnd(b), q.BoolOr(b), q.ArrayAgg(c)
@@ -1015,7 +1022,7 @@ go vet -vettool=$(which qlxvet) -targets=16,17,18,19 ./...
 * Flags: `-targets` (default `18,19`, keep in sync with `qlx.yaml` `targets`), `-audit` (reports all `//qlx:ignore` suppressions with V011).
 * Suppress a finding with a comment on the same or previous line: `//qlx:ignore <mandatory reason>` (missing reason triggers `V010`).
 * Key rule codes (`V001`–`V033`, `V027` retired):
-  - `V001` discarded immutable builder; `V002` `Update`/`DeleteFrom` without `Where`/`All`; `V003`/`V005` `Register` rules; `V004` discarded `SQL`/`Render`; `V006` out-of-scope column (including `SelectExists` with inner/outer scope distinction, `pgxexec.Exists`, and `JoinBuilder.Using` vs `DeleteQuery`/`MergeQuery.Using`); `V007`/`V014` aggregate/GROUP BY mismatch; `V008` missing required INSERT columns (in `Row` and `RowValues`, including `RowValues` rows passed to `Values` or literal-slice `Chunks`, skipped when `RowValues` only feeds `UpdateQuery.SetPatch`); `V009` feature newer than `-targets`; `V012`/`V013` malformed/contradictory clauses (empty/`""`/duplicate literal columns in `JoinBuilder.Using`, no false-positive `V012` on `InsertInto(...)` passed to concrete `InsertQuery` parameters like `InsertMany`/`InsertManyReturning`/`Chunks`, `V013` if such a base already has rows or if `RowValues` uses `ToIf` outside `SetPatch` or multi-row inserts, and `SelectExists`/`InSelect`/`AnySelect`/`AllSelect` 1-column width checks); `V015` EXPLAIN option rules; `V018` result type `R` vs SELECT columns mismatch (count, order, names, Go types, nullability including `Natural*Join`; resolves `q.Select(cols.Select()...)` from `q.Cols(...)` and `q.SelectExists(...)`); `V019`/`V020` window rules; `V021`/`V022` table function / SQL-JSON rules; `V026` conflict target/assign table mismatch (including literal-slice `Chunks`); `V028` `FOR UPDATE/SHARE` with `DISTINCT`/`GROUP BY`/aggregates/windows; `V029` `DISTINCT` vs `ORDER BY`; `V030` `ToNull()` on non-nullable column; `V031` `qt.Opt[qt.Null[T]]` without `json:",omitzero"` (skips `qlx`-generated files); `V032` `OrderBy`/`Limit`/`Offset`/`FetchFirst` on `qpage` base `SELECT` (follows single-init variables and single-return helpers); `V033` `qpage.Sorts` without a `Tiebreak` that carries a key (an empty `Tiebreak()` does not count).
+  - `V001` discarded immutable builder; `V002` `Update`/`DeleteFrom` without `Where`/`All`; `V003`/`V005` `Register` rules; `V004` discarded `SQL`/`Render`; `V006` out-of-scope column (including `SelectExists` with inner/outer scope distinction, correlated `Exists`/`Lateral`/`Scalar`/`InSelect`/`NotInSelect`/`AnySelect`/`AllSelect` assigned to variables or predicate slices without false positives, `pgxexec.Exists`, and `JoinBuilder.Using` vs `DeleteQuery`/`MergeQuery.Using`); `V007`/`V014` aggregate/GROUP BY mismatch (including `SumNumeric`/`AvgNumeric`); `V008` missing required INSERT columns (in `Row` and `RowValues`, including `RowValues` rows passed to `Values` or literal-slice `Chunks`, skipped when `RowValues` only feeds `UpdateQuery.SetPatch`); `V009` feature newer than `-targets`; `V012`/`V013` malformed/contradictory clauses (empty/`""`/duplicate literal columns in `JoinBuilder.Using`, no false-positive `V012` on `InsertInto(...)` passed to concrete `InsertQuery` parameters like `InsertMany`/`InsertManyReturning`/`Chunks`, `V013` if such a base already has rows or if `RowValues` uses `ToIf` outside `SetPatch` or multi-row inserts, and `SelectExists`/`InSelect`/`AnySelect`/`AllSelect` 1-column width checks); `V015` EXPLAIN option rules; `V018` result type `R` vs SELECT columns mismatch (count, order, names, Go types, nullability including `Natural*Join`; resolves `q.Select(cols.Select()...)` from `q.Cols(...)` and `q.SelectExists(...)`); `V019`/`V020` window rules; `V021`/`V022` table function / SQL-JSON rules; `V026` conflict target/assign table mismatch (including literal-slice `Chunks`); `V028` `FOR UPDATE/SHARE` with `DISTINCT`/`GROUP BY`/aggregates/windows; `V029` `DISTINCT` vs `ORDER BY`; `V030` `ToNull()` on non-nullable column; `V031` `qt.Opt[qt.Null[T]]` without `json:",omitzero"` (skips `qlx`-generated files); `V032` `OrderBy`/`Limit`/`Offset`/`FetchFirst` on `qpage` base `SELECT` (follows single-init variables and single-return helpers); `V033` `qpage.Sorts` without a `Tiebreak` that carries a key (an empty `Tiebreak()` does not count).
 
 ---
 

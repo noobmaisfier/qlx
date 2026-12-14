@@ -3,6 +3,7 @@ package pgxexec
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -152,6 +153,14 @@ func (x tracedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 	return x.q.Exec(ctx, sql, args...)
 }
 
+func (x tracedTx) copyTo(ctx context.Context, w io.Writer, sql string) (pgconn.CommandTag, error) {
+	ctx, done := x.q.trace(ctx, info(sql, 0))
+	start := time.Now()
+	tag, err := copyOutExec(ctx, x.Tx, w, sql)
+	done(QueryResult{Duration: time.Since(start), Rows: tag.RowsAffected(), Err: err})
+	return tag, err
+}
+
 func (x tracedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	ctx, done := x.q.trace(ctx, QueryInfo{Name: "batch", SQL: "/* qlx: batch */", NumArgs: batchNumArgs(b)})
 	start := time.Now()
@@ -293,6 +302,18 @@ func (d traced) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 	ctx, done := d.trace(ctx, info(sql, countBindArgs(args)))
 	start := time.Now()
 	tag, err := q.Exec(ctx, sql, args...)
+	done(QueryResult{Duration: time.Since(start), Rows: tag.RowsAffected(), Err: err})
+	return tag, err
+}
+
+func (d traced) copyTo(ctx context.Context, w io.Writer, sql string) (pgconn.CommandTag, error) {
+	q := d.Querier
+	if q == nil {
+		q = nilQuerier{}
+	}
+	ctx, done := d.trace(ctx, info(sql, 0))
+	start := time.Now()
+	tag, err := copyOutExec(ctx, q, w, sql)
 	done(QueryResult{Duration: time.Since(start), Rows: tag.RowsAffected(), Err: err})
 	return tag, err
 }

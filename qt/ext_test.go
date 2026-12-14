@@ -75,3 +75,46 @@ func TestHstoreRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestExtStringTypesScanValue(t *testing.T) {
+	check := func(name string, scan func(any) error, val func() (any, error), want string) {
+		t.Helper()
+		if err := scan(want); err != nil {
+			t.Fatalf("%s Scan(string): %v", name, err)
+		}
+		got, err := val()
+		if err != nil || got != want {
+			t.Fatalf("%s Value: got %v err=%v, want %q", name, got, err, want)
+		}
+		if err := scan([]byte(want + "_b")); err != nil {
+			t.Fatalf("%s Scan([]byte): %v", name, err)
+		}
+		if err := scan(nil); err == nil {
+			t.Errorf("%s Scan(nil): expected error for non-nullable type", name)
+		}
+		if err := scan(42); err == nil {
+			t.Errorf("%s Scan(int): expected error", name)
+		}
+	}
+
+	var sv SparseVector
+	check("SparseVector", sv.Scan, func() (any, error) { return sv.Value() }, "{1:0.5,3:2}/5")
+	var geo Geometry
+	check("Geometry", geo.Scan, func() (any, error) { return geo.Value() }, "010100000000000000000000000000000000000000")
+	var gg Geography
+	check("Geography", gg.Scan, func() (any, error) { return gg.Value() }, "0101000020E610000000000000000000000000000000000000")
+	var lt LTree
+	check("LTree", lt.Scan, func() (any, error) { return lt.Value() }, "Top.Science.Astronomy")
+	var lq LQuery
+	check("LQuery", lq.Scan, func() (any, error) { return lq.Value() }, "*.Science.*")
+	var lx LTxtQuery
+	check("LTxtQuery", lx.Scan, func() (any, error) { return lx.Value() }, "Science & Astronomy")
+
+	var nsv Null[SparseVector]
+	if err := nsv.Scan(nil); err != nil || nsv.Valid {
+		t.Fatalf("Null[SparseVector].Scan(nil): %+v %v", nsv, err)
+	}
+	if err := nsv.Scan("{1:1}/2"); err != nil || !nsv.Valid || nsv.V != "{1:1}/2" {
+		t.Fatalf("Null[SparseVector].Scan(val): %+v %v", nsv, err)
+	}
+}

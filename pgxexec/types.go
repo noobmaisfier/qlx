@@ -299,9 +299,21 @@ func loadTypesInto(ctx context.Context, q queryer, m *pgtype.Map) error {
 				registerArray(m, r.name, el, r.array)
 			}
 		case "b", "c":
-			if r.kind == "b" && r.name == "vector" {
-				registerVectorWithArray(m, r.name, r.oid, r.array)
-				continue
+			if r.kind == "b" {
+				switch r.name {
+				case "vector":
+					registerVectorWithArray(m, r.name, r.oid, r.array)
+					continue
+				case "halfvec":
+					registerHalfVectorWithArray(m, r.name, r.oid, r.array)
+					continue
+				case "sparsevec":
+					registerSparseVectorWithArray(m, r.name, r.oid, r.array)
+					continue
+				case "ltree", "lquery", "ltxtquery":
+					registerLTreeWithArray(m, r.name, r.oid, r.array)
+					continue
+				}
 			}
 			registerTextWithArray(m, r.name, r.oid, r.array)
 		}

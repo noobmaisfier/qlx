@@ -27,8 +27,9 @@ defer client.Close()
 ```
 
 `Connect` opens a pool, detects the server version, registers range,
-multirange, enum, domain and extension codecs (including binary `vectorCodec`
-for `qt.Vector` and array OIDs such as `[]qt.Vector` and `[]qt.LQuery`), applies
+multirange, enum, domain and extension codecs (including binary codecs for
+`qt.Vector`, `qt.HalfVector`, `qt.SparseVector`, `qt.LTree`, `qt.LQuery`,
+`qt.LTxtQuery` and array OIDs such as `[]qt.Vector` and `[]qt.LQuery`), applies
 the pool mode and checks `Spec.Targets`. Every
 statement is then rendered for the version actually running: a construct newer
 than the server fails with `qlx.ErrUnsupportedByServer` before a network call.

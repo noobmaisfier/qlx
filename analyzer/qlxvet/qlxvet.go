@@ -946,9 +946,10 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 		return
 	default:
 		root, links := chain(call)
-		if isFunc(c.callee(root), "Lateral") {
-			// A LATERAL subquery may be built before the query that joins it;
-			// the tables it correlates with are not known here.
+		if outer == nil && c.isCorrelatedSubqueryCall(root) {
+			// A correlated subquery predicate/expression built before the outer
+			// query (stored in a variable or appended to a filter slice) does
+			// not know its enclosing FROM tables here.
 			outer = unknownScope()
 		}
 		c.nested(root, links, outer)
@@ -960,6 +961,12 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 }
 
 // nested recurses into chains found in the arguments of a chain.
+func (c *checker) isCorrelatedSubqueryCall(call *ast.CallExpr) bool {
+	fn := c.callee(call)
+	return isFunc(fn, "Lateral") || isFunc(fn, "Exists") || isFunc(fn, "Scalar") ||
+		isFunc(fn, "InSelect") || isFunc(fn, "NotInSelect") || isFunc(fn, "AnySelect") || isFunc(fn, "AllSelect")
+}
+
 func (c *checker) nested(root *ast.CallExpr, links []link, outer *scope) {
 	if root != nil {
 		for _, a := range root.Args {
@@ -991,7 +998,7 @@ func (c *checker) descend(e ast.Expr, outer *scope) {
 		if !ok {
 			return true
 		}
-		if c.pgxexecExistsFromIdx(cl) >= 0 || isScopeKind(c.resolveQueryChain(cl).kind) {
+		if c.pgxexecExistsFromIdx(cl) >= 0 || isScopeKind(c.resolveQueryChain(cl).kind) || (outer == nil && c.isCorrelatedSubqueryCall(cl)) {
 			c.chainChecks(cl, outer)
 			return false
 		}
@@ -1341,8 +1348,8 @@ func (c *checker) declaredInside(v types.Object, root *ast.CallExpr) bool {
 }
 
 var aggregates = map[string]bool{
-	"CountAll": true, "Count": true, "CountDistinct": true, "Sum": true, "SumBig": true, "SumFloat": true,
-	"Avg": true, "AvgFloat": true, "Max": true, "Min": true, "MaxN": true, "MinN": true, "BoolAnd": true, "BoolOr": true,
+	"CountAll": true, "Count": true, "CountDistinct": true, "Sum": true, "SumBig": true, "SumNumeric": true, "SumFloat": true,
+	"Avg": true, "AvgNumeric": true, "AvgFloat": true, "Max": true, "Min": true, "MaxN": true, "MinN": true, "BoolAnd": true, "BoolOr": true,
 	"ArrayAgg": true, "StringAgg": true, "JSONObjectAgg": true, "JSONArrayAgg": true,
 }
 

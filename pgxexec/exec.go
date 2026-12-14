@@ -23,7 +23,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -31,6 +33,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/noobmaisfier/qlx"
 )
@@ -420,6 +423,93 @@ func CopyIn(ctx context.Context, db CopyFromer, st qlx.CopyFromStdin, rows pgx.C
 // CopyRows adapts a slice of rows to pgx.CopyFromSource.
 func CopyRows(rows [][]any) pgx.CopyFromSource { return pgx.CopyFromRows(rows) }
 
+// CopyToer is satisfied by *pgconn.PgConn or any connection wrapper exposing
+// CopyTo for COPY ... TO STDOUT.
+type CopyToer interface {
+	CopyTo(ctx context.Context, w io.Writer, sql string) (pgconn.CommandTag, error)
+}
+
+type copyOutWrapper interface {
+	copyTo(ctx context.Context, w io.Writer, sql string) (pgconn.CommandTag, error)
+}
+
+func isNilAny(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+		return rv.IsNil()
+	}
+	return false
+}
+
+func copyOutExec(ctx context.Context, db any, w io.Writer, sql string) (pgconn.CommandTag, error) {
+	if isNilAny(db) {
+		return pgconn.CommandTag{}, errNilQuerier
+	}
+	switch x := db.(type) {
+	case copyOutWrapper:
+		return x.copyTo(ctx, w, sql)
+	case CopyToer:
+		return x.CopyTo(ctx, w, sql)
+	case interface{ PgConn() *pgconn.PgConn }:
+		pg := x.PgConn()
+		if pg == nil {
+			return pgconn.CommandTag{}, errNilQuerier
+		}
+		return pg.CopyTo(ctx, w, sql)
+	case interface{ Conn() *pgx.Conn }:
+		c := x.Conn()
+		if c == nil || c.PgConn() == nil {
+			return pgconn.CommandTag{}, errNilQuerier
+		}
+		return c.PgConn().CopyTo(ctx, w, sql)
+	case interface {
+		Acquire(context.Context) (*pgxpool.Conn, error)
+	}:
+		ac, err := x.Acquire(ctx)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
+		defer ac.Release()
+		c := ac.Conn()
+		if c == nil || c.PgConn() == nil {
+			return pgconn.CommandTag{}, errNilQuerier
+		}
+		return c.PgConn().CopyTo(ctx, w, sql)
+	default:
+		return pgconn.CommandTag{}, fmt.Errorf("pgxexec.CopyOut: %T does not support CopyTo", db)
+	}
+}
+
+// CopyOut renders st for dialect d and streams COPY (... | table) TO STDOUT into
+// w, returning the number of rows exported. db may be a *pgxpool.Pool,
+// *pgxpool.Conn, pgx.Tx, *pgx.Conn, *pgconn.PgConn, CopyToer, or a Traced /
+// Observed wrapper around one of them. Queries with arguments must call
+// InlineArgs() because COPY cannot carry parameters.
+func CopyOut(ctx context.Context, db any, d qlx.Dialect, st qlx.CopyOut, w io.Writer) (int64, error) {
+	if w == nil {
+		return 0, errors.New("pgxexec.CopyOut: nil writer")
+	}
+	if isNilAny(db) {
+		return 0, errNilQuerier
+	}
+	sql, args, err := qlx.SQL(d, st)
+	if err != nil {
+		return 0, err
+	}
+	if len(args) > 0 {
+		return 0, errors.New("pgxexec.CopyOut: COPY TO STDOUT cannot take parameters; call InlineArgs()")
+	}
+	tag, err := copyOutExec(ctx, db, w, sql)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
 // ---------------------------------------------------------------------------
 // LISTEN / NOTIFY
 // ---------------------------------------------------------------------------
@@ -548,6 +638,15 @@ type observed struct {
 	obs Observer
 }
 
+func (o observed) copyTo(ctx context.Context, w io.Writer, sql string) (pgconn.CommandTag, error) {
+	start := time.Now()
+	tag, err := copyOutExec(ctx, o.Querier, w, sql)
+	if o.obs != nil {
+		o.obs(ctx, sql, time.Since(start), err)
+	}
+	return tag, err
+}
+
 // Observed wraps a Querier so each Query and Exec reports its text, duration
 // and error to obs. If db is nil, queries fail cleanly with an error instead
 // of panicking. If obs is nil and db is non-nil, db is returned unwrapped.
@@ -619,6 +718,15 @@ func (x observedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 
 func (x observedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return x.q.Exec(ctx, sql, args...)
+}
+
+func (x observedTx) copyTo(ctx context.Context, w io.Writer, sql string) (pgconn.CommandTag, error) {
+	start := time.Now()
+	tag, err := copyOutExec(ctx, x.Tx, w, sql)
+	if x.q.obs != nil {
+		x.q.obs(ctx, sql, time.Since(start), err)
+	}
+	return tag, err
 }
 
 func (x observedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {

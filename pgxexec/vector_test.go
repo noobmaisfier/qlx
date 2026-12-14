@@ -66,5 +66,10 @@ func TestPGVectorExtension(t *testing.T) {
 		if err != nil || len(gotH) != 3 || gotH[0] != 1 || gotH[2] != 3 {
 			t.Fatalf("Connect halfvec scan (AfterConnect): %v %v", gotH, err)
 		}
+		svT := q.NewPgType[qt.SparseVector]("public", "sparsevec")
+		gotS, err := cl.One[qt.SparseVector](ctx, q.Select(q.Cast(q.Val(qt.SparseVector("{1:0.5,3:2}/5")), svT)))
+		if err != nil || gotS != "{1:0.5,3:2}/5" {
+			t.Fatalf("Connect sparsevec scan (AfterConnect): %q %v", gotS, err)
+		}
 	})
 }
