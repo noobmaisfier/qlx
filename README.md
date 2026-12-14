@@ -235,8 +235,9 @@ totals, err := client.All[StatusTotals](ctx,
 `qlx rows ./...` generates `ScanTargets` for `StatusTotals`; its field order
 matches the `Select`, and V018 checks the names and Nullability as well.
 
-`Join`, `LeftJoin`, `RightJoin`, `FullJoin`, `Lateral`, `OnFK` and self-joins
-with aliases are all typed. A column of the optional side becomes nullable when
+`Join`, `LeftJoin`, `RightJoin`, `FullJoin` (with `On`, `OnFK`, or `Using`), `CrossJoin`,
+`NaturalJoin` / `NaturalLeftJoin` / `NaturalRightJoin` / `NaturalFullJoin`, `Lateral`
+and self-joins with aliases are all typed. A column of the optional side becomes nullable when
 you wrap it with `q.Nullable`.
 
 ### Window functions
@@ -924,9 +925,13 @@ types are query-side types; they never appear in a result struct.
 
 `[]byte` is only for `bytea` (and text): an array column read into `[]byte` is
 refused, because pgx would hand it the array literal or the elements' bytes;
-use `[]T`, `[][]T` or `pgtype.Array[T]`. A multi-dimensional column read into
-`[][]T` keeps its shape but requires lower bounds of 1 (`pgtype.Array[T]`
-otherwise), and `[]qt.Multirange[T]` is a one-dimensional array whose elements
+use `[]T`, `[][]T`, `[][][]T` or `pgtype.Array[T]`. Multi-dimensional slices (`[][]T`,
+3-D+ `[][][]T`, `[][]qt.Null[T]`, `[][]Enum`, `[][][]byte`) work for encoding too
+in both extended and simple protocol via `pgxexec.Connect` / `RegisterRangeTypes`
+(ragged shapes and empty inner slices are refused client-side); reading `[][]T`
+or `[][][]T` keeps true 3+D strides, stops at scalar leaf `[]byte`, and requires
+lower bounds of 1 (`pgtype.Array[T]` otherwise), and `[]qt.Multirange[T]` is a
+one-dimensional array whose elements
 are multiranges. `qt.Date.In` follows PostgreSQL's DST rules (a skipped
 midnight shifts forward, an ambiguous one takes the second occurrence) and
 `qt.Date.AddMonths` clamps to the target month's last day (`2024-01-31 + 1
