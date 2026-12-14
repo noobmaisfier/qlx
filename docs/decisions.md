@@ -6,7 +6,7 @@ Decisions D1–D8 are in the plan. This log adds the implementation decisions th
 |---|---|---|
 | D2 | No DDL builders | schema-first; migrations stay SQL |
 | D9a | Config is YAML (`qlx.yaml`), JSON still read | plan says YAML; `internal/miniyaml` parses the subset used so the module stays free of dependencies |
-| D9b | One module for CLI and library; `pgxexec`, `otelqlx`, `analyzer`, `bench` are separate modules | the CLI needs no separate version; modules with third-party dependencies stay out of the core |
+| D9b | One module for CLI and library; `pgxexec`, `otelqlx`, `analyzer`, `qjson/validator`, `bench` are separate modules | the CLI needs no separate version; modules with third-party dependencies stay out of the core |
 | D9c | Core in package `qlx`, dialect rules in the same package (no `dialect/pg` split) | one package keeps the sealed AST unexported; the dialect is a value (`Dialect{Version}`), not a package |
 | D9d | uuid is the standard library `uuid.UUID`; `uuid: bytes` in config yields `[16]byte` | Go 1.27 ships the type |
 | D9e | JSONB columns are `qt.JSONB[T]`; `qt.JSON[T]` is a deprecated alias | the SQL type is jsonb; json is the rare case |
