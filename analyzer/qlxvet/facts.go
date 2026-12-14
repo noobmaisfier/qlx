@@ -98,11 +98,16 @@ var (
 	reUntil = regexp.MustCompile(`Removed in PostgreSQL (\d+)`)
 )
 
-// SelectFact is exported for every exported function or method whose whole
-// body is `return <Select chain>`: the selected items, so a result type read
-// from the helper in another package is checked like one read from a Select
-// written out (V018).
-type SelectFact struct{ Items []ItemFact }
+// SelectFact is exported for every exported function, method, or package var
+// returning/holding a Select chain: the selected items and clause masks, so
+// callers in other packages are checked by V018, V032, V028, and SSA flow.
+type SelectFact struct {
+	Items []ItemFact
+	Kind  string
+	May   ClauseMask
+	Must  ClauseMask
+	Table string
+}
 
 // ItemFact is one selected item of a SelectFact.
 type ItemFact struct {
@@ -147,58 +152,419 @@ func factOf(items []item) *SelectFact {
 	return f
 }
 
-// exportSelectFacts exports a SelectFact for each exported function or method of
-// the package that returns a Select chain and nothing else.
+// ClauseMask tracks QLX builder clauses across SSA values and package boundaries.
+type ClauseMask uint32
+
+const (
+	ClWhere ClauseMask = 1 << iota
+	ClAll
+	ClSet
+	ClRows
+	ClDefaultValues
+	ClFromQuery
+	ClColumns
+	ClFrom
+	ClUsing
+	ClOn
+	ClWhen
+	ClOrderBy
+	ClLimit
+	ClOffset
+	ClFetchFirst
+	ClWithTies
+	ClDistinct
+	ClDistinctOn
+	ClGroupBy
+	ClHaving
+	ClForLock
+	ClLockMod
+	ClReturning
+	ClAgg
+	ClWindow
+	ClSetOp
+)
+
+// QueryFact is exported for exported functions, methods, and variables whose
+// value is a QLX query builder, carrying its kind, clause masks, and selected items.
+type QueryFact struct {
+	Kind  string
+	May   ClauseMask
+	Must  ClauseMask
+	Table string
+	Items []ItemFact
+}
+
+func (*QueryFact) AFact() {}
+func (f *QueryFact) String() string {
+	return "query " + f.Kind + " items=" + strconv.Itoa(len(f.Items))
+}
+
+func (f *QueryFact) items() []item {
+	out := make([]item, len(f.Items))
+	for i, it := range f.Items {
+		out[i] = item{text: it.Text, name: it.Name, outer: it.Outer}
+		if it.Known {
+			d := it.Desc
+			out[i].d = &d
+		}
+	}
+	return out
+}
+
+// ColsFact is exported for package-level ColList variables (q.Cols(...)).
+type ColsFact struct {
+	Items []ItemFact
+}
+
+func (*ColsFact) AFact()           {}
+func (f *ColsFact) String() string { return "cols " + strconv.Itoa(len(f.Items)) }
+
+func queryFactOf(kind string, may, must ClauseMask, table string, items []item) *QueryFact {
+	var fs []ItemFact
+	if len(items) > 0 {
+		fs = factOf(items).Items
+	}
+	return &QueryFact{Kind: kind, May: may, Must: must, Table: table, Items: fs}
+}
+
+// exportSelectFacts exports SelectFact, QueryFact, and ColsFact for exported
+// helpers, methods, generic helpers (via Origin), multi-return (Q, error)
+// helpers, and exported package variables.
 func (c *checker) exportSelectFacts() {
+	c.singleInit(nil) // populate c.reassigned before checking package vars
 	for _, f := range c.pass.Files {
 		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok || fd.Body == nil || !fd.Name.IsExported() {
-				continue
-			}
-			fn, ok := c.pass.TypesInfo.Defs[fd.Name].(*types.Func)
-			if !ok {
-				continue
-			}
-			if sig := fn.Type().(*types.Signature); sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 {
-				continue
-			}
-			ret := c.helperReturn(fn)
-			if ret == nil {
-				continue
-			}
-			if items, ok := c.selectItems(ret, 0); ok {
-				c.pass.ExportObjectFact(fn, factOf(items))
+			switch decl := d.(type) {
+			case *ast.FuncDecl:
+				if decl.Body == nil || !decl.Name.IsExported() {
+					continue
+				}
+				fn, ok := c.pass.TypesInfo.Defs[decl.Name].(*types.Func)
+				if !ok {
+					continue
+				}
+				c.exportFuncFacts(fn, decl)
+			case *ast.GenDecl:
+				if decl.Tok != token.VAR {
+					continue
+				}
+				for _, sp := range decl.Specs {
+					vs, ok := sp.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for i, name := range vs.Names {
+						if !name.IsExported() || i >= len(vs.Values) {
+							continue
+						}
+						obj := c.pass.TypesInfo.Defs[name]
+						if obj == nil || c.reassigned[obj] {
+							continue
+						}
+						c.exportExprFacts(obj, vs.Values[i])
+					}
+				}
 			}
 		}
 	}
 }
 
+func (c *checker) exportExprFacts(obj types.Object, expr ast.Expr) {
+	t := c.exprType(expr)
+	if isNamed(t, "ColList") {
+		if colExprs, ok := c.resolveColsExpr(expr, 0); ok && len(colExprs) > 0 {
+			items := make([]item, len(colExprs))
+			hasTP := false
+			for i, ce := range colExprs {
+				items[i] = c.itemOf(ce)
+				if hasTypeParam(c.exprType(ce)) {
+					hasTP = true
+				}
+			}
+			if !hasTP {
+				c.pass.ExportObjectFact(obj, &ColsFact{Items: factOf(items).Items})
+			}
+		}
+		return
+	}
+	if !isConcreteQueryType(t) {
+		return
+	}
+	qc := c.resolveQueryExpr(expr, 0)
+	if qc.kind == "" || qc.condExt {
+		return
+	}
+	may := clauseMaskFromLinks(qc.links, qc.kind)
+	if qc.kind == "Select" || qc.kind == "SelectExists" || qc.kind == "SetOp" {
+		its, ok := c.selectItems(expr, 0)
+		if !ok || c.selectHasTypeParam(expr) {
+			return
+		}
+		sf := factOf(its)
+		sf.Kind, sf.May, sf.Must, sf.Table = qc.kind, may, may, c.targetTableName(qc)
+		c.pass.ExportObjectFact(obj, sf)
+		return
+	}
+	c.pass.ExportObjectFact(obj, queryFactOf(qc.kind, may, may, c.targetTableName(qc), nil))
+}
+
+func isConcreteQueryType(t types.Type) bool {
+	return isNamed(t, "SelectQuery") || isNamed(t, "UpdateQuery") ||
+		isNamed(t, "DeleteQuery") || isNamed(t, "InsertQuery") ||
+		isNamed(t, "MergeQuery") || isNamed(t, "SetQuery") ||
+		isNamed(t, "SelectExists")
+}
+
+func (c *checker) selectHasTypeParam(expr ast.Expr) bool {
+	qc := c.resolveQueryExpr(expr, 0)
+	if qc.root == nil {
+		return false
+	}
+	for _, a := range qc.root.Args {
+		if hasTypeParam(c.exprType(a)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) exportFuncFacts(fn *types.Func, decl *ast.FuncDecl) {
+	sig := fn.Type().(*types.Signature)
+	isGeneric := sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0
+	if !isGeneric {
+		if ret := c.helperReturn(fn); ret != nil {
+			if items, ok := c.selectItems(ret, 0); ok {
+				qc := c.resolveQueryExpr(ret, 0)
+				may := clauseMaskFromLinks(qc.links, qc.kind)
+				sf := factOf(items)
+				sf.Kind, sf.May, sf.Must, sf.Table = qc.kind, may, may, c.targetTableName(qc)
+				c.pass.ExportObjectFact(fn, sf)
+				return
+			}
+		}
+	}
+	retExprs := c.funcQueryReturns(decl)
+	if len(retExprs) == 0 {
+		return
+	}
+	var qf *QueryFact
+	var firstItems []item
+	haveItems := true
+	for i, re := range retExprs {
+		qc := c.resolveQueryExpr(re, 0)
+		if qc.kind == "" || qc.condExt {
+			return
+		}
+		m := clauseMaskFromLinks(qc.links, qc.kind)
+		var its []item
+		if qc.kind == "Select" || qc.kind == "SelectExists" || qc.kind == "SetOp" {
+			s, ok := c.selectItems(re, 0)
+			if !ok || c.selectHasTypeParam(re) {
+				if len(s) == 0 {
+					return
+				}
+				haveItems = false
+			} else if haveItems {
+				its = s
+			}
+		}
+		if i == 0 {
+			firstItems = its
+			qf = queryFactOf(qc.kind, m, m, c.targetTableName(qc), its)
+			continue
+		}
+		if qf.Kind != qc.kind {
+			return
+		}
+		qf.May |= m
+		qf.Must &= m
+		if len(firstItems) != len(its) {
+			haveItems = false
+		}
+	}
+	if qf != nil {
+		if !haveItems {
+			qf.Items = nil
+		}
+		if qf.Kind == "Select" && haveItems && len(firstItems) > 0 {
+			sf := factOf(firstItems)
+			sf.Kind, sf.May, sf.Must, sf.Table = qf.Kind, qf.May, qf.Must, qf.Table
+			c.pass.ExportObjectFact(fn, sf)
+			return
+		}
+		c.pass.ExportObjectFact(fn, qf)
+	}
+}
+
+func (c *checker) funcQueryReturns(decl *ast.FuncDecl) []ast.Expr {
+	if decl.Body == nil || decl.Type.Results == nil {
+		return nil
+	}
+	nf := decl.Type.Results.NumFields()
+	if nf < 1 || nf > 2 {
+		return nil
+	}
+	// Accept T or (T, error) / (T, bool) where T is a QLX query type.
+	resType := c.exprType(decl.Type.Results.List[0].Type)
+	if !isQueryType(resType) {
+		return nil
+	}
+	var rets []ast.Expr
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		if _, isFuncLit := n.(*ast.FuncLit); isFuncLit {
+			return false
+		}
+		r, ok := n.(*ast.ReturnStmt)
+		if !ok || len(r.Results) != nf {
+			return true
+		}
+		if nf == 2 && !isUntypedNil(r.Results[1]) {
+			// Error return branch: skip zero query value `return q.SelectQuery{}, err`.
+			if cl, ok := ast.Unparen(r.Results[0]).(*ast.CompositeLit); ok && len(cl.Elts) == 0 {
+				return true
+			}
+		}
+		rets = append(rets, r.Results[0])
+		return true
+	})
+	return rets
+}
+
+func isQueryType(t types.Type) bool {
+	return isNamed(t, "SelectQuery") || isNamed(t, "UpdateQuery") ||
+		isNamed(t, "DeleteQuery") || isNamed(t, "InsertQuery") ||
+		isNamed(t, "MergeQuery") || isNamed(t, "SetQuery") ||
+		isNamed(t, "SelectExists") || isNamed(t, "Query") || isNamed(t, "Statement")
+}
+
+func clauseMaskFromLinks(links []link, kind string) ClauseMask {
+	var m ClauseMask
+	if kind == "SelectExists" {
+		m |= ClWhere
+	}
+	for _, l := range links {
+		m |= clauseBit(l.name)
+	}
+	return m
+}
+
+func clauseBit(name string) ClauseMask {
+	switch name {
+	case "Where", "WhereAny":
+		return ClWhere
+	case "All":
+		return ClAll
+	case "Set", "SetPatch":
+		return ClSet
+	case "Row", "Values", "Chunks":
+		return ClRows
+	case "DefaultValues":
+		return ClDefaultValues
+	case "FromQuery":
+		return ClFromQuery
+	case "Columns":
+		return ClColumns
+	case "From":
+		return ClFrom
+	case "Using":
+		return ClUsing
+	case "On":
+		return ClOn
+	case "WhenMatched", "WhenNotMatched", "WhenNotMatchedBySource":
+		return ClWhen
+	case "OrderBy":
+		return ClOrderBy
+	case "Limit":
+		return ClLimit
+	case "Offset":
+		return ClOffset
+	case "FetchFirst":
+		return ClFetchFirst
+	case "WithTies":
+		return ClWithTies
+	case "Distinct":
+		return ClDistinct
+	case "DistinctOn":
+		return ClDistinctOn
+	case "GroupBy":
+		return ClGroupBy
+	case "Having":
+		return ClHaving
+	case "ForUpdate", "ForNoKeyUpdate", "ForShare", "ForKeyShare":
+		return ClForLock
+	case "Of", "NoWait", "SkipLocked":
+		return ClLockMod
+	case "Returning":
+		return ClReturning
+	}
+	return 0
+}
+
+func (c *checker) targetTableName(qc qchain) string {
+	if qc.root == nil || len(qc.root.Args) == 0 {
+		return ""
+	}
+	if tv := c.tableVar(qc.root.Args[0]); tv != nil {
+		if tf := c.tableFactOf(tv); tf != nil {
+			return tf.Name
+		}
+	}
+	return ""
+}
+
+func versionFactFromDoc(doc *ast.CommentGroup) (VersionFact, bool) {
+	if doc == nil {
+		return VersionFact{}, false
+	}
+	txt := doc.Text()
+	var vf VersionFact
+	if m := reSince.FindStringSubmatch(txt); m != nil {
+		vf.Since, _ = strconv.Atoi(m[1])
+	}
+	if m := reUntil.FindStringSubmatch(txt); m != nil {
+		vf.Until, _ = strconv.Atoi(m[1])
+	}
+	return vf, vf.Since > 0 || vf.Until > 0
+}
+
 func exportFacts(pass *analysis.Pass) {
 	for _, f := range pass.Files {
 		for _, d := range f.Decls {
-			fd, ok := d.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			if fd.Doc != nil {
-				txt := fd.Doc.Text()
-				var vf VersionFact
-				if m := reSince.FindStringSubmatch(txt); m != nil {
-					vf.Since, _ = strconv.Atoi(m[1])
-				}
-				if m := reUntil.FindStringSubmatch(txt); m != nil {
-					vf.Until, _ = strconv.Atoi(m[1])
-				}
-				if vf.Since > 0 || vf.Until > 0 {
-					if obj, ok := pass.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if vf, ok := versionFactFromDoc(d.Doc); ok {
+					if obj, ok := pass.TypesInfo.Defs[d.Name].(*types.Func); ok {
 						pass.ExportObjectFact(obj, &vf)
 					}
 				}
-			}
-			if fd.Body != nil {
-				tableFact(pass, fd)
-				rowFact(pass, fd)
+				if d.Body != nil {
+					tableFact(pass, d)
+					rowFact(pass, d)
+				}
+			case *ast.GenDecl:
+				if d.Tok != token.VAR && d.Tok != token.CONST {
+					continue
+				}
+				for _, sp := range d.Specs {
+					vs, ok := sp.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					doc := vs.Doc
+					if doc == nil && len(d.Specs) == 1 {
+						doc = d.Doc
+					}
+					vf, ok := versionFactFromDoc(doc)
+					if !ok {
+						continue
+					}
+					for _, name := range vs.Names {
+						if obj := pass.TypesInfo.Defs[name]; obj != nil {
+							vfc := vf
+							pass.ExportObjectFact(obj, &vfc)
+						}
+					}
+				}
 			}
 		}
 	}

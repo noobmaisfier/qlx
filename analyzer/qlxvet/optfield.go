@@ -4,9 +4,14 @@ import (
 	"go/ast"
 	"go/types"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/analysis"
 )
+
+var reJSONTag = regexp.MustCompile(`(^|\s)json:"([^"]*)"`)
 
 // optOmitZero is V031: a struct field of type qt.Opt[qt.Null[T]] whose json tag
 // lacks omitzero. An unset Opt has no JSON form of its own: without omitzero
@@ -44,16 +49,61 @@ func (c *checker) optOmitZero(st *ast.StructType) {
 		if hasOption(opts, "omitzero") {
 			continue
 		}
-		// Every exported name of the declaration is its own JSON
-		// member, under the declaration's one shared tag: A, B
-		// Opt[Null[T]] omitzero in that tag covers both names.
+		var exported []string
 		for _, n := range f.Names {
-			if !n.IsExported() {
-				continue
+			if n.IsExported() {
+				exported = append(exported, n.Name)
 			}
-			c.report(f, "V031", n.Name+" is a qt.Opt[qt.Null[T]] without omitzero in its json tag: unset, it marshals as null, which reads back as an explicit NULL, so qt refuses to marshal it (qt.ErrUnsetOptNull); tag it `json:\""+jsonKey(name, n.Name)+",omitzero\"`")
 		}
+		if len(exported) == 0 {
+			continue
+		}
+		who := strings.Join(exported, ", ")
+		wantVal := rawTag + ",omitzero"
+		if rawTag == "" {
+			wantVal = jsonKey(name, exported[0]) + ",omitzero"
+		}
+		fixes := buildOmitZeroFixes(f, tag)
+		c.reportRich(f, "V031",
+			who+" is a qt.Opt[qt.Null[T]] without omitzero in its json tag: unset, it marshals as null, which reads back as an explicit NULL, so qt refuses to marshal it (qt.ErrUnsetOptNull); tag it `json:\""+wantVal+"\"`",
+			nil, fixes)
 	}
+}
+
+func buildOmitZeroFixes(f *ast.Field, tag string) []analysis.SuggestedFix {
+	if f.Tag == nil {
+		return []analysis.SuggestedFix{{
+			Message: "add json:\",omitzero\" tag",
+			TextEdits: []analysis.TextEdit{{
+				Pos:     f.Type.End(),
+				End:     f.Type.End(),
+				NewText: []byte(" `json:\",omitzero\"`"),
+			}},
+		}}
+	}
+	raw := f.Tag.Value
+	var updated string
+	if m := reJSONTag.FindStringSubmatchIndex(tag); m != nil {
+		updated = tag[:m[5]] + ",omitzero" + tag[m[5]:]
+	} else if strings.TrimSpace(tag) == "" {
+		updated = `json:",omitzero"`
+	} else {
+		updated = tag + ` json:",omitzero"`
+	}
+	var quoted string
+	if len(raw) > 0 && raw[0] == '`' && !strings.ContainsRune(updated, '`') {
+		quoted = "`" + updated + "`"
+	} else {
+		quoted = strconv.Quote(updated)
+	}
+	return []analysis.SuggestedFix{{
+		Message: "add omitzero to json tag",
+		TextEdits: []analysis.TextEdit{{
+			Pos:     f.Tag.Pos(),
+			End:     f.Tag.End(),
+			NewText: []byte(quoted),
+		}},
+	}}
 }
 
 func jsonKey(name, goName string) string {

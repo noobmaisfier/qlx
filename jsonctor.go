@@ -309,6 +309,8 @@ func JSONSerialize(v Operand[qt.RawJSON]) Expr[string] {
 }
 
 // JSONSerializeBytea is JSON_SERIALIZE(v RETURNING bytea).
+//
+// Requires PostgreSQL 17.
 func JSONSerializeBytea(v Operand[qt.RawJSON]) Expr[[]byte] {
 	return Expr[[]byte]{jsonSerializeNode{arg: ArgP(v).valueNode(), ret: "bytea"}}
 }

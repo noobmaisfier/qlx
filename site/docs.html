@@ -382,20 +382,21 @@ case pgxexec.IsNoRows(err):
 
       <!-- Analyzer -->
       <h2 id="analyzer">Static Analyzer (<code>qlxvet</code>)</h2>
-      <p>Run <code>qlxvet</code> in CI, <code>gopls</code>, or <code>golangci-lint</code> to catch SQL mistakes V001–V033 (V027 retired) directly in Go source (pass e.g. <code>-targets=17,18</code> if your app runs across an upgrade; defaults to <code>18,19</code>):</p>
+      <p>Run <code>qlxvet</code> in CI, <code>gopls</code>, or <code>golangci-lint</code> to catch SQL mistakes V001–V040 (V027 retired) directly in Go source via AST + <code>buildssa</code> dataflow and cross-package facts (pass e.g. <code>-targets=17,18</code>, filter rules with <code>-checks</code>, or flag stale ignores with <code>-unused-ignore</code>; defaults to <code>18,19</code>):</p>
       <div class="code-wrap">
         <button class="copy-btn" type="button" data-copy-pre>Copy</button>
-        <pre data-lang="sh">go vet -vettool="$(go env GOPATH)/bin/qlxvet" -targets=18 ./...</pre>
+        <pre data-lang="sh">go vet -vettool="$(go env GOPATH)/bin/qlxvet" -targets=18 -unused-ignore ./...</pre>
       </div>
       <ul>
-        <li><strong>V002</strong> — <code>UPDATE</code> or <code>DELETE</code> without <code>Where</code> or explicit <code>All</code>.</li>
-        <li><strong>V006 / V007 / V014</strong> — Column out of <code>FROM</code>/<code>JOIN</code> scope or bare column next to aggregate/<code>GroupBy</code>.</li>
-        <li><strong>V008 / V012 / V013</strong> — Missing required <code>INSERT</code> columns (<code>Row</code> &amp; <code>RowValues</code>), empty/contradictory query shapes (including bulk <code>InsertMany</code> bases).</li>
-        <li><strong>V009</strong> — PostgreSQL function or clause newer than your declared <code>-targets</code>.</li>
-        <li><strong>V018</strong> — Result struct vs <code>Select</code> / <code>q.Cols</code> / <code>SelectExists</code>: count, order, field/alias names, Go types, nullability, and outer-join optional sides.</li>
-        <li><strong>V028–V033</strong> — Row locks with <code>DISTINCT</code>/<code>GROUP BY</code>, <code>ToNull()</code> on <code>NOT NULL</code>, <code>qt.Opt[qt.Null[T]]</code> without <code>omitzero</code>, <code>qpage</code> base-query &amp; tiebreak checks.</li>
+        <li><strong>V002</strong> — <code>UPDATE</code> or <code>DELETE</code> without <code>Where</code> or explicit <code>All</code> (tracked across local variables and branches).</li>
+        <li><strong>V006 / V007 / V014</strong> — Column out of <code>FROM</code>/<code>JOIN</code> scope (left-to-right &amp; <code>LATERAL</code>) or bare column next to aggregate/<code>GroupBy</code> (respecting PK coverage).</li>
+        <li><strong>V008 / V012 / V013</strong> — Missing required <code>INSERT</code>/<code>MERGE</code> columns (<code>Row</code>, <code>RowValues</code>, <code>DefaultValues</code>), empty/contradictory query shapes (including bulk <code>InsertMany</code> bases).</li>
+        <li><strong>V009</strong> — PostgreSQL function, constant, or clause newer than your declared <code>-targets</code>.</li>
+        <li><strong>V018</strong> — Result struct vs <code>Select</code> / <code>RETURNING</code> / <code>SetQuery</code> / <code>q.Cols</code> / <code>SelectExists</code> across helpers &amp; packages.</li>
+        <li><strong>V028–V035</strong> — Row locks with <code>DISTINCT</code>/<code>GROUP BY</code>, <code>ToNull()</code> on <code>NOT NULL</code>, <code>qt.Opt[qt.Null[T]]</code> without <code>omitzero</code>, <code>qpage</code> base &amp; <code>Sorts</code> validation, stale ignores (<code>V034</code>), <code>MERGE</code>/DML pseudo-columns (<code>V035</code>).</li>
+        <li><strong>V036–V040</strong> — CTE composition &amp; recursion, duplicate aliases in <code>FROM</code>, <code>COPY</code>/<code>Batch.Queue</code> rules, <code>Param</code>/<code>Prepare</code>/<code>Bind</code> errors, and constant enum/bound/zero-literal validation.</li>
       </ul>
-      <p>Suppressions always require a documented reason: <code>//qlx:ignore &lt;reason&gt;</code> (auditable via <code>-audit</code>).</p>
+      <p>Suppressions always require a documented reason: <code>//qlx:ignore &lt;reason&gt;</code> or scoped <code>//qlx:ignore V002,V006 &lt;reason&gt;</code> (auditable via <code>-audit</code>, stale checks via <code>-unused-ignore</code>).</p>
 
       <!-- Performance -->
       <h2 id="performance">Performance &amp; Allocation Budgets</h2>
@@ -539,7 +540,7 @@ user, err := pgxexec.One[UserRow](ctx, tracedDB,
         <li>Exported APIs of <code>qlx</code>, <code>qt</code>, <code>qjson</code>, <code>pgxexec</code>, <code>otelqlx</code>, <code>qjson/validator</code>, and <code>qext/*</code> follow semantic versioning.</li>
         <li>Generated code embeds <code>qlx.ABI1</code> so runtime/generator mismatches fail loudly at compile time.</li>
         <li><code>qpage</code> cursor strings are versioned so rolling deploys never invalidate cursors in flight.</li>
-        <li><code>qlxvet</code> rule codes (V001–V033) are never reused.</li>
+        <li><code>qlxvet</code> rule codes (V001–V040) are never reused.</li>
       </ul>
     </article>
   </div>

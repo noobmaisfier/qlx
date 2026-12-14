@@ -34,71 +34,204 @@
 //	V030 ToNull() on a column whose Go type cannot hold NULL
 //	V031 qt.Opt[qt.Null[T]] struct field without omitzero in its json tag (unset, it cannot be marshaled)
 //	V032 ORDER BY, LIMIT, OFFSET or FETCH FIRST on the SELECT given to Client.Page, Tx.Page or Window.Apply
-//	V033 qpage.Sorts without a Tiebreak, duplicate or nullable keys, or ambiguous row struct fields
+//	V033 qpage.Sorts without a Tiebreak, duplicate/nullable/non-column keys, or missing/mismatched/ambiguous row struct fields
+//	V034 unused //qlx:ignore directive (enabled with -unused-ignore)
+//	V035 MERGE WHEN action or DML pseudo-column (Old/New/Excluded) used outside its allowed clause or table
+//	V036 CTE composition: missing With attachment, duplicate CTE name, forward reference, non-top-level or NotMaterialized DML CTE, missing Returning, or invalid recursive CTE anchor/step
+//	V037 duplicate table or alias name in the same FROM/JOIN/USING scope
+//	V038 COPY option direction mismatch, RejectLimit without OnError(OnErrorIgnore), missing InlineArgs, empty pgxexec.CopyIn, or Execute in Batch.Queue
+//	V039 Param misuse: uninitialized Param{}, Param in InlineArgs/ExecuteInline, duplicate Bind/Declare, missing Declare, or bound constant inside Prepare
+//	V040 invalid typed-string enum, out-of-range numeric literal, forbidden zero composite literal, unhashable Cache key, invalid identifier, nullable KeyAsc/KeyDesc, After(qt.None), or nil statement
 //	V018 result type that does not match the selected columns (count, names, Go types, nullability, order)
 //
 // A finding is suppressed by a comment on the same or the previous line:
 //
 //	//qlx:ignore <reason>
+//	//qlx:ignore V002,V006 <reason>
 //
-// With -audit every suppression is itself reported (V011) with its reason, so
-// the count and the reasons are reviewable in CI output.
+// Flags: -targets (PostgreSQL majors, default "18,19"), -checks (rule filter,
+// e.g. "all,-V031"), -audit (report suppressions as V011), and -unused-ignore
+// (report stale ignores as V034). SSA May/Must dataflow tracks builders across
+// local variables and branches, while package facts carry schema, versions,
+// row layouts, QueryFact, SelectFact, and ColsFact across packages.
 package qlxvet
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/inspector"
 )
 
 const qlxPath = "github.com/noobmaisfier/qlx"
 
 var (
-	targetsFlag string
-	auditFlag   bool
+	targetsFlag      string
+	auditFlag        bool
+	unusedIgnoreFlag bool
+	checksFlag       string
 )
+
+// Config configures qlxvet when embedded via NewAnalyzer.
+type Config struct {
+	Targets      []int           // PostgreSQL major versions to target (V009)
+	Audit        bool            // report every //qlx:ignore suppression (V011)
+	UnusedIgnore bool            // report stale //qlx:ignore directives (V034)
+	Checks       map[string]bool // nil => all rules enabled; otherwise explicit Vxxx map
+}
+
+// DefaultConfig returns the CLI default configuration.
+func DefaultConfig() Config {
+	return Config{Targets: []int{18, 19}}
+}
+
+// ParseChecks parses a comma-separated rule filter like "all,-V031,-V033" or "V001,V002".
+// Returns nil map when all rules are enabled without exclusions.
+func ParseChecks(spec string) (map[string]bool, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" || spec == "all" {
+		return nil, nil
+	}
+	parts := strings.Split(spec, ",")
+	allMode := false
+	enabled := map[string]bool{}
+	disabled := map[string]bool{}
+	for _, raw := range parts {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if p == "all" {
+			allMode = true
+			continue
+		}
+		neg := false
+		if strings.HasPrefix(p, "-") {
+			neg = true
+			p = strings.TrimPrefix(p, "-")
+		}
+		if len(p) != 4 || p[0] != 'V' || p[1] < '0' || p[1] > '9' || p[2] < '0' || p[2] > '9' || p[3] < '0' || p[3] > '9' {
+			return nil, fmt.Errorf("invalid check rule %q in -checks (expected \"all\" or \"[-]VNNN\")", raw)
+		}
+		if neg {
+			disabled[p] = true
+			delete(enabled, p)
+		} else {
+			enabled[p] = true
+			delete(disabled, p)
+		}
+	}
+	if !allMode && len(disabled) > 0 && len(enabled) == 0 {
+		allMode = true
+	}
+	if allMode {
+		out := map[string]bool{"*": true}
+		for k := range disabled {
+			out[k] = false
+		}
+		return out, nil
+	}
+	if len(enabled) == 0 {
+		return nil, nil
+	}
+	return enabled, nil
+}
+
+// NewAnalyzer builds a standalone qlxvet analyzer with an explicit Config (safe for concurrent use).
+func NewAnalyzer(cfg Config) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name:      "qlxvet",
+		Doc:       "reports QLX misuse the type system cannot see (see package documentation)",
+		URL:       "https://github.com/noobmaisfier/qlx/blob/main/docs/limits.md",
+		Requires:  []*analysis.Analyzer{inspect.Analyzer, buildssa.Analyzer},
+		FactTypes: []analysis.Fact{(*TableFact)(nil), (*VersionFact)(nil), (*RowFact)(nil), (*SelectFact)(nil), (*QueryFact)(nil), (*ColsFact)(nil)},
+		Run: func(pass *analysis.Pass) (any, error) {
+			return runWithConfig(pass, cfg)
+		},
+	}
+}
 
 // Analyzer is the entry point.
 var Analyzer = &analysis.Analyzer{
 	Name:      "qlxvet",
 	Doc:       "reports QLX misuse the type system cannot see (see package documentation)",
+	URL:       "https://github.com/noobmaisfier/qlx/blob/main/docs/limits.md",
 	Run:       run,
-	FactTypes: []analysis.Fact{(*TableFact)(nil), (*VersionFact)(nil), (*RowFact)(nil), (*SelectFact)(nil)},
+	Requires:  []*analysis.Analyzer{inspect.Analyzer, buildssa.Analyzer},
+	FactTypes: []analysis.Fact{(*TableFact)(nil), (*VersionFact)(nil), (*RowFact)(nil), (*SelectFact)(nil), (*QueryFact)(nil), (*ColsFact)(nil)},
 }
 
 func init() {
 	Analyzer.Flags.StringVar(&targetsFlag, "targets", "18,19", "comma-separated PostgreSQL majors the program must run on (V009)")
 	Analyzer.Flags.BoolVar(&auditFlag, "audit", false, "report every //qlx:ignore with its reason (V011)")
+	Analyzer.Flags.BoolVar(&unusedIgnoreFlag, "unused-ignore", false, "report unused //qlx:ignore comments (V034)")
+	Analyzer.Flags.StringVar(&checksFlag, "checks", "all", "comma-separated rules to enable or exclude (e.g. all,-V031)")
 }
 
 type ignore struct {
-	reason string
-	pos    token.Pos
-	used   bool
+	codes     map[string]bool // nil => wildcard (matches any rule on its line(s))
+	reason    string
+	pos, end  token.Pos
+	delStart  token.Pos
+	delEnd    token.Pos
+	used      bool
+	usedCodes map[string]bool
+}
+
+type regInfo struct {
+	pos, end token.Pos
+	loc      string
+}
+
+type reportKey struct {
+	pos  token.Pos
+	code string
+	msg  string
+}
+
+type posCode struct {
+	pos  token.Pos
+	code string
+}
+
+type lineCode struct {
+	file string
+	line int
+	code string
 }
 
 type checker struct {
-	pass       *analysis.Pass
-	regs       map[string]token.Position
-	ignores    map[string]map[int]*ignore // file -> line -> ignore
-	targets    []int
-	reported   map[string]bool
-	varInits   map[types.Object]ast.Expr // package-level variable initializers (V018)
-	assigns    map[types.Object]ast.Expr // single-assignment variable initializers (V025)
-	selInit    map[types.Object]ast.Expr // variable initializers, for the Select a variable holds (V018)
-	selExt     map[types.Object][]link   // self-extension links of a variable (sel = sel.LeftJoin(...), ...)
-	selCondExt map[types.Object]bool     // variables extended inside conditional/loop branches
-	selBad     map[types.Object]bool     // variables reassigned to something else, or whose address is taken
-	reassigned map[types.Object]bool
-	aliases    map[aliasKey]types.Object // one object per (table variable, alias literal)
-	funcDecls  map[types.Object]*ast.FuncDecl
-	rowUses    map[*ast.CallExpr]rowUse // RowValues call-site classification
+	pass         *analysis.Pass
+	cfg          Config
+	regs         map[string]regInfo
+	ignores      map[string]map[int]*ignore // file -> line -> ignore
+	targets      []int
+	reported     map[reportKey]bool
+	reportedPos  map[posCode]bool
+	reportedLine map[lineCode]bool
+	genFiles     map[*token.File]bool
+	chainCache   map[*ast.CallExpr]qchain
+	varInits     map[types.Object]ast.Expr // package-level variable initializers (V018)
+	assigns      map[types.Object]ast.Expr // single-assignment variable initializers (V025)
+	selInit      map[types.Object]ast.Expr // variable initializers, for the Select a variable holds (V018)
+	selExt       map[types.Object][]link   // self-extension links of a variable (sel = sel.LeftJoin(...), ...)
+	selCondExt   map[types.Object]bool     // variables extended inside conditional/loop branches
+	selBad       map[types.Object]bool     // variables reassigned to something else, or whose address is taken
+	reassigned   map[types.Object]bool
+	aliases      map[aliasKey]types.Object // one object per (table variable, alias literal)
+	aliasObjs    map[types.Object]bool
+	funcDecls    map[types.Object]*ast.FuncDecl
+	rowUses      map[*ast.CallExpr]rowUse // RowValues call-site classification
 }
 
 type rowUse struct {
@@ -108,46 +241,160 @@ type rowUse struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	exportFacts(pass)
-	c := &checker{pass: pass, regs: map[string]token.Position{}, ignores: map[string]map[int]*ignore{}}
+	cfg := Config{
+		Audit:        auditFlag,
+		UnusedIgnore: unusedIgnoreFlag,
+	}
 	for _, s := range strings.Split(targetsFlag, ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
-			c.targets = append(c.targets, n)
+			cfg.Targets = append(cfg.Targets, n)
 		}
 	}
+	var err error
+	cfg.Checks, err = ParseChecks(checksFlag)
+	if err != nil {
+		return nil, err
+	}
+	return runWithConfig(pass, cfg)
+}
+
+func runWithConfig(pass *analysis.Pass, cfg Config) (any, error) {
+	exportFacts(pass)
+	c := &checker{
+		pass:       pass,
+		cfg:        cfg,
+		regs:       map[string]regInfo{},
+		ignores:    map[string]map[int]*ignore{},
+		genFiles:   map[*token.File]bool{},
+		chainCache: map[*ast.CallExpr]qchain{},
+		aliasObjs:  map[types.Object]bool{},
+	}
+	c.targets = append([]int(nil), cfg.Targets...)
 	sort.Ints(c.targets)
 	for _, f := range pass.Files {
+		if isQLXGeneratedFile(f) || ast.IsGenerated(f) {
+			if tf := pass.Fset.File(f.Package); tf != nil {
+				c.genFiles[tf] = true
+			}
+		}
 		c.collectIgnores(f)
 	}
 	c.exportSelectFacts()
-	for _, f := range pass.Files {
-		c.file(f)
+	insp, ok := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	if !ok || insp == nil {
+		insp = inspector.New(pass.Files)
 	}
-	if auditFlag {
+	c.walk(insp)
+	c.runSSAFlow()
+
+	if cfg.Audit || cfg.UnusedIgnore {
+		type igEntry struct {
+			file string
+			line int
+			col  int
+			ig   *ignore
+		}
 		seenIg := map[*ignore]bool{}
+		var entries []igEntry
 		for _, byLine := range c.ignores {
 			for _, ig := range byLine {
 				if ig.reason != "" && !seenIg[ig] {
 					seenIg[ig] = true
-					pass.Reportf(ig.pos, "V011 suppressed finding: %s", ig.reason)
+					p := c.pass.Fset.Position(ig.pos)
+					entries = append(entries, igEntry{file: p.Filename, line: p.Line, col: p.Column, ig: ig})
 				}
+			}
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].file != entries[j].file {
+				return entries[i].file < entries[j].file
+			}
+			if entries[i].line != entries[j].line {
+				return entries[i].line < entries[j].line
+			}
+			return entries[i].col < entries[j].col
+		})
+		for _, e := range entries {
+			if cfg.Audit && c.ruleEnabled("V011") {
+				pass.Report(analysis.Diagnostic{
+					Pos:      e.ig.pos,
+					End:      e.ig.end,
+					Category: "V011",
+					Message:  "V011 suppressed finding: " + e.ig.reason,
+				})
+			}
+			if cfg.UnusedIgnore && c.ruleEnabled("V034") && len(e.ig.usedCodes) == 0 &&
+				!(len(e.ig.codes) == 1 && e.ig.codes["V009"]) {
+				var fixes []analysis.SuggestedFix
+				if e.ig.delStart.IsValid() && e.ig.delEnd.IsValid() && e.ig.delStart <= e.ig.delEnd && !c.isGeneratedPos(e.ig.pos) {
+					fixes = []analysis.SuggestedFix{{
+						Message: "remove unused //qlx:ignore comment",
+						TextEdits: []analysis.TextEdit{{
+							Pos: e.ig.delStart,
+							End: e.ig.delEnd,
+						}},
+					}}
+				}
+				pass.Report(analysis.Diagnostic{
+					Pos:            e.ig.pos,
+					End:            e.ig.end,
+					Category:       "V034",
+					Message:        "V034 unused //qlx:ignore directive (no finding matched)",
+					SuggestedFixes: fixes,
+				})
 			}
 		}
 	}
 	return nil, nil
 }
 
+var reIgnoreCodes = regexp.MustCompile(`^(V\d{3}(?:,V\d{3})*)(?:\s+(.*))?$`)
+
 func (c *checker) collectIgnores(f *ast.File) {
+	codeLines := map[int]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			return false
+		}
+		switch n.(type) {
+		case *ast.CommentGroup, *ast.Comment:
+			return false
+		case *ast.File:
+			return true
+		}
+		codeLines[c.pass.Fset.Position(n.Pos()).Line] = true
+		codeLines[c.pass.Fset.Position(n.End()).Line] = true
+		return true
+	})
+	var src []byte
+	var tf *token.File
 	for _, cg := range f.Comments {
 		for _, cm := range cg.List {
 			txt := strings.TrimSpace(strings.TrimPrefix(cm.Text, "//"))
-			if !strings.HasPrefix(txt, "qlx:ignore") {
+			rest, ok := strings.CutPrefix(txt, "qlx:ignore")
+			if !ok || (rest != "" && rest[0] != ' ' && rest[0] != '\t') {
 				continue
 			}
-			reason := strings.TrimSpace(strings.TrimPrefix(txt, "qlx:ignore"))
+			body := strings.TrimSpace(rest)
+			var codes map[string]bool
+			reason := body
+			if m := reIgnoreCodes.FindStringSubmatch(body); m != nil {
+				codes = map[string]bool{}
+				for _, code := range strings.Split(m[1], ",") {
+					codes[code] = true
+				}
+				reason = strings.TrimSpace(m[2])
+			}
 			p := c.pass.Fset.Position(cm.Pos())
 			if reason == "" {
-				c.pass.Reportf(cm.Pos(), "V010 //qlx:ignore needs a reason: say why this finding is acceptable")
+				if c.ruleEnabled("V010") {
+					c.pass.Report(analysis.Diagnostic{
+						Pos:      cm.Pos(),
+						End:      cm.End(),
+						Category: "V010",
+						Message:  "V010 //qlx:ignore needs a reason: say why this finding is acceptable",
+					})
+				}
 				continue
 			}
 			m := c.ignores[p.Filename]
@@ -155,30 +402,128 @@ func (c *checker) collectIgnores(f *ast.File) {
 				m = map[int]*ignore{}
 				c.ignores[p.Filename] = m
 			}
-			ig := &ignore{reason: reason, pos: cm.Pos()}
+			var delStart, delEnd token.Pos
+			if tf == nil {
+				tf = c.pass.Fset.File(cm.Pos())
+			}
+			if tf != nil {
+				if !codeLines[p.Line] {
+					delStart = tf.LineStart(p.Line)
+					if p.Line < tf.LineCount() {
+						delEnd = tf.LineStart(p.Line + 1)
+					} else {
+						delEnd = cm.End()
+					}
+				} else {
+					delStart = cm.Pos()
+					delEnd = cm.End()
+					if c.pass.ReadFile != nil {
+						if src == nil {
+							src, _ = c.pass.ReadFile(p.Filename)
+						}
+						off := tf.Offset(cm.Pos())
+						if off > 0 && off <= len(src) {
+							trim := off
+							for trim > 0 && (src[trim-1] == ' ' || src[trim-1] == '\t') {
+								trim--
+							}
+							delStart = tf.Pos(trim)
+						}
+					}
+				}
+			}
+			ig := &ignore{
+				codes:     codes,
+				reason:    reason,
+				pos:       cm.Pos(),
+				end:       cm.End(),
+				delStart:  delStart,
+				delEnd:    delEnd,
+				usedCodes: map[string]bool{},
+			}
 			m[p.Line] = ig
-			m[p.Line+1] = ig
+			if !codeLines[p.Line] {
+				m[p.Line+1] = ig
+			}
 		}
 	}
 }
 
+func (c *checker) ruleEnabled(code string) bool {
+	if c.cfg.Checks == nil {
+		return true
+	}
+	if val, ok := c.cfg.Checks[code]; ok {
+		return val
+	}
+	return c.cfg.Checks["*"]
+}
+
+func (c *checker) isGeneratedPos(pos token.Pos) bool {
+	if !pos.IsValid() {
+		return false
+	}
+	tf := c.pass.Fset.File(pos)
+	return tf != nil && c.genFiles[tf]
+}
+
 func (c *checker) report(n ast.Node, code, msg string) {
-	p := c.pass.Fset.Position(n.Pos())
+	c.reportRich(n, code, msg, nil, nil)
+}
+
+func (c *checker) reportRich(n ast.Node, code, msg string, related []analysis.RelatedInformation, fixes []analysis.SuggestedFix) {
+	c.reportPosRich(n.Pos(), n.End(), code, msg, related, fixes)
+}
+
+func (c *checker) reportPosRich(pos, end token.Pos, code, msg string, related []analysis.RelatedInformation, fixes []analysis.SuggestedFix) {
+	if !c.ruleEnabled(code) {
+		return
+	}
+	p := c.pass.Fset.Position(pos)
 	// A call can be reached through more than one walk (the file walk and the
 	// descent into nested queries); report each finding once.
-	key := p.String() + code + msg
+	key := reportKey{pos: pos, code: code, msg: msg}
 	if c.reported[key] {
 		return
 	}
 	if c.reported == nil {
-		c.reported = map[string]bool{}
+		c.reported = map[reportKey]bool{}
+	}
+	if c.reportedPos == nil {
+		c.reportedPos = map[posCode]bool{}
+	}
+	if c.reportedLine == nil {
+		c.reportedLine = map[lineCode]bool{}
 	}
 	c.reported[key] = true
-	if ig := c.ignores[p.Filename][p.Line]; ig != nil {
+	c.reportedPos[posCode{pos: pos, code: code}] = true
+	if p.Filename != "" && p.Line > 0 {
+		c.reportedLine[lineCode{file: p.Filename, line: p.Line, code: code}] = true
+	}
+	if ig := c.ignores[p.Filename][p.Line]; ig != nil && (ig.codes == nil || ig.codes[code]) {
 		ig.used = true
+		ig.usedCodes[code] = true
 		return
 	}
-	c.pass.Reportf(n.Pos(), "%s %s", code, msg)
+	if c.isGeneratedPos(pos) {
+		fixes = nil
+	}
+	c.pass.Report(analysis.Diagnostic{
+		Pos:            pos,
+		End:            end,
+		Category:       code,
+		Message:        code + " " + msg,
+		Related:        related,
+		SuggestedFixes: fixes,
+	})
+}
+
+func (c *checker) hasReported(pos token.Pos, code string) bool {
+	if c.reportedPos[posCode{pos: pos, code: code}] {
+		return true
+	}
+	p := c.pass.Fset.Position(pos)
+	return p.Filename != "" && p.Line > 0 && c.reportedLine[lineCode{file: p.Filename, line: p.Line, code: code}]
 }
 
 // callIdent decodes the function ident of a call, through an explicit
@@ -226,6 +571,14 @@ func isFunc(fn *types.Func, name string) bool {
 	}
 	sig, _ := fn.Type().(*types.Signature)
 	return sig != nil && sig.Recv() == nil
+}
+
+func isMethod(fn *types.Func, name string) bool {
+	if fn == nil || fn.Name() != name {
+		return false
+	}
+	sig, _ := fn.Type().(*types.Signature)
+	return sig != nil && sig.Recv() != nil
 }
 
 func isQLXValue(t types.Type) bool {
@@ -281,15 +634,21 @@ func isQLXGeneratedFile(f *ast.File) bool {
 	return false
 }
 
-func (c *checker) file(f *ast.File) {
-	qlxGen := isQLXGeneratedFile(f)
-	var stack []ast.Node
-	ast.Inspect(f, func(n ast.Node) bool {
-		if n == nil {
-			stack = stack[:len(stack)-1]
+func (c *checker) walk(insp *inspector.Inspector) {
+	nodeFilter := []ast.Node{
+		(*ast.ExprStmt)(nil),
+		(*ast.DeferStmt)(nil),
+		(*ast.GoStmt)(nil),
+		(*ast.AssignStmt)(nil),
+		(*ast.CompositeLit)(nil),
+		(*ast.StructType)(nil),
+		(*ast.Ident)(nil),
+		(*ast.CallExpr)(nil),
+	}
+	insp.WithStack(nodeFilter, func(n ast.Node, push bool, stack []ast.Node) bool {
+		if !push {
 			return true
 		}
-		stack = append(stack, n)
 		switch n := n.(type) {
 		case *ast.ExprStmt:
 			c.discarded(n)
@@ -302,10 +661,13 @@ func (c *checker) file(f *ast.File) {
 			c.checkDiscardedAssign(n)
 		case *ast.CompositeLit:
 			c.gapLit(n)
+			c.constLit(n, stack)
 		case *ast.StructType:
-			if !qlxGen {
+			if !c.isGeneratedPos(n.Pos()) {
 				c.optOmitZero(n)
 			}
+		case *ast.Ident:
+			c.versionGateObj(n, n)
 		case *ast.CallExpr:
 			c.register(n, stack)
 			c.unboundedDML(n, stack)
@@ -316,14 +678,18 @@ func (c *checker) file(f *ast.File) {
 			c.nullAssign(n)
 			c.gapCall(n, stack)
 			c.pageCall(n)
+			c.cteCallChecks(n)
+			c.cmdCheck(n, stack)
+			c.constCall(n)
 			if outermost(n, stack) {
 				// A chain inside another QLX call is reached by that
 				// call's own descent, with the outer query's tables in scope
 				// (EXISTS and LATERAL subqueries use them); checking it again
 				// here with an empty scope would report valid correlated
 				// subqueries.
-				if !c.insideQLXCall(stack) {
+				if !c.insideQLXCall(stack) || c.handedToSink(n, stack) {
 					c.chainChecks(n, nil)
+					c.cteCheck(n, stack)
 				}
 				c.shapeChain(n, stack)
 				c.gapChain(n, stack)
@@ -421,9 +787,10 @@ func (c *checker) register(call *ast.CallExpr, stack []ast.Node) {
 		if name == "" {
 			c.report(call, "V003", "Register with an empty name panics")
 		} else if first, dup := c.regs[name]; dup {
-			c.report(call, "V003", "statement name \""+name+"\" is already registered at "+first.String()+": Register panics on duplicates")
+			c.reportRich(call, "V003", "statement name \""+name+"\" is already registered at "+first.loc+": Register panics on duplicates",
+				[]analysis.RelatedInformation{{Pos: first.pos, End: first.end, Message: "first Register of \"" + name + "\""}}, nil)
 		} else {
-			c.regs[name] = pos
+			c.regs[name] = regInfo{pos: call.Pos(), end: call.End(), loc: pos.String()}
 		}
 	}
 	for i := len(stack) - 2; i >= 0; i-- {
@@ -629,7 +996,15 @@ func (c *checker) hasCondExt(obj types.Object) bool {
 }
 
 func (c *checker) resolveQueryChain(call *ast.CallExpr) qchain {
-	return c.resolveQueryExpr(call, 0)
+	if call == nil {
+		return qchain{}
+	}
+	if qc, ok := c.chainCache[call]; ok {
+		return qc
+	}
+	qc := c.resolveQueryExpr(call, 0)
+	c.chainCache[call] = qc
+	return qc
 }
 
 func (c *checker) resolveQueryExpr(e ast.Expr, depth int) qchain {
@@ -714,26 +1089,66 @@ func (c *checker) unboundedDML(call *ast.CallExpr, stack []ast.Node) {
 
 // ---- chain-level checks ----
 
+type sourceInfo struct {
+	alias     string
+	cols      map[string]bool
+	knownCols bool
+}
+
 type scope struct {
-	tables  map[types.Object]bool
-	unknown bool // some FROM item is not a plain table variable
-	aliased bool // some FROM item is an alias written as T.As("name")
+	tables         map[types.Object]bool
+	sources        map[types.Object]sourceInfo
+	parent         *scope
+	unknown        bool // some FROM item is not a plain table variable
+	sourcesUnknown bool // some non-table FromItem source identity or spread is unknown
+	aliased        bool // some FROM item is an alias written as T.As("name")
 }
 
 // unknownScope is a scope about which nothing is known (an invisible chain
 // head): no column correlation into it can be judged.
 func unknownScope() *scope {
-	return &scope{tables: map[types.Object]bool{}, unknown: true}
+	return &scope{tables: map[types.Object]bool{}, sources: map[types.Object]sourceInfo{}, unknown: true, sourcesUnknown: true}
 }
 
 func (s *scope) clone() *scope {
-	n := &scope{tables: map[types.Object]bool{}, unknown: s != nil && s.unknown, aliased: s != nil && s.aliased}
+	n := &scope{
+		tables:         map[types.Object]bool{},
+		sources:        map[types.Object]sourceInfo{},
+		parent:         s,
+		unknown:        s != nil && s.unknown,
+		sourcesUnknown: s != nil && s.sourcesUnknown,
+		aliased:        s != nil && s.aliased,
+	}
 	if s != nil {
 		for k := range s.tables {
 			n.tables[k] = true
 		}
+		for k, v := range s.sources {
+			n.sources[k] = v
+		}
 	}
 	return n
+}
+
+func (s *scope) addSourcesFrom(other *scope) {
+	if other == nil {
+		return
+	}
+	if other.unknown {
+		s.unknown = true
+	}
+	if other.sourcesUnknown {
+		s.sourcesUnknown = true
+	}
+	if other.aliased {
+		s.aliased = true
+	}
+	for k := range other.tables {
+		s.tables[k] = true
+	}
+	for k, v := range other.sources {
+		s.sources[k] = v
+	}
 }
 
 // tableVar names the table an expression stands for: a table variable, or an
@@ -856,6 +1271,7 @@ func (c *checker) aliasOf(call *ast.CallExpr, depth int) types.Object {
 	}
 	o := types.NewVar(token.NoPos, c.pass.Pkg, base.Name()+".As("+strconv.Quote(key.alias)+")", base.Type())
 	c.aliases[key] = o
+	c.aliasObjs[o] = true
 	return o
 }
 
@@ -907,14 +1323,25 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 	}
 	qc := c.resolveQueryChain(call)
 	switch qc.kind {
-	case "Select", "SelectExists", "Update", "DeleteFrom", "Merge":
+	case "Update", "DeleteFrom":
 		if qc.root != nil {
 			c.scopeCheck(qc.root, qc.links, qc.kind, outer)
 		} else {
-			// The head is not visible (another package, a parameter): its
-			// FROM/JOIN is unknown, so nested queries descending from the
-			// visible links are judged with an unknown scope: a correlation
-			// to a table of the invisible head cannot be told apart.
+			c.nestedLinks(qc.links, unknownScope())
+			return
+		}
+	case "Merge":
+		if qc.root != nil {
+			c.scopeCheck(qc.root, qc.links, qc.kind, outer)
+			c.requiredMergeCheck(qc.root, qc.links)
+		} else {
+			c.nestedLinks(qc.links, unknownScope())
+			return
+		}
+	case "Select", "SelectExists":
+		if qc.root != nil {
+			c.scopeCheck(qc.root, qc.links, qc.kind, outer)
+		} else {
 			c.nestedLinks(qc.links, unknownScope())
 			return
 		}
@@ -946,6 +1373,16 @@ func (c *checker) chainChecks(call *ast.CallExpr, outer *scope) {
 		return
 	default:
 		root, links := chain(call)
+		if isFunc(c.callee(root), "CopyFromStdin") && len(root.Args) >= 1 {
+			if tbl := c.tableVar(root.Args[0]); tbl != nil {
+				sc := &scope{tables: map[types.Object]bool{tbl: true}, sources: map[types.Object]sourceInfo{}, aliased: c.isAliasObj(tbl)}
+				for _, l := range links {
+					if l.name == "Where" {
+						c.checkScopeArgs(root, l.call.Args, sc)
+					}
+				}
+			}
+		}
 		if outer == nil && c.isCorrelatedSubqueryCall(root) {
 			// A correlated subquery predicate/expression built before the outer
 			// query (stored in a variable or appended to a filter slice) does
@@ -1006,6 +1443,159 @@ func (c *checker) descend(e ast.Expr, outer *scope) {
 	})
 }
 
+func (c *checker) resolveNonTableSource(e ast.Expr) (types.Object, sourceInfo, bool) {
+	obj := c.varObj(e)
+	init := e
+	if obj != nil {
+		if c.selReassigned(obj) || c.reassigned[obj] {
+			return obj, sourceInfo{}, false
+		}
+		si := c.singleInit(obj)
+		if si == nil {
+			si = c.pkgVarInit(obj)
+		}
+		if si == nil {
+			return obj, sourceInfo{}, false
+		}
+		init = si
+	}
+	ce, ok := ast.Unparen(init).(*ast.CallExpr)
+	if !ok {
+		return obj, sourceInfo{}, false
+	}
+	root, links := chain(ce)
+	fn := c.callee(root)
+	switch {
+	case (isFunc(fn, "Subquery") || isFunc(fn, "Lateral")) && len(root.Args) >= 2:
+		alias, _ := c.constString(root.Args[1])
+		cols, known := c.selectOutColSet(root.Args[0])
+		return obj, sourceInfo{alias: alias, cols: cols, knownCols: known}, true
+	case (isFunc(fn, "Values1") || isFunc(fn, "Values2") || isFunc(fn, "Values3") || isFunc(fn, "Values4")) && len(root.Args) >= 2:
+		alias, _ := c.constString(root.Args[0])
+		arity := int(fn.Name()[len(fn.Name())-1] - '0')
+		cols := map[string]bool{}
+		known := len(root.Args) >= 1+arity
+		for i := 1; i < 1+arity && i < len(root.Args); i++ {
+			if name, ok := c.exactOutName(root.Args[i]); ok && name != "" {
+				cols[name] = true
+			} else {
+				known = false
+			}
+		}
+		return obj, sourceInfo{alias: alias, cols: cols, knownCols: known}, true
+	case isNamed(c.exprType(ce), "TableFunc"):
+		asLs := findLinks(links, "As")
+		if len(asLs) == 0 {
+			return obj, sourceInfo{}, true
+		}
+		lastAs := asLs[len(asLs)-1].call
+		var alias string
+		if len(lastAs.Args) >= 1 {
+			alias, _ = c.constString(lastAs.Args[0])
+		}
+		cols := map[string]bool{}
+		known := len(lastAs.Args) >= 2 && !spread(lastAs)
+		for i := 1; i < len(lastAs.Args); i++ {
+			if name, ok := c.exactOutName(lastAs.Args[i]); ok && name != "" {
+				cols[name] = true
+			} else {
+				known = false
+			}
+		}
+		for _, wl := range findLinks(links, "WithOrdinality") {
+			if len(wl.call.Args) == 1 {
+				if name, ok := c.exactOutName(wl.call.Args[0]); ok && name != "" {
+					cols[name] = true
+				} else {
+					known = false
+				}
+			}
+		}
+		return obj, sourceInfo{alias: alias, cols: cols, knownCols: known}, true
+	case isFunc(fn, "NewCTE") || isFunc(fn, "Recursive") || isFunc(fn, "RecursiveDistinct"):
+		var alias string
+		if len(root.Args) >= 1 {
+			alias, _ = c.constString(root.Args[0])
+		}
+		return obj, sourceInfo{alias: alias}, true
+	case isFunc(fn, "JSONTable") || isFunc(fn, "XMLTable"):
+		var alias string
+		if len(root.Args) >= 3 {
+			alias, _ = c.constString(root.Args[2])
+		}
+		return obj, sourceInfo{alias: alias}, true
+	}
+	return obj, sourceInfo{}, false
+}
+
+func (c *checker) selectOutColSet(e ast.Expr) (map[string]bool, bool) {
+	qc := c.resolveQueryExpr(e, 0)
+	if qc.kind == "SelectExists" {
+		return map[string]bool{"exists": true}, true
+	}
+	if qc.kind != "Select" || qc.root == nil {
+		return nil, false
+	}
+	args := qc.root.Args
+	if spread(qc.root) {
+		var ok bool
+		args, ok = c.resolveColsSelect(qc.root)
+		if !ok {
+			return nil, false
+		}
+	}
+	cols := map[string]bool{}
+	for _, a := range args {
+		name, ok := c.exactOutName(a)
+		if !ok || name == "" {
+			return nil, false
+		}
+		cols[name] = true
+	}
+	return cols, true
+}
+
+func (c *checker) checkFromItem(a ast.Expr, lateralScope, nonLateralScope *scope) {
+	if a == nil {
+		return
+	}
+	if ce, ok := ast.Unparen(a).(*ast.CallExpr); ok {
+		root, _ := chain(ce)
+		fn := c.callee(root)
+		switch {
+		case isFunc(fn, "Subquery") && len(root.Args) >= 1:
+			c.descend(root.Args[0], nonLateralScope)
+			return
+		case isFunc(fn, "Lateral") && len(root.Args) >= 1:
+			c.descend(root.Args[0], lateralScope)
+			return
+		}
+	}
+	c.descend(a, lateralScope)
+}
+
+func (c *checker) addFromItem(sc *scope, a ast.Expr) {
+	if a == nil {
+		return
+	}
+	if v := c.tableVar(a); v != nil {
+		sc.tables[v] = true
+		if c.isAliasObj(v) {
+			sc.aliased = true
+		}
+		return
+	}
+	// Subquery, CTE, table function, or dynamic alias: may shadow a table name.
+	sc.unknown = true
+	if obj, info, ok := c.resolveNonTableSource(a); ok {
+		if obj != nil {
+			sc.sources[obj] = info
+		}
+		return
+	}
+	sc.sourcesUnknown = true
+}
+
 func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, outer *scope) {
 	sc := outer.clone()
 	selectExists := kind == "SelectExists"
@@ -1019,114 +1609,153 @@ func (c *checker) scopeCheck(root *ast.CallExpr, links []link, kind string, oute
 			sc.unknown = true
 		}
 	}
-	// SelectQuery.From overwrites: only the last From of a SELECT is in
-	// effect, earlier ones (in a helper or earlier in the chain) are gone.
-	lastFrom := -1
-	if kind == "Select" || selectExists {
-		for i, l := range links {
-			if l.name == "From" {
-				lastFrom = i
-			}
-		}
-	}
-	// Merge.Using overwrites like Select.From: only the last source is
-	// in effect (the renderer keeps it), earlier ones never enter scope.
-	lastUsing := -1
 	if kind == "Merge" {
+		// Merge.Using overwrites like Select.From: only the last source enters scope.
+		lastUsing := -1
 		for i, l := range links {
 			if l.name == "Using" {
 				lastUsing = i
 			}
 		}
+		for i, l := range links {
+			if l.name == "Using" && (lastUsing < 0 || i == lastUsing) {
+				if spread(l.call) {
+					sc.sourcesUnknown = true
+				}
+				for _, a := range l.call.Args {
+					c.addFromItem(sc, a)
+				}
+			}
+		}
+		c.checkScopeArgs(root, root.Args, sc)
+		c.checkScopeMerge(root, links, sc, outer)
+		return
 	}
+	if kind == "Update" || kind == "DeleteFrom" {
+		// Update.From and DeleteFrom.Using cannot see the target table inside LATERAL.
+		fromScope := outer.clone()
+		adder := "From"
+		if kind == "DeleteFrom" {
+			adder = "Using"
+		}
+		for _, l := range links {
+			if l.name != adder {
+				continue
+			}
+			if spread(l.call) {
+				fromScope.sourcesUnknown = true
+			}
+			for _, a := range l.call.Args {
+				c.checkFromItem(a, fromScope, outer)
+				c.addFromItem(fromScope, a)
+			}
+		}
+		sc.addSourcesFrom(fromScope)
+		c.checkScopeArgs(root, root.Args, sc)
+		for _, l := range links {
+			if l.name == "With" {
+				for _, a := range l.call.Args {
+					c.descend(a, outer)
+				}
+				continue
+			}
+			if l.name == adder {
+				continue
+			}
+			c.checkScopeArgs(root, l.call.Args, sc)
+		}
+		return
+	}
+	if kind == "InsertInto" {
+		for _, l := range links {
+			if l.name == "Row" || l.name == "Values" || l.name == "Chunks" {
+				args := l.call.Args
+				if l.name == "Values" {
+					args = nil
+					for _, a := range l.call.Args {
+						if rv, ok := c.rowValuesCall(a, 0); ok {
+							args = append(args, rv.Args...)
+						} else {
+							args = append(args, a)
+						}
+					}
+				} else if l.name == "Chunks" && len(l.call.Args) > 0 {
+					args = nil
+					for _, a := range chunkElems(l.call.Args[0]) {
+						if rv, ok := c.rowValuesCall(a, 0); ok {
+							args = append(args, rv.Args...)
+						} else {
+							args = append(args, a)
+						}
+					}
+				}
+				c.checkValueScopeArgs(root, args, outer.clone())
+				continue
+			}
+			c.checkScopeArgs(root, l.call.Args, sc)
+		}
+		return
+	}
+
+	// Select / SelectExists: incremental left-to-right scope for From/Join and ON.
+	lastFrom := -1
 	for i, l := range links {
-		if !isScopeAdder(kind, l.name) {
-			continue
+		if l.name == "From" {
+			lastFrom = i
 		}
-		if l.name == "From" && lastFrom >= 0 && i != lastFrom {
-			continue
-		}
-		if l.name == "Using" && lastUsing >= 0 && i != lastUsing {
-			continue
+	}
+	if lastFrom >= 0 {
+		l := links[lastFrom]
+		if spread(l.call) {
+			sc.sourcesUnknown = true
 		}
 		for _, a := range l.call.Args {
-			if v := c.tableVar(a); v != nil {
-				sc.tables[v] = true
-				if c.isAliasObj(v) {
-					sc.aliased = true
-				}
-			} else if a != nil {
-				// subquery, CTE, function table or aliased expression
-				sc.unknown = true
-			}
+			c.checkFromItem(a, sc, outer)
+			c.addFromItem(sc, a)
+		}
+	}
+	checkedOn := map[int]bool{}
+	for i, l := range links {
+		if !joinMethods[l.name] {
+			continue
+		}
+		if spread(l.call) {
+			sc.sourcesUnknown = true
+		}
+		for _, a := range l.call.Args {
+			c.checkFromItem(a, sc, outer)
+			c.addFromItem(sc, a)
+		}
+		if i+1 < len(links) && links[i+1].name == "On" {
+			checkedOn[i+1] = true
+			c.checkScopeArgs(root, links[i+1].call.Args, sc)
 		}
 	}
 	if selectExists {
-		// SelectExists(from, where...) puts `from` in scope only for its own
-		// inner WHERE predicates, not for clauses chained onto the outer query.
 		inner := sc.clone()
 		if len(root.Args) > 0 {
-			if v := c.tableVar(root.Args[0]); v != nil {
-				inner.tables[v] = true
-				if c.isAliasObj(v) {
-					inner.aliased = true
-				}
-			} else {
-				inner.unknown = true
-			}
+			c.addFromItem(inner, root.Args[0])
 		}
 		c.checkScopeArgs(root, root.Args, inner)
 	} else {
 		c.checkScopeArgs(root, root.Args, sc)
 	}
-	if kind == "Merge" {
-		c.checkScopeMerge(root, links, sc, outer)
-		return
-	}
-	for _, l := range links {
+	for i, l := range links {
 		if l.name == "With" {
-			// A CTE body is rendered before the host FROM scope exists:
-			// it sees only the outer scope, whatever the host kind
-			// (Insert/Merge already descended outer in their paths).
 			for _, a := range l.call.Args {
 				c.descend(a, outer)
 			}
 			continue
 		}
-		if kind == "InsertInto" && (l.name == "Row" || l.name == "Values" || l.name == "Chunks") {
-			// INSERT row values cannot see the target table (it is not in
-			// FROM): they are judged in the outer scope alone. The
-			// assignment receivers are exempt (V026 covers them). A
-			// RowValues held in a variable is resolved to its assignments
-			// first, exactly as foreignTargets/requiredCheck resolve it.
-			args := l.call.Args
-			if l.name == "Values" {
-				args = nil
+		if l.name == "From" {
+			if i != lastFrom {
 				for _, a := range l.call.Args {
-					if rv, ok := c.rowValuesCall(a, 0); ok {
-						args = append(args, rv.Args...)
-					} else {
-						args = append(args, a)
-					}
-				}
-			} else if l.name == "Chunks" && len(l.call.Args) > 0 {
-				args = nil
-				for _, a := range chunkElems(l.call.Args[0]) {
-					if rv, ok := c.rowValuesCall(a, 0); ok {
-						args = append(args, rv.Args...)
-					} else {
-						args = append(args, a)
-					}
+					c.descend(a, outer)
 				}
 			}
-			c.checkValueScopeArgs(root, args, outer.clone())
 			continue
 		}
-		if isScopeAdder(kind, l.name) {
-			// join items may be nested queries; still descend for those
-			for _, a := range l.call.Args {
-				c.descend(a, sc)
-			}
+		if joinMethods[l.name] || (l.name == "On" && checkedOn[i]) {
 			continue
 		}
 		c.checkScopeArgs(root, l.call.Args, sc)
@@ -1249,13 +1878,43 @@ func (c *checker) typedNameArgNodes(args []ast.Expr) map[ast.Expr]bool {
 				return true
 			}
 			if fn := c.callee(call); fn != nil && len(call.Args) >= 2 &&
-				(isFunc(fn, "Scalar") || isFunc(fn, "ScalarN") || isFunc(fn, "ArrayFromQuery")) {
+				(isFunc(fn, "Scalar") || isFunc(fn, "ScalarN") || isFunc(fn, "ArrayFromQuery") ||
+					isFunc(fn, "Ref") || isFunc(fn, "RefNum") || isFunc(fn, "RefText") ||
+					isFunc(fn, "RefTime") || isFunc(fn, "RefDate") || isFunc(fn, "RefBool")) {
 				skip[call.Args[len(call.Args)-1]] = true
 			}
 			return true
 		})
 	}
 	return skip
+}
+
+func (c *checker) checkRefScope(call *ast.CallExpr, sc *scope) {
+	fn := c.callee(call)
+	if len(call.Args) != 2 || !(isFunc(fn, "Ref") || isFunc(fn, "RefNum") || isFunc(fn, "RefText") ||
+		isFunc(fn, "RefTime") || isFunc(fn, "RefDate") || isFunc(fn, "RefBool")) {
+		return
+	}
+	colName, okCol := c.exactOutName(call.Args[1])
+	if okCol && colName == "" {
+		c.report(call.Args[1], "V012", "referenced column has no name; give it an alias with As")
+		return
+	}
+	srcObj := c.varObj(call.Args[0])
+	if srcObj == nil || sc == nil || sc.sourcesUnknown {
+		return
+	}
+	if _, _, knownSrc := c.resolveNonTableSource(call.Args[0]); !knownSrc {
+		return // param or opaque source: do not guess
+	}
+	info, inScope := sc.sources[srcObj]
+	if !inScope {
+		c.report(call, "V006", "source "+types.ExprString(ast.Unparen(call.Args[0]))+" is not in this query's FROM/JOIN scope")
+		return
+	}
+	if info.knownCols && okCol && colName != "" && !info.cols[colName] {
+		c.report(call.Args[1], "V013", strconv.Quote(info.alias)+" has no output column "+strconv.Quote(colName))
+	}
 }
 
 func skipTypedName(skip map[ast.Expr]bool, n ast.Node) bool {
@@ -1276,6 +1935,7 @@ func (c *checker) checkScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *scope)
 					c.chainChecks(n, sc)
 					return false
 				}
+				c.checkRefScope(n, sc)
 			case *ast.SelectorExpr:
 				c.reportOutOfScope(n, root, sc)
 			case *ast.Ident:
@@ -1308,6 +1968,7 @@ func (c *checker) checkValueScopeArgs(root *ast.CallExpr, args []ast.Expr, sc *s
 					c.chainChecks(n, sc)
 					return false
 				}
+				c.checkRefScope(n, sc)
 				if sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr); ok && assignMethods[sel.Sel.Name] && c.callee(n) != nil {
 					for _, va := range n.Args {
 						c.checkValueScopeArgs(root, []ast.Expr{va}, sc)
@@ -1577,12 +2238,7 @@ func (c *checker) isFieldSel(s *ast.SelectorExpr) bool {
 }
 
 func (c *checker) isAliasObj(o types.Object) bool {
-	for _, a := range c.aliases {
-		if a == o {
-			return true
-		}
-	}
-	return false
+	return c.aliasObjs[o]
 }
 
 // sameTableMaybe reports whether v may be the same table value as one
@@ -1635,9 +2291,10 @@ func (c *checker) isKnownTable(o types.Object) bool {
 	return true
 }
 
-// V008: INSERT rows must set every column the schema says is required.
+// V008: INSERT rows (or DefaultValues / Columns+FromQuery) must set every
+// column the schema says is required.
 func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
-	if hasLink(links, "DefaultValues", "FromQuery", "Columns") || len(root.Args) == 0 {
+	if len(root.Args) == 0 {
 		return
 	}
 	tv, ok := c.pass.TypesInfo.Types[root.Args[0]]
@@ -1650,6 +2307,50 @@ func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
 	}
 	var tf TableFact
 	if !c.pass.ImportObjectFact(named.Obj(), &tf) || len(tf.Required) == 0 {
+		return
+	}
+	if hasLink(links, "DefaultValues") && !hasLink(links, "Row", "Values", "Chunks", "FromQuery") {
+		dv := findLinks(links, "DefaultValues")[0]
+		c.report(dv.call, "V008", "INSERT INTO "+tf.Name+" does not set required column(s) "+strings.Join(tf.Required, ", ")+" (DEFAULT VALUES)")
+		return
+	}
+	if hasLink(links, "Columns") {
+		cols := findLinks(links, "Columns")
+		have := map[string]bool{}
+		complete := true
+		for _, cl := range cols {
+			if spread(cl.call) {
+				complete = false
+				break
+			}
+			for _, a := range cl.call.Args {
+				if sel := c.resolveColSel(a, 0); sel != nil && c.isFieldSel(sel) {
+					if col := tf.Cols[sel.Sel.Name]; col != "" {
+						have[col] = true
+						continue
+					}
+				}
+				complete = false
+				break
+			}
+			if !complete {
+				break
+			}
+		}
+		if complete {
+			var missing []string
+			for _, r := range tf.Required {
+				if !have[r] {
+					missing = append(missing, r)
+				}
+			}
+			if len(missing) > 0 {
+				c.report(cols[0].call, "V008", "INSERT INTO "+tf.Name+" Columns(...) does not include required column(s) "+strings.Join(missing, ", "))
+			}
+		}
+		return
+	}
+	if hasLink(links, "FromQuery") {
 		return
 	}
 	for _, l := range links {
@@ -1673,6 +2374,32 @@ func (c *checker) requiredCheck(root *ast.CallExpr, links []link) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func (c *checker) requiredMergeCheck(root *ast.CallExpr, links []link) {
+	if len(root.Args) == 0 {
+		return
+	}
+	tv, ok := c.pass.TypesInfo.Types[root.Args[0]]
+	if !ok {
+		return
+	}
+	named, ok := types.Unalias(tv.Type).(*types.Named)
+	if !ok {
+		return
+	}
+	var tf TableFact
+	if !c.pass.ImportObjectFact(named.Obj(), &tf) || len(tf.Required) == 0 {
+		return
+	}
+	for _, l := range links {
+		switch l.name {
+		case "ThenInsertDefaults":
+			c.report(l.call, "V008", "MERGE insert into "+tf.Name+" DEFAULT VALUES misses required column(s) "+strings.Join(tf.Required, ", "))
+		case "ThenInsert":
+			c.checkRowRequired(l.call, tf)
 		}
 	}
 }
@@ -1741,13 +2468,15 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 		}
 		handleArg := func(e ast.Expr, apply func(rv *ast.CallExpr)) {
 			markDirect(e)
+			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+				argVarUses[id] = true
+			}
 			if rv, ok := c.rowValuesCall(e, 0); ok {
 				apply(rv)
 				return
 			}
 			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
 				if o := c.varObj(id); o != nil && c.singleInit(o) == nil && len(varAssigns[o]) > 0 {
-					argVarUses[id] = true
 					for _, rv := range varAssigns[o] {
 						apply(rv)
 					}
@@ -1793,7 +2522,7 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 			})
 		}
 		for id, obj := range c.pass.TypesInfo.Uses {
-			if lhsIdents[id] || argVarUses[id] || c.singleInit(obj) != nil {
+			if lhsIdents[id] || argVarUses[id] {
 				continue
 			}
 			for _, rv := range varAssigns[obj] {
@@ -1932,7 +2661,7 @@ func (c *checker) checkRowRequired(call *ast.CallExpr, tf TableFact) {
 	}
 }
 
-// V009: a function with a version range must cover every target.
+// V009: a function, var or const with a version range must cover every target.
 func (c *checker) versionGate(call *ast.CallExpr) {
 	if len(c.targets) == 0 {
 		return
@@ -1945,16 +2674,33 @@ func (c *checker) versionGate(call *ast.CallExpr) {
 	if !ok {
 		return
 	}
-	obj = obj.Origin() // methods of instantiated generic types carry the fact on their origin
+	c.checkVersionFact(call, obj.Origin())
+}
+
+func (c *checker) versionGateObj(n ast.Node, id *ast.Ident) {
+	if len(c.targets) == 0 || id == nil {
+		return
+	}
+	obj := c.pass.TypesInfo.Uses[id]
+	switch obj.(type) {
+	case *types.Var, *types.Const:
+		if explainSince[obj.Name()] > 0 || copyOptionSince[obj.Name()] > 0 {
+			return // already reported by explainOptions / gapCall
+		}
+		c.checkVersionFact(n, obj)
+	}
+}
+
+func (c *checker) checkVersionFact(n ast.Node, obj types.Object) {
 	var vf VersionFact
 	if !c.pass.ImportObjectFact(obj, &vf) {
 		return
 	}
 	lo, hi := c.targets[0], c.targets[len(c.targets)-1]
 	if vf.Since > 0 && lo < vf.Since {
-		c.report(call, "V009", obj.Name()+" requires PostgreSQL "+strconv.Itoa(vf.Since)+" but the targets include "+strconv.Itoa(lo))
+		c.report(n, "V009", obj.Name()+" requires PostgreSQL "+strconv.Itoa(vf.Since)+" but the targets include "+strconv.Itoa(lo))
 	}
 	if vf.Until > 0 && hi >= vf.Until {
-		c.report(call, "V009", obj.Name()+" was removed in PostgreSQL "+strconv.Itoa(vf.Until)+" but the targets include "+strconv.Itoa(hi))
+		c.report(n, "V009", obj.Name()+" was removed in PostgreSQL "+strconv.Itoa(vf.Until)+" but the targets include "+strconv.Itoa(hi))
 	}
 }

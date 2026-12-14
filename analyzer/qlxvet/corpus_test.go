@@ -31,7 +31,7 @@ import (
 // are not part of the valid corpus.
 var negativeTests = map[string]bool{
 	"cache_test.go": true, "cmds_more_test.go": true, "commands_test.go": true, "fk_test.go": true,
-	"fuzz_pg_test.go": true, "golden_test.go": true, "grouping_test.go": true, "jsonctor_test.go": true,
+	"golden_test.go": true, "grouping_test.go": true, "jsonctor_test.go": true,
 	"name_test.go": true, "planadvice_test.go": true, "shapecache_test.go": true, "sqljson_test.go": true,
 	"tablefunc_test.go": true, "xml_test.go": true, "aliasing_test.go": true, "core_fixes_test.go": true, // build statements the renderer refuses on purpose
 	"nilsafety_test.go":      true,                        // typed-nil/empty constructions and PG19-only Checkpoint/Repack, refused or gated on purpose
@@ -40,7 +40,10 @@ var negativeTests = map[string]bool{
 	"keyset_test.go":        true,                        // Chunks on a base already carrying rows, refused on purpose
 	"render_guards_test.go": true,                        // renderer guards (EXCLUDED, aggregates/windows, grouping, COPY ONLY): refused on purpose
 	"dump_test.go":          true, "qtest_test.go": true, // package qtest: Register inside tests, duplicate names
-	"prepare_test.go": true, // pgcat: calls every wrapper, whatever the targets, to PREPARE it
+	"prepare_test.go":       true,                             // pgcat: calls every wrapper, whatever the targets, to PREPARE it
+	"bugscan_fixes_test.go": true, "fixes_scan_test.go": true, // tests deliberately building invalid shapes/windows/locks for Render ErrShape/ErrScope
+	"dml_test.go": true, "latent_fixes_test.go": true, "scope_order_test.go": true, "wincall_test.go": true, // tests deliberately building invalid DML/empty/out-of-scope/window-in-WHERE statements
+	"clone_id_fixes_test.go": true, "enum_validation_test.go": true, "negatives_eqnull_test.go": true, "negatives_setop_test.go": true, // tests deliberately passing invalid enum/negative/zero-literal values to Render
 }
 
 var finding = regexp.MustCompile(`^(?:\./)?(\S+\.go):(\d+):(\d+): (V\d{3}) (.*)$`)
@@ -120,19 +123,30 @@ func TestAnalyzerSilentOnValidCode(t *testing.T) {
 				t.Fatalf("go vet failed before analysing:\n%s", r.raw)
 			}
 			negative := 0
+			seenNeg := map[string]bool{}
 			for i, f := range r.findings {
 				base := r.files[i]
 				switch {
 				case negativeTests[base] && mod.name == "root":
 					negative++
+					seenNeg[base] = true
 				case !mod.strict && strings.HasSuffix(base, "_test.go"):
 					t.Logf("not enforced (test file of %s): %s", mod.name, f)
 				default:
 					t.Errorf("false positive on valid code: %s", f)
 				}
 			}
-			if mod.name == "root" && negative == 0 {
-				t.Error("the negative test files produced no finding: the analyzer no longer sees what the renderer rejects")
+			if mod.name == "root" {
+				if negative == 0 {
+					t.Error("the negative test files produced no finding: the analyzer no longer sees what the renderer rejects")
+				}
+				for name := range negativeTests {
+					if !seenNeg[name] {
+						if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+							t.Errorf("stale negativeTests exemption %q: produced 0 findings", name)
+						}
+					}
+				}
 			}
 			t.Logf("%s: %d findings in negative test files, as expected", mod.name, negative)
 		})

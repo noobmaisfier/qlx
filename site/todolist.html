@@ -501,7 +501,7 @@ func writeValidationErr(w http.ResponseWriter, err error) {
         <button class="copy-btn" type="button" data-copy-pre>Copy</button>
         <pre data-lang="sh">qlx rows ./...                                       # emits ScanTargets() for TodoRow
 qlx check                                            # verifies internal/db matches schema.lock
-go vet -vettool="$(which qlxvet)" -targets=18 ./...  # checks V001–V033 (V018, V031, V032, V033...)</pre>
+go vet -vettool="$(which qlxvet)" -targets=18 ./...  # checks V001–V040 (V018, V031–V040, SSA flow...)</pre>
       </div>
 
       <!-- 7. HTTP Requests -->

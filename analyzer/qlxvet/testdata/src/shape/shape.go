@@ -52,7 +52,7 @@ func inserts() {
 	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a")), q.RowValues(Users.Tier.To("x"))))                                          // want `V013 rows of one INSERT must assign the same columns` `V008 INSERT INTO users does not set required column\(s\) email`
 	use(q.InsertInto(Users).Values(q.RowValues(Users.Email.To("a"), Users.Tier.To("x")), q.RowValues(Users.Tier.To("y"), Users.Email.To("b")))) // fine: same set, other order
 	use(q.InsertInto(Users).Row(Users.Email.To("a")).Values(q.RowValues(Users.Tier.To("x"))))                                                   // want `V013 rows of one INSERT must assign the same columns` `V008`
-	use(q.InsertInto(Users).DefaultValues())                                                                                                    // fine for the shape checks (V008 may complain elsewhere)
+	use(q.InsertInto(Users).DefaultValues())                                                                                                    // want `V008 INSERT INTO users does not set required`
 	use(q.InsertInto(Users.Only()).Row(Users.Email.To("a")))                                                                                    // want `V013 INSERT does not accept ONLY`
 }
 
@@ -174,7 +174,7 @@ func distinctOrder() {
 	use(q.Select(Users.Email).From(Users).Distinct().OrderBy(Users.ID.Asc()))                                                     // want `V029 SELECT DISTINCT needs its ORDER BY expressions in the select list, and Users.ID.Asc\(\) is not selected`
 	use(q.Select(Users.Email, Users.ID).From(Users).Distinct().OrderBy(Users.ID.Desc()))                                          // fine
 	use(q.Select(Users.Email.As("e")).From(Users).Distinct().OrderBy(Users.Email.Asc()))                                          // fine: the expression is selected, whatever its alias
-	use(q.Select(q.CountAll()).From(Users).Distinct().OrderBy(Users.ID.Asc()))                                                    // fine: not a list of plain columns, unknown
+	use(q.Select(q.CountAll()).From(Users).Distinct().OrderBy(Users.ID.Asc()))                                                    // want `V029 SELECT DISTINCT needs its ORDER BY expressions`
 	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.Email.Asc(), Users.ID.Asc()))                     // fine
 	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email).OrderBy(Users.ID.Asc()))                                        // want `V029 DISTINCT ON expressions must match the leading ORDER BY expressions`
 	use(q.Select(Users.Email).From(Users).DistinctOn(Users.Email))                                                                // fine: no ORDER BY
@@ -244,7 +244,7 @@ func bulkAndErgonomics(cl *pgxexec.Client, tx *pgxexec.Tx, rows []q.RowAssigner)
 
 	// Base already carrying rows / DefaultValues: V013.
 	_ = pgxexec.InsertMany(nil, nil, nil, q.InsertInto(Users).Row(Users.Email.To("a")), rows)           // want `V013 InsertMany needs an insert without rows`
-	_, _ = pgxexec.InsertManyReturning[int64](nil, nil, nil, q.InsertInto(Users).DefaultValues(), rows) // want `V013 InsertManyReturning needs an insert without rows`
+	_, _ = pgxexec.InsertManyReturning[int64](nil, nil, nil, q.InsertInto(Users).DefaultValues(), rows) // want `V013 InsertManyReturning needs an insert without rows` `V008 INSERT INTO users does not set required`
 	use(q.InsertInto(Users).Row(Users.Email.To("a")).Chunks(rows, 0))                                   // want `V013 Chunks needs an insert without rows`
 
 	// Broken DoUpdate inside a bulk base still reports V012.

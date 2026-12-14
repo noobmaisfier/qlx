@@ -5,9 +5,9 @@ import (
 	. "github.com/noobmaisfier/qlx/fixture"
 )
 
-var A = q.Register("a", q.Select(Users.ID).From(Users))
-var EmptyName = q.Register("", q.Select(Users.ID).From(Users)) // want `V003 Register with an empty name panics`
-var B = q.Register("a", q.Select(Orders.ID).From(Orders))      // want `V003 statement name "a" is already registered`
+var A = q.Register("a", q.Select(Users.ID).From(Users))        // want A:"select id"
+var EmptyName = q.Register("", q.Select(Users.ID).From(Users)) // want EmptyName:"select id" `V003 Register with an empty name panics`
+var B = q.Register("a", q.Select(Orders.ID).From(Orders))      // want B:"select id" `V003 statement name "a" is already registered`
 
 func discard() {
 	s := q.Select(Users.ID).From(Users)

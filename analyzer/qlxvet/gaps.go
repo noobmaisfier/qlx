@@ -20,7 +20,10 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/types"
+	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/analysis"
 )
 
 // V019 window function where none is allowed, V020 named window never
@@ -127,6 +130,8 @@ func (c *checker) singleInit(obj types.Object) ast.Expr {
 							if o := c.pass.TypesInfo.Defs[id]; o != nil {
 								if len(n.Lhs) == len(n.Rhs) {
 									c.assigns[o] = n.Rhs[i]
+								} else if i == 0 && len(n.Lhs) == 2 && len(n.Rhs) == 1 {
+									c.assigns[o] = n.Rhs[0]
 								}
 								continue
 							}
@@ -203,16 +208,64 @@ func (c *checker) gapCall(call *ast.CallExpr, stack []ast.Node) {
 		}
 	case fn.Name() == "SearchOrder" && recvName(fn) == "CTE", fn.Name() == "CycleMark" && recvName(fn) == "CTE":
 		c.cteClause(call, fn.Name())
+	case isFunc(fn, "CopyIn"), isFunc(fn, "CopyTableOut"), isFunc(fn, "Target"),
+		isFunc(fn, "WithForceQuote"), isFunc(fn, "WithForceNotNull"), isFunc(fn, "WithForceNull"):
+		if len(call.Args) >= 2 && !spread(call) {
+			if tbl := c.tableVar(call.Args[0]); tbl != nil {
+				for _, a := range call.Args[1:] {
+					base, _ := unwrapSubscript(a)
+					if s := c.resolveColSel(base, 0); s != nil && c.isFieldSel(s) {
+						if t := c.tableVar(s.X); t != nil && t != tbl && c.comparable(tbl, t) {
+							c.report(a, "V026", fn.Name()+" names "+types.ExprString(a)+", a column of "+t.Name()+" while the target is "+tbl.Name())
+						}
+					}
+				}
+			}
+		}
+	case isFunc(fn, "MergeAction"):
+		c.checkMergeAction(call, stack)
+	case (recvName(fn) == "colOps" || strings.HasSuffix(recvName(fn), "Col")) &&
+		(fn.Name() == "Old" || fn.Name() == "New" || fn.Name() == "Excluded"):
+		c.checkDMLPseudoCol(call, fn.Name(), stack)
 	case recvName(fn) != "" && (noWindowMethods[fn.Name()] || (recvName(fn) == "WindowSpec" && fn.Name() == "OrderBy")):
 		clause := strings.ToUpper(fn.Name())
+		disallowAgg := noAggMethods[fn.Name()]
 		for _, a := range call.Args {
 			c.walkOuter(a, func(n ast.Node) {
+				if e, ok := n.(ast.Expr); ok && isNamed(c.exprType(e), "WinExpr") {
+					c.report(e, "V019", "window function in "+clause+": PostgreSQL does not allow it there; compute it in a subquery or CTE first")
+					return
+				}
 				ce, ok := n.(*ast.CallExpr)
 				if !ok {
 					return
 				}
 				if f := c.callee(ce); f != nil && f.Name() == "Over" && recvName(f) != "" {
 					c.report(ce, "V019", "window function in "+clause+": PostgreSQL does not allow it there; compute it in a subquery or CTE first")
+					return
+				}
+				if disallowAgg && !c.hasWindowMethod(ce) && c.isAnyAggCall(ce) {
+					c.report(ce, "V019", "aggregate function in "+clause+": PostgreSQL does not allow it there")
+				}
+			})
+		}
+	case c.isAggConstructorOrClause(fn):
+		for _, a := range call.Args {
+			c.walkOuter(a, func(n ast.Node) {
+				if e, ok := n.(ast.Expr); ok && isNamed(c.exprType(e), "WinExpr") {
+					c.report(e, "V019", "window function not allowed inside an aggregate")
+					return
+				}
+				ce, ok := n.(*ast.CallExpr)
+				if !ok {
+					return
+				}
+				if f := c.callee(ce); f != nil && f.Name() == "Over" && recvName(f) != "" {
+					c.report(ce, "V019", "window function not allowed inside an aggregate")
+					return
+				}
+				if !c.hasWindowMethod(ce) && c.isAnyAggCall(ce) {
+					c.report(ce, "V019", "aggregate function calls cannot be nested")
 				}
 			})
 		}
@@ -225,6 +278,45 @@ var noWindowMethods = map[string]bool{
 	"DoUpdate": true, "DoUpdateWhere": true, "Filter": true, "PartitionBy": true,
 	"WhenMatched": true, "WhenNotMatched": true, "WhenNotMatchedBySource": true,
 	"ThenUpdate": true, "ThenInsert": true,
+}
+
+var noAggMethods = map[string]bool{
+	"Where": true, "On": true, "GroupBy": true,
+	"Returning": true, "Set": true, "SetPatch": true, "Row": true, "Values": true, "Chunks": true,
+	"DoUpdate": true, "DoUpdateWhere": true, "Filter": true,
+	"WhenMatched": true, "WhenNotMatched": true, "WhenNotMatchedBySource": true,
+	"ThenUpdate": true, "ThenInsert": true,
+}
+
+func (c *checker) isAnyAggCall(ce *ast.CallExpr) bool {
+	fn := c.callee(ce)
+	if isFunc(fn, "JSONObjectAgg") || isFunc(fn, "JSONArrayAgg") || isFunc(fn, "GroupingFn") {
+		return true
+	}
+	if fn != nil {
+		sig, _ := fn.Type().(*types.Signature)
+		if sig != nil && sig.Recv() == nil && aggregates[fn.Name()] {
+			return true
+		}
+	}
+	return isAggType(c.exprType(ce))
+}
+
+func (c *checker) isAggConstructorOrClause(fn *types.Func) bool {
+	if fn == nil {
+		return false
+	}
+	if recvName(fn) == "AggExpr" && fn.Name() == "OrderBy" {
+		return true
+	}
+	if recvName(fn) == "OrderedAgg" && fn.Name() == "WithinGroup" {
+		return true
+	}
+	sig, _ := fn.Type().(*types.Signature)
+	if sig != nil && sig.Recv() == nil {
+		return aggregates[fn.Name()] || isFunc(fn, "AggCall") || isFunc(fn, "JSONObjectAgg") || isFunc(fn, "JSONArrayAgg")
+	}
+	return false
 }
 
 // cteClause: SearchOrder/CycleMark on a CTE built without SEARCH/CYCLE.
@@ -281,43 +373,62 @@ func allEmpty(ls []link) bool {
 
 func (c *checker) gapChain(call *ast.CallExpr, stack []ast.Node) {
 	root, links := chain(call)
-	fn := c.callee(root)
-	if fn == nil {
-		return
-	}
 	complete := c.handedOn(call, stack)
-	switch {
-	case isFunc(fn, "Grant"), isFunc(fn, "Revoke"):
-		c.grantShape(fn.Name() == "Revoke", root, links, complete)
-	case isFunc(fn, "RefreshMaterializedView"):
-		if hasLink(links, "Concurrently") && hasLink(links, "WithNoData") {
-			c.report(findLinks(links, "WithNoData")[0].call, "V024", "REFRESH MATERIALIZED VIEW cannot combine Concurrently and WithNoData")
-		}
-	case isFunc(fn, "Func"), isFunc(fn, "FuncSince"), isFunc(fn, "FuncRange"):
-		if complete && !hasLink(links, "As") {
-			c.report(root, "V021", fn.Name()+" needs As(alias, columns...): the columns of a table function are named by As")
-		}
-	case isFunc(fn, "JSONExists"), isFunc(fn, "JSONValue"), isFunc(fn, "JSONQuery"), isFunc(fn, "JSONTable"):
-		c.jsonPassing(fn, root, links, complete)
-		if isFunc(fn, "JSONQuery") && hasLink(links, "KeepQuotes", "OmitQuotes") && hasLink(links, "WithWrapper", "WithConditionalWrapper") {
-			l := findLinks(links, "KeepQuotes")
-			if len(l) == 0 {
-				l = findLinks(links, "OmitQuotes")
+	if isNamed(c.exprType(call), "TableFunc") {
+		asLinks := findLinks(links, "As")
+		if complete && len(asLinks) == 0 {
+			name := "table function"
+			if id := callIdent(root); id != nil {
+				name = id.Name
 			}
-			c.report(l[0].call, "V022", "KeepQuotes/OmitQuotes cannot be combined with a WITH WRAPPER clause: the server rejects it")
+			c.report(root, "V021", name+" needs As(alias, columns...): the columns of a table function are named by As")
 		}
-	case isFunc(fn, "Select"):
-		c.windowScope(root, links, complete)
-	default:
-		// A chain rooted in a helper or a variable resolves to its literal
-		// root here: the same window and foreign-target checks apply.
-		if qc := c.resolveQueryChain(call); qc.root != nil {
-			switch qc.kind {
-			case "Select":
-				c.windowScope(qc.root, qc.links, complete && !qc.condExt)
-			case "InsertInto", "Update", "Merge":
-				c.foreignTargets(qc.root, qc.links)
+		for _, l := range asLinks {
+			if spread(l.call) || len(l.call.Args) == 0 {
+				continue
 			}
+			if s, ok := c.constString(l.call.Args[0]); ok && s == "" {
+				c.report(l.call.Args[0], "V021", "TableFunc.As requires a non-empty alias")
+			}
+			if len(l.call.Args) < 2 {
+				c.report(l.call, "V021", "TableFunc.As requires at least one column")
+			}
+		}
+	}
+	fn := c.callee(root)
+	if fn != nil {
+		switch {
+		case isFunc(fn, "Grant"), isFunc(fn, "Revoke"):
+			c.grantShape(fn.Name() == "Revoke", root, links, complete)
+			return
+		case isFunc(fn, "RefreshMaterializedView"):
+			if hasLink(links, "Concurrently") && hasLink(links, "WithNoData") {
+				c.report(findLinks(links, "WithNoData")[0].call, "V024", "REFRESH MATERIALIZED VIEW cannot combine Concurrently and WithNoData")
+			}
+			return
+		case isFunc(fn, "JSONExists"), isFunc(fn, "JSONValue"), isFunc(fn, "JSONQuery"), isFunc(fn, "JSONTable"):
+			c.jsonPassing(fn, root, links, complete)
+			if isFunc(fn, "JSONQuery") && hasLink(links, "KeepQuotes", "OmitQuotes") && hasLink(links, "WithWrapper", "WithConditionalWrapper") {
+				l := findLinks(links, "KeepQuotes")
+				if len(l) == 0 {
+					l = findLinks(links, "OmitQuotes")
+				}
+				c.report(l[0].call, "V022", "KeepQuotes/OmitQuotes cannot be combined with a WITH WRAPPER clause: the server rejects it")
+			}
+			return
+		case isFunc(fn, "Select"):
+			c.windowScope(root, links, complete)
+			return
+		}
+	}
+	// A chain rooted in a helper or a variable resolves to its literal
+	// root here: the same window and foreign-target checks apply.
+	if qc := c.resolveQueryChain(call); qc.root != nil {
+		switch qc.kind {
+		case "Select":
+			c.windowScope(qc.root, qc.links, complete && !qc.condExt)
+		case "InsertInto", "Update", "Merge":
+			c.foreignTargets(qc.root, qc.links)
 		}
 	}
 }
@@ -331,7 +442,18 @@ func (c *checker) grantShape(revoke bool, root *ast.CallExpr, links []link, comp
 		c.report(root, "V023", verb+" needs at least one privilege")
 	}
 	if l := findLinks(links, wrong); len(l) > 0 {
-		c.report(l[0].call, "V023", verb+" names its roles with "+dir+", not "+wrong)
+		var fixes []analysis.SuggestedFix
+		if sel, ok := ast.Unparen(l[0].call.Fun).(*ast.SelectorExpr); ok {
+			fixes = []analysis.SuggestedFix{{
+				Message: "replace " + wrong + " with " + dir,
+				TextEdits: []analysis.TextEdit{{
+					Pos:     sel.Sel.Pos(),
+					End:     sel.Sel.End(),
+					NewText: []byte(dir),
+				}},
+			}}
+		}
+		c.reportRich(l[0].call, "V023", verb+" names its roles with "+dir+", not "+wrong, nil, fixes)
 	}
 	if revoke && hasLink(links, "WithGrantOption") {
 		c.report(findLinks(links, "WithGrantOption")[0].call, "V023", "WithGrantOption applies to GRANT only")
@@ -355,9 +477,52 @@ func (c *checker) grantShape(revoke bool, root *ast.CallExpr, links []link, comp
 	}
 }
 
-// jsonPassing: every $variable of the path must be bound by Passing.
+// jsonPassing: every $variable of the path must be bound by Passing, and Passing
+// must not pass the same variable name twice.
 func (c *checker) jsonPassing(fn *types.Func, root *ast.CallExpr, links []link, complete bool) {
-	if !complete || spread(root) || len(root.Args) < 2 {
+	if spread(root) || len(root.Args) < 2 {
+		return
+	}
+	passed := map[string]bool{}
+	var names []string
+	passingOK := true
+	for _, l := range links {
+		if l.name != "Passing" {
+			continue
+		}
+		if spread(l.call) {
+			passingOK = false
+			break
+		}
+		for _, a := range l.call.Args {
+			if id, isID := ast.Unparen(a).(*ast.Ident); isID {
+				if v, isVar := c.pass.TypesInfo.Uses[id].(*types.Var); isVar {
+					if init := c.singleInit(v); init != nil {
+						a = init // pass := q.Pass("x", n)
+					}
+				}
+			}
+			pc, ok := ast.Unparen(a).(*ast.CallExpr)
+			if !ok || !isFunc(c.callee(pc), "Pass") || len(pc.Args) < 1 {
+				passingOK = false
+				break
+			}
+			s, ok := c.constString(pc.Args[0])
+			if !ok {
+				passingOK = false
+				break
+			}
+			passed[s] = true
+			names = append(names, s)
+		}
+		if !passingOK {
+			break
+		}
+	}
+	if d := firstDup(names); d != "" {
+		c.report(root, "V013", "path variable $"+d+" is passed twice")
+	}
+	if !complete || !passingOK {
 		return
 	}
 	pathArgs := []ast.Expr{root.Args[1]}
@@ -402,38 +567,6 @@ func (c *checker) jsonPassing(fn *types.Func, root *ast.CallExpr, links []link, 
 	}
 	if unknown || len(used) == 0 {
 		return
-	}
-	passed := map[string]bool{}
-	var names []string
-	for _, l := range links {
-		if l.name != "Passing" {
-			continue
-		}
-		if spread(l.call) {
-			return
-		}
-		for _, a := range l.call.Args {
-			if id, isID := ast.Unparen(a).(*ast.Ident); isID {
-				if v, isVar := c.pass.TypesInfo.Uses[id].(*types.Var); isVar {
-					if init := c.singleInit(v); init != nil {
-						a = init // pass := q.Pass("x", n)
-					}
-				}
-			}
-			pc, ok := ast.Unparen(a).(*ast.CallExpr)
-			if !ok || !isFunc(c.callee(pc), "Pass") || len(pc.Args) < 1 {
-				return
-			}
-			s, ok := c.constString(pc.Args[0])
-			if !ok {
-				return
-			}
-			passed[s] = true
-			names = append(names, s)
-		}
-	}
-	if d := firstDup(names); d != "" {
-		c.report(root, "V013", "path variable $"+d+" is passed twice")
 	}
 	for name, at := range used {
 		if !passed[name] {
@@ -507,13 +640,52 @@ func (c *checker) windowPGNameDepth(e ast.Expr, depth int) (string, bool) {
 }
 
 // windowScope: Over(w.Spec()) or Over(w.Extend()) where w is not in this
-// query's Windows(...).
+// query's Windows(...) (or references a window defined later in Windows(...)).
 func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 	if !complete || spread(root) {
 		return
 	}
 	defined := map[types.Object]bool{}
 	definedNames := map[string]bool{}
+	checkWith := func(a ast.Expr, reportAt ast.Expr, def map[types.Object]bool, defNames map[string]bool) {
+		c.walkOuter(a, func(n ast.Node) {
+			ce, ok := n.(*ast.CallExpr)
+			if !ok {
+				return
+			}
+			f := c.callee(ce)
+			if f == nil || recvName(f) != "NamedWindow" || (f.Name() != "Spec" && f.Name() != "Extend") {
+				return
+			}
+			sel, ok := ast.Unparen(ce.Fun).(*ast.SelectorExpr)
+			if !ok {
+				return
+			}
+			if name, knownName := c.windowPGName(sel.X); knownName {
+				if defNames[name] {
+					return
+				}
+				if c.varObj(sel.X) == nil {
+					at := ast.Node(ce)
+					if reportAt != nil {
+						at = reportAt
+					}
+					c.report(at, "V020", "window "+strconv.Quote(name)+" is not defined in this query: add it with Windows(...)")
+					return
+				}
+			}
+			if o := c.varObj(sel.X); o != nil {
+				// w2 := w; Over(w2.Spec()) refers to w's window.
+				if orig, known := c.varOrigin(o); known && !def[orig] {
+					at := ast.Node(ce)
+					if reportAt != nil {
+						at = reportAt
+					}
+					c.report(at, "V020", "window "+types.ExprString(sel.X)+" is not defined in this query: add it with Windows("+types.ExprString(sel.X)+")")
+				}
+			}
+		})
+	}
 	for _, l := range links {
 		if l.name != "Windows" {
 			continue
@@ -522,6 +694,13 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 			return
 		}
 		for _, a := range l.call.Args {
+			// Check references inside a against windows defined earlier in Windows(...).
+			checkWith(a, nil, defined, definedNames)
+			if o := c.varObj(a); o != nil {
+				if init := c.singleInit(o); init != nil && !c.reassigned[o] {
+					checkWith(init, a, defined, definedNames)
+				}
+			}
 			name, knownName := c.windowPGName(a)
 			if knownName {
 				definedNames[name] = true
@@ -543,31 +722,7 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 			defined[orig] = true
 		}
 	}
-	check := func(a ast.Expr) {
-		c.walkOuter(a, func(n ast.Node) {
-			ce, ok := n.(*ast.CallExpr)
-			if !ok {
-				return
-			}
-			f := c.callee(ce)
-			if f == nil || recvName(f) != "NamedWindow" || (f.Name() != "Spec" && f.Name() != "Extend") {
-				return
-			}
-			sel, ok := ast.Unparen(ce.Fun).(*ast.SelectorExpr)
-			if !ok {
-				return
-			}
-			if name, knownName := c.windowPGName(sel.X); knownName && definedNames[name] {
-				return
-			}
-			if o := c.varObj(sel.X); o != nil {
-				// w2 := w; Over(w2.Spec()) refers to w's window.
-				if orig, known := c.varOrigin(o); known && !defined[orig] {
-					c.report(ce, "V020", "window "+types.ExprString(sel.X)+" is not defined in this query: add it with Windows("+types.ExprString(sel.X)+")")
-				}
-			}
-		})
-	}
+	check := func(a ast.Expr) { checkWith(a, nil, defined, definedNames) }
 	for _, a := range root.Args {
 		check(a)
 	}
@@ -577,6 +732,70 @@ func (c *checker) windowScope(root *ast.CallExpr, links []link, complete bool) {
 		}
 		for _, a := range l.call.Args {
 			check(a)
+		}
+	}
+}
+
+func (c *checker) checkMergeAction(call *ast.CallExpr, stack []ast.Node) {
+	for i := len(stack) - 2; i >= 0; i-- {
+		if _, isLit := stack[i].(*ast.FuncLit); isLit {
+			return
+		}
+		ce, ok := stack[i].(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		if qc := c.resolveQueryChain(ce); qc.kind != "" {
+			if qc.kind != "Merge" {
+				c.report(call, "V035", "MergeAction() is only valid in MERGE ... RETURNING")
+			}
+			return
+		}
+	}
+}
+
+func (c *checker) checkDMLPseudoCol(call *ast.CallExpr, method string, stack []ast.Node) {
+	inDoUpdate := false
+	hasStatement := false
+	var targetTbl types.Object
+	for i := len(stack) - 2; i >= 0; i-- {
+		if _, isLit := stack[i].(*ast.FuncLit); isLit {
+			break
+		}
+		ce, ok := stack[i].(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		if fn := c.callee(ce); fn != nil && recvName(fn) == "ConflictBuilder" &&
+			(fn.Name() == "DoUpdate" || fn.Name() == "DoUpdateWhere") {
+			inDoUpdate = true
+		}
+		qc := c.resolveQueryChain(ce)
+		if qc.kind == "" {
+			continue
+		}
+		hasStatement = true
+		if qc.kind == "InsertInto" || qc.kind == "Update" || qc.kind == "DeleteFrom" || qc.kind == "Merge" {
+			if qc.root != nil && len(qc.root.Args) == 1 && !spread(qc.root) {
+				targetTbl = c.tableVar(qc.root.Args[0])
+			}
+			break
+		}
+	}
+	if method == "Excluded" && hasStatement && !inDoUpdate {
+		c.report(call, "V035", "Excluded() is only allowed inside ON CONFLICT DO UPDATE")
+		return
+	}
+	if targetTbl == nil {
+		return
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	if s := c.resolveColSel(sel.X, 0); s != nil && c.isFieldSel(s) {
+		if colTbl := c.tableVar(s.X); colTbl != nil && colTbl != targetTbl && c.comparable(targetTbl, colTbl) {
+			c.report(call, "V035", method+"() references a column of "+colTbl.Name()+", but the target table is "+targetTbl.Name())
 		}
 	}
 }
@@ -694,6 +913,12 @@ func (c *checker) foreignTargets(root *ast.CallExpr, links []link) {
 		case "DoUpdateWhere":
 			if len(l.call.Args) > 1 {
 				assigns(l.name, l.call.Args[1:])
+			}
+		case "Columns":
+			for _, a := range l.call.Args {
+				if t := colTable(a); t != nil && t != tbl && c.comparable(tbl, t) {
+					c.report(a, "V026", "Columns names "+types.ExprString(a)+", a column of "+t.Name()+" while the INSERT writes to "+tbl.Name())
+				}
 			}
 		case "OnConflict":
 			for _, a := range l.call.Args {

@@ -14,7 +14,7 @@ import (
 )
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), qlxvet.Analyzer, "./src/app", "./src/app2", "./src/shape", "./src/optfield", "./src/pagecheck", "./src/mapping", "./src/gaps", "./src/repo", "./src/gm/use", "./src/bugscan")
+	analysistest.Run(t, analysistest.TestData(), qlxvet.Analyzer, "./src/app", "./src/app2", "./src/shape", "./src/optfield", "./src/pagecheck", "./src/mapping", "./src/gaps", "./src/repo", "./src/gm/use", "./src/bugscan", "./src/phase1", "./src/phase3", "./src/phase4")
 }
 
 func TestAuditDeduplicatesTwoLineIgnore(t *testing.T) {
@@ -67,4 +67,37 @@ func TestDistinctOnWindowTargets(t *testing.T) {
 		}
 	}()
 	analysistest.Run(t, analysistest.TestData(), qlxvet.Analyzer, "./src/distinctwin")
+}
+
+func TestSuggestedFixes(t *testing.T) {
+	cfg := qlxvet.DefaultConfig()
+	cfg.UnusedIgnore = true
+	analysistest.RunWithSuggestedFixes(t, analysistest.TestData(), qlxvet.NewAnalyzer(cfg), "./src/fixes")
+}
+
+func TestConfigChecksAndScopedIgnores(t *testing.T) {
+	t.Run("ParseChecks excludes V002", func(t *testing.T) {
+		checks, err := qlxvet.ParseChecks("all,-V002")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := qlxvet.ParseChecks("bogus"); err == nil {
+			t.Fatal("expected ParseChecks error on invalid token")
+		}
+		cfg := qlxvet.DefaultConfig()
+		cfg.Checks = checks
+		a := qlxvet.NewAnalyzer(cfg)
+		if a.URL == "" {
+			t.Fatal("expected Analyzer.URL to be populated")
+		}
+		// Run NewAnalyzer on distinctwin with targets=16 independently of global flags.
+		cfg16 := qlxvet.Config{Targets: []int{16}, Checks: checks}
+		analysistest.Run(t, analysistest.TestData(), qlxvet.NewAnalyzer(cfg16), "./src/distinctwin")
+	})
+
+	t.Run("scoped ignore and V034", func(t *testing.T) {
+		cfg := qlxvet.DefaultConfig()
+		cfg.UnusedIgnore = true
+		analysistest.Run(t, analysistest.TestData(), qlxvet.NewAnalyzer(cfg), "./src/scoped")
+	})
 }

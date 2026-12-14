@@ -230,11 +230,11 @@
 
           <div class="tier-card">
             <div class="tier-step" style="color:var(--amber);">02 · Static Analyzer</div>
-            <h3><code>qlxvet</code> (V001–V033)</h3>
+            <h3><code>qlxvet</code> (V001–V040)</h3>
             <ul>
-              <li><code>UPDATE</code> / <code>DELETE</code> without <code>Where</code> or <code>All</code> (V002)</li>
+              <li><code>UPDATE</code> / <code>DELETE</code> without <code>Where</code> or <code>All</code>, including SSA variable flow (V002)</li>
               <li>Result struct vs <code>Select</code> count, order, types &amp; nullability (V018)</li>
-              <li>Column outside <code>FROM</code> / <code>JOIN</code> scope (V006)</li>
+              <li>CTEs, <code>COPY</code>, <code>Param</code>/<code>Prepare</code> &amp; constant enums/bounds (V036–V040)</li>
               <li>Feature newer than <code>-targets</code> PG version (V009)</li>
               <li><code>ToNull()</code> on <code>NOT NULL</code> (V030); <code>Opt[Null]</code> without <code>omitzero</code> (V031)</li>
             </ul>
@@ -307,7 +307,7 @@ $ qlx rows ./...
           <div class="step-card">
             <div class="step-num">3</div>
             <h3>Gate CI with check &amp; qlxvet</h3>
-            <p>Fail CI if generated code drifts from migrations, or if any query violates rules V001–V033 across your target PostgreSQL versions.</p>
+            <p>Fail CI if generated code drifts from migrations, or if any query violates rules V001–V040 across your target PostgreSQL versions.</p>
             <div class="mini-code" data-lang="sh">$ qlx check
 $ go vet -vettool=qlxvet -targets=18 ./...</div>
           </div>
@@ -684,7 +684,7 @@ func handlePatchUser(w http.ResponseWriter, r *http.Request) {
                   </tr>
                   <tr>
                     <td><code>.../qlx/analyzer</code></td>
-                    <td><code>qlxvet</code> static checker (<code>go/analysis</code>, rules V001–V033).</td>
+                    <td><code>qlxvet</code> static checker (<code>go/analysis</code>, rules V001–V040 + SSA flow).</td>
                   </tr>
                   <tr>
                     <td><code>.../qlx/otelqlx</code></td>

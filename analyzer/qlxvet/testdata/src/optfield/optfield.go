@@ -8,7 +8,7 @@ type PatchUser struct {
 	Nick  qt.Opt[qt.Null[string]]  `json:"nick"` // want `V031 Nick is a qt.Opt\[qt.Null\[T\]\] without omitzero`
 	Bio   qt.Opt[qt.Null[string]]  ``            // want `V031 Bio is a qt.Opt`
 	Age   qt.Opt[qt.Null[int32]]   // want `V031 Age is a qt.Opt`
-	Score qt.Opt[qt.Null[float64]] `json:"score,omitempty"`        // want `V031 Score is a qt.Opt.*json:"score,omitzero"`
+	Score qt.Opt[qt.Null[float64]] `json:"score,omitempty"`        // want `V031 Score is a qt.Opt.*json:"score,omitempty,omitzero"`
 	Ok    qt.Opt[qt.Null[string]]  `json:"ok,omitzero"`            // fine
 	Ok2   qt.Opt[qt.Null[string]]  `json:"ok2,omitempty,omitzero"` // fine
 	Skip  qt.Opt[qt.Null[string]]  `json:"-"`                      // fine: not marshaled
@@ -31,7 +31,7 @@ func anonymous() {
 }
 
 type Both struct {
-	A, B qt.Opt[qt.Null[string]] `json:"x"` // want `V031 A is a qt.Opt` `V031 B is a qt.Opt`
+	A, B qt.Opt[qt.Null[string]] `json:"x"` // want `V031 A, B is a qt.Opt`
 }
 
 type DashNamed struct {

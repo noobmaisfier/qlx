@@ -3,9 +3,9 @@
 `qlxvet` is the `go/analysis` pass for QLX. It catches SQL mistakes that the Go
 type system cannot see, before the program runs and without a database.
 
-It reports the stable codes V001 to V033; V027 is retired. A finding names
+It reports the stable codes V001 to V040; V027 is retired. A finding names
 the rule, the statement and the column or clause involved; a valid query stays
-silent.
+silent. Many findings include IDE `RelatedInformation` and safe `SuggestedFixes`.
 
 ## Install
 
@@ -18,11 +18,26 @@ The analyzer is a standard `go/analysis` pass, so gopls and golangci-lint can
 run it too. `qlxvet ./...` works standalone, but `go vet` is the usual entry
 point in CI.
 
-To check a PostgreSQL version range, pass the versions your project targets:
+To check a PostgreSQL version range, pass the versions your project targets, filter
+rules with `-checks`, audit suppressions with `-audit`, or detect stale ignores with
+`-unused-ignore`:
 
 ```bash
 go vet -vettool="$(go env GOPATH)/bin/qlxvet" \
-  -targets=16,17,18,19 ./...
+  -targets=16,17,18,19 -checks=all,-V031 -unused-ignore ./...
+```
+
+To embed `qlxvet` as a `golangci-lint` v2 module plugin, expose `qlxvet.NewAnalyzer`:
+
+```go
+func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
+    checks, err := qlxvet.ParseChecks("all")
+    if err != nil {
+        return nil, err
+    }
+    cfg := qlxvet.Config{Targets: []int{18, 19}, Checks: checks, UnusedIgnore: true}
+    return []*analysis.Analyzer{qlxvet.NewAnalyzer(cfg)}, nil
+}
 ```
 
 ## What it catches
@@ -61,39 +76,47 @@ go vet -vettool="$(go env GOPATH)/bin/qlxvet" \
 | V030 | `ToNull()` on a column whose Go type cannot hold `NULL` (the server answers 23502) |
 | V031 | `qt.Opt[qt.Null[T]]` struct field without `omitzero` in its json tag: unset, it cannot be marshaled (`qt.ErrUnsetOptNull`) |
 | V032 | `OrderBy`, `Limit`, `Offset` or `FetchFirst` on the SELECT given to `Client.Page`, `Tx.Page` or `Window.Apply` (qpage adds its own order and limit) |
-| V033 | `qpage.Sorts` without a `Tiebreak` (rows sharing a sort value can be skipped or repeated at a page boundary) |
+| V033 | `qpage.Sorts` without a `Tiebreak`, duplicate/nullable/expression keys, or missing/type-mismatched/duplicate row struct fields |
+| V034 | unused `//qlx:ignore` directive (reported when `-unused-ignore` is set) |
+| V035 | `MERGE WHEN` action or DML pseudo-column (`Old`/`New`/`Excluded`) outside its allowed clause or table |
+| V036 | CTE misuse: missing `With`, duplicate CTE name, forward ref, non-top-level or `NotMaterialized` DML CTE, missing `Returning`, invalid recursive CTE anchor/step |
+| V037 | duplicate unaliased table name or duplicate alias in the same `FROM`/`JOIN`/`USING` scope |
+| V038 | `COPY` option direction mismatch, `WithRejectLimit` without `OnErrorIgnore`, parameterized `COPY` without `InlineArgs`, 0-col `pgxexec.CopyIn`, or `Execute` in `Batch.Queue` |
+| V039 | `Param` misuse: uninitialized `Param{}`, `Param` in `InlineArgs`/`ExecuteInline`, duplicate `Bind`/`Declare`, missing `Declare`, or bound constant inside `Prepare` |
+| V040 | invalid typed-string enum, out-of-range numeric literal, forbidden zero literal (`ExplainOption{}`, `FrameBound{}`, ...), unhashable `Cache` key, invalid identifier, nullable `KeyAsc`/`KeyDesc`, `After(qt.None)`, or `nil` statement |
 
-V018 also follows exported helpers whose whole body is `return <Select chain>`,
-including helpers in another package: the defining package exports the selected
-columns as a fact, and the call site reads it while `go vet ./...` analyses the
-module. A generic helper, a helper with several statements or returns, or one
-whose column list comes from its caller (`Select(cols...)`) is not followed.
+V018 and V032 also follow exported helpers across packages—including linear multi-statement builders, `(SelectQuery, error)` returns, generic helpers (`fn.Origin()`), and exported package variables (`SelectQuery` / `q.Cols`)—through exported facts when `go vet ./...` analyses the module.
 
 ## Suppressing a finding
 
-Put the reason on the same line or the line before:
+Put the reason on the same line or the line before, optionally scoped to specific codes:
 
 ```go
 //qlx:ignore the tenant is enforced by the connection's search_path
 q.DeleteFrom(Users).All()
+
+//qlx:ignore V002,V006 admin cleanup operates on a filtered view
+q.DeleteFrom(Users).All()
 ```
 
 The reason is mandatory (V010). With `-audit`, every suppression is reported
-(V011) with its reason, so CI can review the count and the justifications.
+(V011) with its reason; with `-unused-ignore`, stale ignores are reported (V034)
+with a deletion fix.
 
 ## How it works
 
 The analyzer reads source only. It uses `golang.org/x/tools/go/analysis` facts
 to carry generated table metadata (`TableFact`), PostgreSQL version ranges
-(`VersionFact`), positional row layouts (`RowFact`) and exported Select columns
-(`SelectFact`) across packages; it never connects to a database.
+(`VersionFact`), positional row layouts (`RowFact`), exported Select columns
+(`SelectFact`), query clause summaries (`QueryFact`) and column lists (`ColsFact`)
+across packages; it never connects to a database.
 
-A finding about something **present** (a column assigned twice, `Limit` and
-`FetchFirst` together) is always reported. A finding about something **absent**
-(`UPDATE` without `Set`) is reported only when the chain is handed straight to
-something: an argument, a composite literal, or a `return` whose result is a
-`qlx.Statement`. A builder held in a variable or returned as a builder may be
-completed later, so the analyzer stays silent rather than guess.
+In addition to syntactic builder-chain rules, a `buildssa` May/Must dataflow pass
+follows query builders stored in local variables and merged across `if`/`else`
+branches into execution sinks (`qlx.Render`, `SQL`, `pgxexec.*`, `qpage.Window.Apply`).
+Missing-clause checks (`V002`/`V012`) only report on variables when required clauses
+are absent across all incoming paths, keeping conditional branches free of false positives,
+while forbidden-clause checks (`V032`/`V028`) catch bugs introduced on any path.
 
 ## Limits
 

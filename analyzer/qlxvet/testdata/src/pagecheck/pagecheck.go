@@ -55,14 +55,14 @@ func list(c *pgxexec.Client, tx *pgxexec.Tx, w qpage.Window) {
 	//qlx:ignore a fixed order is wanted here
 	c.Page(nil, q.Select(Users.ID, Users.CreatedAt).From(Users).OrderBy(Users.ID.Asc()), ok, nil)
 
-	base := q.Select(Users.ID, Users.CreatedAt).From(Users).OrderBy(Users.ID.Asc()) // want `V032 OrderBy on the SELECT given to Page`
-	c.Page(nil, base, ok, nil)
+	base := q.Select(Users.ID, Users.CreatedAt).From(Users).OrderBy(Users.ID.Asc())
+	c.Page(nil, base, ok, nil) // want `V032 OrderBy on the SELECT given to Page`
 
-	c.Page(nil, limitedBase(), ok, nil)
+	c.Page(nil, limitedBase(), ok, nil) // want `V032 Limit on the SELECT given to Page`
 }
 
 func limitedBase() q.SelectQuery {
-	return q.Select(Users.ID, Users.CreatedAt).From(Users).Limit(3) // want `V032 Limit on the SELECT given to Page`
+	return q.Select(Users.ID, Users.CreatedAt).From(Users).Limit(3)
 }
 
 type nullableKeyRow struct {
@@ -76,8 +76,8 @@ type dupRow struct {
 }
 
 var (
-	dupTiebreak = qpage.Sorts[Row](qpage.Sort("email", qpage.Asc(Users.Email)), qpage.Tiebreak(qpage.Desc(Users.ID), qpage.Asc(Users.ID))) // want `V033 qpage.Tiebreak: column Users.ID is a key twice`
-	dupSortKey  = qpage.Sorts[Row](qpage.Sort("id", qpage.Asc(Users.ID), qpage.Desc(Users.ID)), qpage.Tiebreak(qpage.Asc(Users.ID)))       // want `V033 qpage.Sort: column Users.ID is a key twice`
-	nullKey     = qpage.Sorts[nullableKeyRow](qpage.Sort("nick", qpage.Asc(Users.Nickname)), qpage.Tiebreak(qpage.Asc(Users.ID)))          // want `V033 key Users.Nickname is nullable`
-	dupFields   = qpage.Sorts[dupRow](qpage.Sort("id", qpage.Asc(Users.ID)), qpage.Tiebreak(qpage.Asc(Users.ID)))                          // want `V033 qpage.Sorts row type`
+	dupTiebreak = qpage.Sorts[Row](qpage.Sort("created", qpage.Asc(Users.CreatedAt)), qpage.Tiebreak(qpage.Desc(Users.ID), qpage.Asc(Users.ID))) // want `V033 qpage.Tiebreak: column Users.ID is a key twice`
+	dupSortKey  = qpage.Sorts[Row](qpage.Sort("id", qpage.Asc(Users.ID), qpage.Desc(Users.ID)), qpage.Tiebreak(qpage.Asc(Users.ID)))             // want `V033 qpage.Sort: column Users.ID is a key twice`
+	nullKey     = qpage.Sorts[nullableKeyRow](qpage.Sort("nick", qpage.Asc(Users.Nickname)), qpage.Tiebreak(qpage.Asc(Users.ID)))                // want `V033 key Users.Nickname is nullable`
+	dupFields   = qpage.Sorts[dupRow](qpage.Sort("id", qpage.Asc(Users.ID)), qpage.Tiebreak(qpage.Asc(Users.ID)))                                // want `V033 qpage.Sorts row type`
 )

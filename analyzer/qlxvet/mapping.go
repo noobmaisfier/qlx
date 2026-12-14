@@ -24,6 +24,8 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/analysis"
 )
 
 const qtPath = "github.com/noobmaisfier/qlx/qt"
@@ -38,7 +40,7 @@ var rowFuncs = map[string]bool{
 }
 
 func isPgxexec(path string) bool {
-	return path == qlxPath+"/pgxexec" || strings.HasSuffix(path, "/pgxexec")
+	return path == qlxPath+"/pgxexec" || path == "testdata/src/pgxexec" || path == "testdata/src/gm/pgxexec"
 }
 
 // colDesc describes the Go type of a selected column in terms that survive
@@ -89,13 +91,19 @@ func (c *checker) mappingCheck(call *ast.CallExpr) {
 		return
 	}
 	var items []item
+	found := false
 	for _, a := range call.Args {
 		if its, ok := c.selectItems(a, 0); ok {
 			items = its
+			found = true
 			break
 		}
 	}
+	if !found {
+		return
+	}
 	if len(items) == 0 {
+		c.report(call, "V018", fn.Name()+" expects result columns, but the statement has no RETURNING clause")
 		return
 	}
 	c.mapResult(call, r, items)
@@ -234,6 +242,51 @@ func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item,
 		} else if qc.kind == "Select" && qc.root != nil {
 			merged := append(append([]link{}, qc.links...), extra...)
 			return c.itemsOf(qc.root, dedupeLinks(merged))
+		} else if (qc.kind == "InsertInto" || qc.kind == "Update" || qc.kind == "DeleteFrom" || qc.kind == "Merge") && qc.root != nil && !qc.condExt {
+			merged := dedupeLinks(append(append([]link{}, qc.links...), extra...))
+			retLinks := findLinks(merged, "Returning")
+			if len(retLinks) == 0 {
+				return []item{}, true
+			}
+			var args []ast.Expr
+			for _, rl := range retLinks {
+				if spread(rl.call) {
+					return nil, false
+				}
+				args = append(args, rl.call.Args...)
+			}
+			if len(args) == 0 {
+				return []item{}, true
+			}
+			items := make([]item, len(args))
+			for i, a := range args {
+				items[i] = c.itemOf(a)
+				// On INSERT/MERGE, OLD columns are NULL for inserted rows; on DELETE/MERGE, NEW columns are NULL for deleted rows.
+				if pseudo := dmlPseudoMethod(a); (pseudo == "Old" && (qc.kind == "InsertInto" || qc.kind == "Merge")) ||
+					(pseudo == "New" && (qc.kind == "DeleteFrom" || qc.kind == "Merge")) {
+					items[i].outer = true
+				}
+			}
+			return items, true
+		}
+		if _, left, right, ok := c.setOpOperands(root, fn); ok {
+			lItems, okL := c.selectItems(left, depth+1)
+			if !okL {
+				return nil, false
+			}
+			if rItems, okR := c.selectItems(right, depth+1); okR && len(rItems) == len(lItems) {
+				for i := range lItems {
+					if rItems[i].outer {
+						lItems[i].outer = true
+					}
+					if rItems[i].d != nil && rItems[i].d.Null && lItems[i].d != nil && !lItems[i].d.Null {
+						d := *lItems[i].d
+						d.Null = true
+						lItems[i].d = &d
+					}
+				}
+			}
+			return lItems, true
 		}
 		switch {
 		case isFunc(fn, "Tagged") && len(root.Args) == 2, isFunc(fn, "Register") && len(root.Args) == 2:
@@ -246,7 +299,7 @@ func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item,
 					return c.selectItemsExtra(ret, depth+1, append(append([]link{}, links...), extra...))
 				}
 			}
-			if hf := c.anyFunc(root); hf != nil && hf.Pkg() != c.pass.Pkg {
+			if hf := c.anyCallee(root); hf != nil && hf.Pkg() != c.pass.Pkg {
 				var sf SelectFact
 				if c.pass.ImportObjectFact(hf.Origin(), &sf) {
 					// The fact carries the helper's own outer flags; the
@@ -254,11 +307,25 @@ func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item,
 					// added here cannot reclassify them.
 					return sf.items(), true
 				}
+				var qf QueryFact
+				if c.pass.ImportObjectFact(hf.Origin(), &qf) && len(qf.Items) > 0 {
+					return qf.items(), true
+				}
 			}
 		}
 	case *ast.Ident, *ast.SelectorExpr:
 		if id := identOf(x); id != nil {
 			obj := c.pass.TypesInfo.Uses[id]
+			if obj != nil && obj.Pkg() != nil && obj.Pkg() != c.pass.Pkg {
+				var sf SelectFact
+				if c.pass.ImportObjectFact(obj, &sf) {
+					return sf.items(), true
+				}
+				var qf QueryFact
+				if c.pass.ImportObjectFact(obj, &qf) && len(qf.Items) > 0 {
+					return qf.items(), true
+				}
+			}
 			if localInit, localExt, ok := c.localVarStateAt(x.Pos(), obj); ok {
 				return c.selectItemsExtra(localInit, depth+1, append(append([]link{}, localExt...), extra...))
 			}
@@ -267,6 +334,9 @@ func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item,
 				return c.selectItemsExtra(init, depth+1, withExt)
 			}
 			if init := c.selectVarInit(obj); init != nil {
+				return c.selectItemsExtra(init, depth+1, withExt)
+			}
+			if init := c.singleInit(obj); init != nil && !c.reassigned[obj] && !c.selReassigned(obj) {
 				return c.selectItemsExtra(init, depth+1, withExt)
 			}
 		}
@@ -279,6 +349,9 @@ func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item,
 func (c *checker) itemsOf(root *ast.CallExpr, links []link) ([]item, bool) {
 	args := root.Args
 	if spread(root) {
+		if items, ok := c.resolveColsFactItems(root, links); ok {
+			return items, true
+		}
 		resolved, ok := c.resolveColsSelect(root)
 		if !ok {
 			return nil, false
@@ -301,6 +374,33 @@ func (c *checker) itemsOf(root *ast.CallExpr, links []link) ([]item, bool) {
 
 // resolveColsSelect resolves `q.Select(cols.Select()...)` where cols is built
 // with `q.Cols(a, b, ...)` (inline, package var, or single-assignment local var).
+func (c *checker) resolveColsFactItems(root *ast.CallExpr, links []link) ([]item, bool) {
+	if len(root.Args) != 1 {
+		return nil, false
+	}
+	call, ok := ast.Unparen(root.Args[0]).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil, false
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Select" {
+		return nil, false
+	}
+	id := identOf(sel.X)
+	if id == nil {
+		return nil, false
+	}
+	obj := c.pass.TypesInfo.Uses[id]
+	if obj == nil || obj.Pkg() == nil || obj.Pkg() == c.pass.Pkg {
+		return nil, false
+	}
+	var cf ColsFact
+	if !c.pass.ImportObjectFact(obj, &cf) || len(cf.Items) == 0 {
+		return nil, false
+	}
+	return (&SelectFact{Items: cf.Items}).items(), true
+}
+
 func (c *checker) resolveColsSelect(root *ast.CallExpr) ([]ast.Expr, bool) {
 	if len(root.Args) != 1 {
 		return nil, false
@@ -344,16 +444,6 @@ func (c *checker) resolveColsExpr(e ast.Expr, depth int) ([]ast.Expr, bool) {
 		}
 	}
 	return nil, false
-}
-
-// anyFunc resolves the function or method a call names, in any package.
-func (c *checker) anyFunc(call *ast.CallExpr) *types.Func {
-	id := callIdent(call)
-	if id == nil {
-		return nil
-	}
-	fn, _ := c.pass.TypesInfo.Uses[id].(*types.Func)
-	return fn
 }
 
 // selectVarInit returns the initializer of a local variable that holds a
@@ -454,7 +544,8 @@ func (c *checker) localVarStateAt(usePos token.Pos, obj types.Object) (ast.Expr,
 			switch s := sub.(type) {
 			case *ast.AssignStmt:
 				for _, l := range s.Lhs {
-					if id, ok := ast.Unparen(l).(*ast.Ident); ok && c.pass.TypesInfo.Uses[id] == obj {
+					if id, ok := ast.Unparen(l).(*ast.Ident); ok &&
+						(c.pass.TypesInfo.Uses[id] == obj || c.pass.TypesInfo.Defs[id] == obj) {
 						bad = true
 						return false
 					}
@@ -829,6 +920,12 @@ func (c *checker) itemOf(a ast.Expr) item {
 			if tv := c.pass.TypesInfo.Types[x.Args[0]]; tv.Value != nil && tv.Value.Kind() == constant.String {
 				it.name = strings.ToLower(constant.StringVal(tv.Value))
 			}
+		} else if pseudo := dmlPseudoMethod(x); pseudo != "" {
+			if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+				if sub := c.itemOf(sel.X); sub.name != "" {
+					it.name = sub.name
+				}
+			}
 		}
 	case *ast.SelectorExpr:
 		if v := c.tableVar(x.X); v != nil {
@@ -845,10 +942,27 @@ func (c *checker) itemOf(a ast.Expr) item {
 	return it
 }
 
+func dmlPseudoMethod(a ast.Expr) string {
+	call, ok := ast.Unparen(a).(*ast.CallExpr)
+	if !ok || len(call.Args) != 0 {
+		return ""
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	if sel.Sel.Name == "Old" || sel.Sel.Name == "New" {
+		return sel.Sel.Name
+	}
+	return ""
+}
+
 type field struct {
 	goName string // Go field name
 	name   string // lower-cased match key
 	typ    types.Type
+	pos    token.Pos
+	end    token.Pos
 }
 
 // collectFields mirrors pgxexec: exported fields, `db` tags, "-" to skip,
@@ -873,7 +987,11 @@ func collectFields(st *types.Struct, out *[]field) {
 			}
 			name = tag
 		}
-		*out = append(*out, field{f.Name(), strings.ToLower(name), f.Type()})
+		var end token.Pos
+		if p := f.Pos(); p.IsValid() {
+			end = p + token.Pos(len(f.Name()))
+		}
+		*out = append(*out, field{f.Name(), strings.ToLower(name), f.Type(), f.Pos(), end})
 	}
 }
 
@@ -923,7 +1041,11 @@ func (c *checker) mapResult(call *ast.CallExpr, r types.Type, items []item) {
 	byName := map[string]field{}
 	for _, f := range fields {
 		if prev, dup := byName[f.name]; dup {
-			c.report(call, "V018", "two fields of "+name+" ("+prev.goName+" and "+f.goName+") map to column "+strconv.Quote(f.name)+": tag one `db:\"-\"` or give it a distinct `db:\"...\"` tag")
+			var rel []analysis.RelatedInformation
+			if prev.pos.IsValid() {
+				rel = []analysis.RelatedInformation{{Pos: prev.pos, End: prev.end, Message: "first field mapped to " + strconv.Quote(f.name)}}
+			}
+			c.reportRich(call, "V018", "two fields of "+name+" ("+prev.goName+" and "+f.goName+") map to column "+strconv.Quote(f.name)+": tag one `db:\"-\"` or give it a distinct `db:\"...\"` tag", rel, nil)
 			return
 		}
 		byName[f.name] = f
@@ -948,13 +1070,21 @@ func (c *checker) mapResult(call *ast.CallExpr, r types.Type, items []item) {
 		}
 		used[f.name] = true
 		if msg := mismatch(it, f.typ); msg != "" {
-			c.report(call, "V018", "column "+it.name+" into "+name+"."+f.goName+": "+msg)
+			var rel []analysis.RelatedInformation
+			if f.pos.IsValid() {
+				rel = []analysis.RelatedInformation{{Pos: f.pos, End: f.end, Message: "destination field " + name + "." + f.goName}}
+			}
+			c.reportRich(call, "V018", "column "+it.name+" into "+name+"."+f.goName+": "+msg, rel, nil)
 		}
 	}
 	if allNamed {
 		for _, f := range fields {
 			if !used[f.name] {
-				c.report(call, "V018", "field "+name+"."+f.goName+" has no column in the query (tag it `db:\"-\"` to skip it)")
+				var rel []analysis.RelatedInformation
+				if f.pos.IsValid() {
+					rel = []analysis.RelatedInformation{{Pos: f.pos, End: f.end, Message: "unmatched field " + name + "." + f.goName}}
+				}
+				c.reportRich(call, "V018", "field "+name+"."+f.goName+" has no column in the query (tag it `db:\"-\"` to skip it)", rel, nil)
 			}
 		}
 	}

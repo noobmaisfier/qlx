@@ -16,6 +16,11 @@ func InsertManyReturning[R any](ctx any, db any, d any, base q.InsertQuery, rows
 }
 func ExecAffected(ctx any, db any, st q.Stmt, binds ...q.Binding) (int64, error) { return 0, nil }
 func ExecOne(ctx any, db any, st q.Stmt, binds ...q.Binding) error               { return nil }
+func CopyIn(ctx any, db any, st q.CopyFromStdin, rows any) (int64, error)        { return 0, nil }
+
+type Batch struct{}
+
+func (b *Batch) Queue(st q.Stmt, binds ...q.Binding) *Batch { return b }
 
 type Client struct{}
 

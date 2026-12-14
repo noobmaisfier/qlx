@@ -20,7 +20,11 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
 )
 
 // V012 missing part, V013 contradictory or duplicated parts, V014 group by
@@ -102,7 +106,7 @@ func (c *checker) handedOn(call *ast.CallExpr, stack []ast.Node) bool {
 		}
 		return false
 	case *ast.ReturnStmt:
-		return returnsStatement(call, parent, stack)
+		return c.returnsStatement(call, parent, stack)
 	case *ast.CompositeLit, *ast.KeyValueExpr:
 		return true
 	}
@@ -115,7 +119,7 @@ func (c *checker) handedOn(call *ast.CallExpr, stack []ast.Node) bool {
 // TableFunc, ...) leaves the rest of the chain to its caller, so it is not
 // judged here. When the result type cannot be read from the source, the answer
 // is no: the check stays silent.
-func returnsStatement(call *ast.CallExpr, ret *ast.ReturnStmt, stack []ast.Node) bool {
+func (c *checker) returnsStatement(call *ast.CallExpr, ret *ast.ReturnStmt, stack []ast.Node) bool {
 	idx := -1
 	for i, r := range ret.Results {
 		if ast.Unparen(r) == ast.Expr(call) {
@@ -149,6 +153,9 @@ func returnsStatement(call *ast.CallExpr, ret *ast.ReturnStmt, stack []ast.Node)
 			w = 1
 		}
 		if idx < n+w {
+			if t := c.pass.TypesInfo.TypeOf(f.Type); t != nil {
+				return isNamed(t, "Statement")
+			}
 			switch t := f.Type.(type) {
 			case *ast.SelectorExpr:
 				return t.Sel.Name == "Statement"
@@ -167,8 +174,20 @@ func returnsStatement(call *ast.CallExpr, ret *ast.ReturnStmt, stack []ast.Node)
 // outer query's tables.
 func (c *checker) insideQLXCall(stack []ast.Node) bool {
 	for i := len(stack) - 2; i >= 0; i-- {
-		if ce, ok := stack[i].(*ast.CallExpr); ok && (c.callee(ce) != nil || c.pgxexecExistsFromIdx(ce) >= 0) {
-			return true
+		if ce, ok := stack[i].(*ast.CallExpr); ok {
+			if fn := c.callee(ce); fn != nil {
+				sig, _ := fn.Type().(*types.Signature)
+				if sig != nil && sig.Recv() == nil {
+					switch fn.Name() {
+					case "Render", "SQL", "Resolve", "Explain", "Prepare", "Tagged", "Register":
+						continue
+					}
+				}
+				return true
+			}
+			if c.pgxexecExistsFromIdx(ce) >= 0 {
+				return true
+			}
 		}
 	}
 	return false
@@ -192,9 +211,10 @@ func findLinks(ls []link, name string) []link {
 // checks ignore it (the renderer filters unset options and refuses a real
 // duplicate when built).
 type assignTarget struct {
-	col  string
-	sub  bool
-	cond bool // conditional ToIf: presence at run time is not certain
+	col     string
+	display string
+	sub     bool
+	cond    bool // conditional ToIf: presence at run time is not certain
 }
 
 // parentCall returns the enclosing CallExpr in stack, skipping ParenExprs.
@@ -244,9 +264,9 @@ func (c *checker) assignTargets(args []ast.Expr) (ts []assignTarget, all bool) {
 		}
 		switch sel.Sel.Name {
 		case "To", "ToX", "ToDefault", "ToNull", "ToIf", "ToOrDefault":
-			col, sub := assignCol(sel.X)
+			col, display, sub := c.assignCol(sel.X)
 			cond := sel.Sel.Name == "ToIf" && (len(call.Args) == 0 || !c.isQtOfCall(call.Args[0]))
-			ts = append(ts, assignTarget{col: col, sub: sub, cond: cond})
+			ts = append(ts, assignTarget{col: col, display: display, sub: sub, cond: cond})
 		default:
 			all = false
 		}
@@ -272,12 +292,21 @@ func unwrapSubscript(e ast.Expr) (ast.Expr, bool) {
 	}
 }
 
-// assignCol reduces an assignment target to its column expression: the base
-// column of a subscript chain (Users.Tags.At(1), Users.Tags.Slice(1, 2)), and
-// whether it is subscripted.
-func assignCol(e ast.Expr) (string, bool) {
+// assignCol reduces an assignment target to a canonical column key (handling
+// table copies/aliases consistently), its display string, and whether it is subscripted.
+func (c *checker) assignCol(e ast.Expr) (key, display string, sub bool) {
 	base, sub := unwrapSubscript(e)
-	return types.ExprString(base), sub
+	display = types.ExprString(base)
+	if sel := c.resolveColSel(base, 0); sel != nil && c.isFieldSel(sel) {
+		if tv := c.tableVar(sel.X); tv != nil {
+			pkg := ""
+			if tv.Pkg() != nil {
+				pkg = tv.Pkg().Path() + "."
+			}
+			return pkg + tv.Name() + "." + sel.Sel.Name, display, sub
+		}
+	}
+	return display, display, sub
 }
 
 // firstAssignConflict is PostgreSQL's "multiple assignments to same column":
@@ -295,12 +324,12 @@ func firstAssignConflict(ts []assignTarget) string {
 		s := seen[t.col]
 		if t.sub {
 			if s.whole {
-				return t.col
+				return t.display
 			}
 			s.sub = true
 		} else {
 			if s.whole || s.sub {
-				return t.col
+				return t.display
 			}
 			s.whole = true
 		}
@@ -316,7 +345,7 @@ func firstAssignConflict(ts []assignTarget) string {
 func firstSubscript(ts []assignTarget) string {
 	for _, t := range ts {
 		if t.sub && !t.cond {
-			return t.col
+			return t.display
 		}
 	}
 	return ""
@@ -368,6 +397,31 @@ func (c *checker) outWidth(e ast.Expr) (int, bool) {
 	return c.outWidthDepth(e, 0)
 }
 
+var setOpNames = map[string]bool{
+	"Union": true, "UnionAll": true,
+	"Intersect": true, "IntersectAll": true,
+	"Except": true, "ExceptAll": true,
+}
+
+func (c *checker) setOpOperands(call *ast.CallExpr, fn *types.Func) (op string, left, right ast.Expr, ok bool) {
+	if fn == nil || !setOpNames[fn.Name()] {
+		return "", nil, nil, false
+	}
+	sig, _ := fn.Type().(*types.Signature)
+	if sig == nil {
+		return "", nil, nil, false
+	}
+	if sig.Recv() == nil && isFunc(fn, fn.Name()) && len(call.Args) == 2 && !spread(call) {
+		return fn.Name(), call.Args[0], call.Args[1], true
+	}
+	if sig.Recv() != nil && len(call.Args) == 1 && !spread(call) {
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+			return fn.Name(), sel.X, call.Args[0], true
+		}
+	}
+	return "", nil, nil, false
+}
+
 func (c *checker) outWidthDepth(e ast.Expr, depth int) (int, bool) {
 	if depth > 4 || e == nil {
 		return 0, false
@@ -378,6 +432,9 @@ func (c *checker) outWidthDepth(e ast.Expr, depth int) (int, bool) {
 	}
 	if qc.kind == "Select" && qc.root != nil {
 		if spread(qc.root) {
+			if items, ok := c.resolveColsFactItems(qc.root, qc.links); ok {
+				return len(items), true
+			}
 			if args, ok := c.resolveColsSelect(qc.root); ok {
 				return len(args), true
 			}
@@ -385,19 +442,114 @@ func (c *checker) outWidthDepth(e ast.Expr, depth int) (int, bool) {
 		}
 		return len(qc.root.Args), true
 	}
+	if id := identOf(e); id != nil {
+		if obj := c.pass.TypesInfo.Uses[id]; obj != nil && obj.Pkg() != nil && obj.Pkg() != c.pass.Pkg {
+			var sf SelectFact
+			if c.pass.ImportObjectFact(obj, &sf) {
+				return len(sf.Items), true
+			}
+			var qf QueryFact
+			if c.pass.ImportObjectFact(obj, &qf) && len(qf.Items) > 0 {
+				return len(qf.Items), true
+			}
+		}
+	}
 	call, ok := ast.Unparen(e).(*ast.CallExpr)
 	if !ok {
 		return 0, false
 	}
 	root, _ := chain(call)
 	fn := c.callee(root)
-	switch {
-	case isFunc(fn, "Union"), isFunc(fn, "Intersect"), isFunc(fn, "Except"):
-		if len(root.Args) == 2 && !spread(root) {
-			return c.outWidthDepth(root.Args[0], depth+1)
+	if _, left, _, ok := c.setOpOperands(root, fn); ok {
+		return c.outWidthDepth(left, depth+1)
+	}
+	if fn == nil {
+		if hf := c.anyCallee(root); hf != nil && hf.Pkg() != c.pass.Pkg {
+			var sf SelectFact
+			if c.pass.ImportObjectFact(hf.Origin(), &sf) {
+				return len(sf.Items), true
+			}
+			var qf QueryFact
+			if c.pass.ImportObjectFact(hf.Origin(), &qf) && len(qf.Items) > 0 {
+				return len(qf.Items), true
+			}
 		}
 	}
 	return 0, false
+}
+
+func (c *checker) exactOutName(e ast.Expr) (string, bool) {
+	return c.exactOutNameDepth(e, 0)
+}
+
+func (c *checker) exactOutNameDepth(e ast.Expr, depth int) (string, bool) {
+	if depth > 4 || e == nil {
+		return "", false
+	}
+	e = ast.Unparen(e)
+	if sel := c.resolveColSel(e, 0); sel != nil {
+		if v := c.tableVar(sel.X); v != nil {
+			if n, ok := types.Unalias(v.Type()).(*types.Named); ok {
+				var tf TableFact
+				if c.pass.ImportObjectFact(n.Obj(), &tf) {
+					if col := tf.Cols[sel.Sel.Name]; col != "" {
+						return col, true
+					}
+				}
+			}
+		}
+	}
+	switch x := e.(type) {
+	case *ast.Ident:
+		if v, ok := c.pass.TypesInfo.Uses[x].(*types.Var); ok {
+			init := c.singleInit(v)
+			if init == nil && !c.selReassigned(v) {
+				init = c.pkgVarInit(v)
+			}
+			if init != nil {
+				return c.exactOutNameDepth(init, depth+1)
+			}
+		}
+	case *ast.CallExpr:
+		if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "As" && len(x.Args) == 1 && c.callee(x) != nil {
+			return c.constString(x.Args[0])
+		}
+		if fn := c.callee(x); fn != nil {
+			if isFunc(fn, "NewField") && len(x.Args) == 1 {
+				return c.constString(x.Args[0])
+			}
+			if (isFunc(fn, "Ref") || isFunc(fn, "RefNum") || isFunc(fn, "RefText") || isFunc(fn, "RefTime") || isFunc(fn, "RefDate") || isFunc(fn, "RefBool")) && len(x.Args) == 2 {
+				return c.exactOutNameDepth(x.Args[1], depth+1)
+			}
+			t := c.exprType(x)
+			if isNamed(t, "Expr") || isNamed(t, "AggExpr") || isNamed(t, "BoolExpr") || isNamed(t, "WinExpr") {
+				return "", true
+			}
+		}
+	}
+	return "", false
+}
+
+func (c *checker) singleSelectOutName(qExpr ast.Expr) (string, bool) {
+	qc := c.resolveQueryExpr(qExpr, 0)
+	if qc.kind == "SelectExists" {
+		return "exists", true
+	}
+	if qc.kind != "Select" || qc.root == nil {
+		return "", false
+	}
+	args := qc.root.Args
+	if spread(qc.root) {
+		var ok bool
+		args, ok = c.resolveColsSelect(qc.root)
+		if !ok {
+			return "", false
+		}
+	}
+	if len(args) != 1 {
+		return "", false
+	}
+	return c.exactOutName(args[0])
 }
 
 var joinMethods = map[string]bool{
@@ -412,6 +564,19 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 		root, links := chain(call)
 		fn := c.callee(root)
 		switch {
+		case isFunc(fn, "DeclareCursor"):
+			if hasLink(links, "Scroll", "WithHold") && len(root.Args) >= 2 {
+				qcArg := c.resolveQueryExpr(root.Args[1], 0)
+				for _, l := range qcArg.links {
+					if kw, ok := lockClause[l.name]; ok {
+						c.report(l.call, "V028", kw+" is not allowed in a SCROLL or WITH HOLD cursor")
+					}
+				}
+			}
+		case isFunc(fn, "CountAll"):
+			for _, l := range append(findLinks(links, "Distinct"), findLinks(links, "OrderBy")...) {
+				c.report(l.call, "V013", "count(*) does not support "+l.name)
+			}
 		case isFunc(fn, "Case"):
 			c.shapeCase(root, links)
 		case isFunc(fn, "NewCTE"):
@@ -424,15 +589,6 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 		case isFunc(fn, "JSONArray"), isFunc(fn, "JSONArrayFrom"):
 			if l := findLinks(links, "OrderBy"); len(l) > 0 {
 				c.report(l[0].call, "V013", "OrderBy applies to JSONArrayAgg only, not "+fn.Name())
-			}
-		case isFunc(fn, "Union"), isFunc(fn, "UnionAll"), isFunc(fn, "Intersect"), isFunc(fn, "IntersectAll"), isFunc(fn, "Except"), isFunc(fn, "ExceptAll"):
-			for _, a := range root.Args {
-				qcArg := c.resolveQueryExpr(a, 0)
-				for _, l := range qcArg.links {
-					if kw, ok := lockClause[l.name]; ok {
-						c.report(l.call, "V028", kw+" is not allowed with a set operation: the server rejects it; lock the rows with a query of their own, or select from a locked subquery")
-					}
-				}
 			}
 		}
 		return
@@ -469,19 +625,34 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 // Limit with FetchFirst and Distinct with DistinctOn contradict each other
 // however the head of the chain was built.
 func (c *checker) shapeSelectLinksOnly(links []link) {
-	if hasLink(links, "Distinct") {
+	if dLs := findLinks(links, "Distinct"); len(dLs) > 0 {
 		for _, l := range findLinks(links, "DistinctOn") {
 			if spread(l.call) {
 				continue
 			}
 			if !noArgs(l.call) {
-				c.report(l.call, "V013", "Distinct and DistinctOn cannot be combined: DistinctOn already deduplicates")
+				dCall := dLs[0].call
+				rel := []analysis.RelatedInformation{{Pos: dCall.Pos(), End: dCall.End(), Message: "Distinct called here"}}
+				var fixes []analysis.SuggestedFix
+				if len(dLs) == 1 && sameInlineChain(dCall, l.call) {
+					if sel, ok := ast.Unparen(dCall.Fun).(*ast.SelectorExpr); ok {
+						fixes = []analysis.SuggestedFix{{
+							Message: "remove redundant Distinct()",
+							TextEdits: []analysis.TextEdit{{
+								Pos: sel.X.End(),
+								End: dCall.End(),
+							}},
+						}}
+					}
+				}
+				c.reportRich(l.call, "V013", "Distinct and DistinctOn cannot be combined: DistinctOn already deduplicates", rel, fixes)
 				break
 			}
 		}
 	}
 	if lim, fetch := findLinks(links, "Limit"), findLinks(links, "FetchFirst"); len(lim) > 0 && len(fetch) > 0 {
-		c.report(fetch[0].call, "V013", "Limit and FetchFirst cannot be combined: use one of them")
+		c.reportRich(fetch[0].call, "V013", "Limit and FetchFirst cannot be combined: use one of them",
+			[]analysis.RelatedInformation{{Pos: lim[0].call.Pos(), End: lim[0].call.End(), Message: "Limit called here"}}, nil)
 	}
 	for _, l := range links {
 		if l.name != "Using" || spread(l.call) {
@@ -491,8 +662,8 @@ func (c *checker) shapeSelectLinksOnly(links []link) {
 			c.report(l.call, "V012", "Using needs at least one column name")
 			continue
 		}
-		seen := make(map[string]bool, len(l.call.Args))
-		for _, a := range l.call.Args {
+		seen := make(map[string]ast.Expr, len(l.call.Args))
+		for i, a := range l.call.Args {
 			bl, ok := ast.Unparen(a).(*ast.BasicLit)
 			if !ok || bl.Kind != token.STRING {
 				continue
@@ -505,11 +676,22 @@ func (c *checker) shapeSelectLinksOnly(links []link) {
 				c.report(a, "V012", "Using column name cannot be empty")
 				continue
 			}
-			if seen[col] {
-				c.report(a, "V013", "column "+col+" is listed twice in Using")
+			if prev, dup := seen[col]; dup {
+				rel := []analysis.RelatedInformation{{Pos: prev.Pos(), End: prev.End(), Message: "first occurrence of " + strconv.Quote(col)}}
+				var fixes []analysis.SuggestedFix
+				if i > 0 {
+					fixes = []analysis.SuggestedFix{{
+						Message: "remove duplicate column " + strconv.Quote(col),
+						TextEdits: []analysis.TextEdit{{
+							Pos: l.call.Args[i-1].End(),
+							End: a.End(),
+						}},
+					}}
+				}
+				c.reportRich(a, "V013", "column "+col+" is listed twice in Using", rel, fixes)
 				continue
 			}
-			seen[col] = true
+			seen[col] = a
 		}
 	}
 }
@@ -519,6 +701,17 @@ func (c *checker) shapeSelect(root *ast.CallExpr, links []link, complete bool, s
 		c.report(root, "V012", "Select with no item: SELECT needs at least one column or expression")
 	}
 	c.shapeSelectLinksOnly(links)
+	if complete && hasLink(links, "Of", "NoWait", "SkipLocked") &&
+		!hasLink(links, "ForUpdate", "ForNoKeyUpdate", "ForShare", "ForKeyShare") {
+		l := findLinks(links, "Of")
+		if len(l) == 0 {
+			l = findLinks(links, "NoWait")
+		}
+		if len(l) == 0 {
+			l = findLinks(links, "SkipLocked")
+		}
+		c.report(l[0].call, "V012", l[0].name+" needs a row-locking clause (ForUpdate, ForNoKeyUpdate, ForShare or ForKeyShare)")
+	}
 	if complete && hasLink(links, "WithTies") && !(hasLink(links, "FetchFirst") && hasLink(links, "OrderBy")) {
 		c.report(findLinks(links, "WithTies")[0].call, "V013", "WithTies needs FetchFirst and OrderBy in the same query")
 	}
@@ -573,8 +766,8 @@ var lockClause = map[string]string{
 
 // lockConflicts is V028: PostgreSQL refuses a row-locking clause on a query
 // that does not return rows of a table one to one: DISTINCT, GROUP BY, HAVING,
-// aggregates and window functions in the select list. Both parts are visible in
-// the chain, so it is reported wherever it is written.
+// aggregates, window functions, set operations, or locking the nullable side
+// of an outer join.
 func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 	var lock link
 	for _, l := range links {
@@ -585,6 +778,46 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 	}
 	if lock.call == nil {
 		return
+	}
+	outer := c.outerTables(links)
+	if len(outer) > 0 {
+		ofs := findLinks(links, "Of")
+		if len(ofs) == 0 {
+			c.report(lock.call, "V028", lockClause[lock.name]+" cannot be applied to the nullable side of an outer join: specify .Of(...) with only non-nullable tables")
+		} else {
+			for _, of := range ofs {
+				for _, a := range of.call.Args {
+					if tv := c.tableVar(a); tv != nil && outer[tv] {
+						c.report(a, "V028", lockClause[lock.name]+" OF cannot target "+types.ExprString(ast.Unparen(a))+" on the nullable side of an outer join")
+					}
+				}
+			}
+		}
+	}
+	hasExprAggOrWin := func(args []ast.Expr) string {
+		found := ""
+		for _, a := range args {
+			c.walkOuter(a, func(n ast.Node) {
+				if found != "" {
+					return
+				}
+				e, ok := n.(ast.Expr)
+				if !ok {
+					return
+				}
+				if c.hasWindowMethod(e) || isNamed(c.exprType(e), "WinExpr") {
+					found = "window functions"
+					return
+				}
+				if ce, ok := e.(*ast.CallExpr); ok && c.isAggregateExpr(ce) {
+					found = "aggregate functions"
+				}
+			})
+			if found != "" {
+				return found
+			}
+		}
+		return ""
 	}
 	with := ""
 	switch {
@@ -597,35 +830,14 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 	case hasLink(links, "Having"):
 		with = "HAVING clause"
 	case !spread(root):
-		for _, a := range root.Args {
-			switch {
-			case c.hasWindowMethod(a):
-				with = "window functions"
-			case c.isAggregateExpr(a):
-				with = "aggregate functions"
-			}
-			if with != "" {
-				break
-			}
-		}
+		with = hasExprAggOrWin(root.Args)
 	}
 	if with == "" {
 		for _, l := range findLinks(links, "OrderBy") {
 			if spread(l.call) {
 				continue
 			}
-			for _, a := range l.call.Args {
-				switch {
-				case c.hasWindowMethod(a):
-					with = "window functions"
-				case c.isAggregateExpr(a):
-					with = "aggregate functions"
-				}
-				if with != "" {
-					break
-				}
-			}
-			if with != "" {
+			if with = hasExprAggOrWin(l.call.Args); with != "" {
 				break
 			}
 		}
@@ -636,6 +848,106 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 }
 
 var orderSuffix = map[string]bool{"Asc": true, "Desc": true, "NullsFirst": true, "NullsLast": true}
+
+var nonDeterministicFuncs = map[string]bool{
+	"Random": true, "RandomNormal": true, "GenRandomUUID": true, "UUIDv4": true, "UUIDv7": true,
+	"ClockTimestamp": true, "StatementTimestamp": true, "TimeOfDay": true,
+	"NextVal": true, "CurrVal": true, "SetVal": true,
+}
+
+// canonicalExprKey produces a structural key for comparing expressions between
+// SELECT / DISTINCT ON / GROUP BY and ORDER BY. Returns ("", false) whenever
+// an expression contains an unresolvable or non-deterministic component.
+func (c *checker) canonicalExprKey(e ast.Expr) (string, bool) {
+	return c.canonicalExprKeyDepth(e, 0)
+}
+
+func (c *checker) canonicalExprKeyDepth(e ast.Expr, depth int) (string, bool) {
+	if depth > 8 || e == nil {
+		return "", false
+	}
+	for {
+		e = ast.Unparen(e)
+		call, ok := e.(*ast.CallExpr)
+		if !ok {
+			break
+		}
+		sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok || !(orderSuffix[sel.Sel.Name] || sel.Sel.Name == "As") {
+			break
+		}
+		e = sel.X
+	}
+	if sel := c.resolveColSel(e, 0); sel != nil && c.isColumn(sel) {
+		if t := c.tableVar(sel.X); t != nil {
+			pkg := ""
+			if t.Pkg() != nil {
+				pkg = t.Pkg().Path() + "."
+			}
+			return "col:" + pkg + t.Name() + "." + sel.Sel.Name, true
+		}
+	}
+	if call, ok := e.(*ast.CallExpr); ok {
+		fn := c.anyCallee(call)
+		if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == qlxPath {
+			if isFunc(fn, "Ref") || isFunc(fn, "RefNum") || isFunc(fn, "RefText") ||
+				isFunc(fn, "RefTime") || isFunc(fn, "RefDate") || isFunc(fn, "RefBool") {
+				if len(call.Args) == 2 {
+					srcKey, srcOK := c.sourceCanonKey(call.Args[0])
+					colName, colOK := c.exactOutName(call.Args[1])
+					if srcOK && colOK && colName != "" {
+						return "ref:" + srcKey + "." + colName, true
+					}
+				}
+				return "", false
+			}
+		}
+		if fn == nil || call.Ellipsis.IsValid() || nonDeterministicFuncs[fn.Name()] {
+			return "", false
+		}
+		var b strings.Builder
+		b.WriteString("call:")
+		if fn.Pkg() != nil {
+			b.WriteString(fn.Pkg().Path())
+			b.WriteByte('.')
+		}
+		b.WriteString(fn.Name())
+		b.WriteByte('(')
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+			if sig, _ := fn.Type().(*types.Signature); sig != nil && sig.Recv() != nil {
+				rk, ok := c.canonicalExprKeyDepth(sel.X, depth+1)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(rk)
+				b.WriteByte(';')
+			}
+		}
+		for i, arg := range call.Args {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			ak, ok := c.canonicalExprKeyDepth(arg, depth+1)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(ak)
+		}
+		b.WriteByte(')')
+		return b.String(), true
+	}
+	if tv, ok := c.pass.TypesInfo.Types[e]; ok && tv.Value != nil {
+		return "const:" + tv.Type.String() + ":" + tv.Value.ExactString(), true
+	}
+	return "", false
+}
+
+func (c *checker) sourceCanonKey(e ast.Expr) (string, bool) {
+	if obj := c.varObj(ast.Unparen(e)); obj != nil && !c.selReassigned(obj) {
+		return "var:" + obj.Name(), true
+	}
+	return "", false
+}
 
 // plainColumn resolves `Users.Email`, `Users.Email.As("e")` or
 // `Users.Email.Desc().NullsFirst()` to the table variable and column it names.
@@ -664,7 +976,8 @@ func (c *checker) plainColumn(e ast.Expr) (types.Object, string, bool) {
 
 // distinctOrder is V029: SELECT DISTINCT needs its ORDER BY expressions in the
 // select list, and DISTINCT ON needs them to start with the DISTINCT ON
-// expressions. Only plain columns are compared; anything else is unknown.
+// expressions. Compares plain columns, Ref*, column vars, ColList and
+// canonical expressions.
 func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 	var order []ast.Expr
 	for _, l := range links {
@@ -675,24 +988,28 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 			order = append(order, l.call.Args...)
 		}
 	}
-	if len(order) == 0 || spread(root) {
+	if len(order) == 0 {
 		return
 	}
-	type key struct {
-		t types.Object
-		n string
+	selArgs := root.Args
+	if spread(root) {
+		resolved, ok := c.resolveColsSelect(root)
+		if !ok {
+			return
+		}
+		selArgs = resolved
 	}
 	if d := findLinks(links, "Distinct"); len(d) > 0 && !hasLink(links, "DistinctOn") {
-		in := map[key]bool{}
-		for _, a := range root.Args {
-			t, n, ok := c.plainColumn(a)
+		in := map[string]bool{}
+		for _, a := range selArgs {
+			k, ok := c.canonicalExprKey(a)
 			if !ok {
-				return // an expression or a whole table: the list is not fully known
+				return // unknown or whole-table expression: the list is not fully known
 			}
-			in[key{t, n}] = true
+			in[k] = true
 		}
 		for _, o := range order {
-			if t, n, ok := c.plainColumn(o); ok && !in[key{t, n}] {
+			if k, ok := c.canonicalExprKey(o); ok && !in[k] {
 				c.report(o, "V029", "SELECT DISTINCT needs its ORDER BY expressions in the select list, and "+types.ExprString(ast.Unparen(o))+" is not selected: select it, or order in an outer query")
 			}
 		}
@@ -707,14 +1024,14 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 		// PostgreSQL compares DISTINCT ON with the leading ORDER BY
 		// expressions position by position, not as a set:
 		// DISTINCT ON (a, b) ORDER BY b, a is rejected by the server.
-		var want []key
+		var want []string
 		for _, l := range on {
 			for _, a := range l.call.Args {
-				t, n, ok := c.plainColumn(a)
+				k, ok := c.canonicalExprKey(a)
 				if !ok {
 					return
 				}
-				want = append(want, key{t, n})
+				want = append(want, k)
 			}
 		}
 		if len(order) < len(want) {
@@ -722,17 +1039,27 @@ func (c *checker) distinctOrder(root *ast.CallExpr, links []link) {
 			return
 		}
 		for i := range want {
-			if t, n, ok := c.plainColumn(order[i]); ok && (t != want[i].t || n != want[i].n) {
+			if k, ok := c.canonicalExprKey(order[i]); ok && k != want[i] {
 				c.report(order[i], "V029", "DISTINCT ON expressions must match the leading ORDER BY expressions in order, and ORDER BY term "+types.ExprString(ast.Unparen(order[i]))+" is not the DISTINCT ON expression at this position")
 			}
 		}
 	}
 }
 
-// V016: FOR UPDATE OF t where t is not one of the query's tables.
+// V016 / V028: FOR UPDATE OF t where t is not one of the query's tables or is a CTE/VALUES/TableFunc.
 func (c *checker) lockScope(links []link, stack []ast.Node) {
 	ofs := findLinks(links, "Of")
-	if len(ofs) == 0 || c.insideQLXCall(stack) || !hasLink(links, "From") {
+	if len(ofs) == 0 {
+		return
+	}
+	for _, l := range ofs {
+		for _, a := range l.call.Args {
+			if t := c.exprType(a); isNamed(t, "CTE") || isNamed(t, "ValuesTable") || isNamed(t, "TableFunc") || isNamed(t, "Derived") {
+				c.report(a, "V028", "Of("+types.ExprString(a)+"): FOR UPDATE OF cannot lock a CTE, VALUES, subquery or table function")
+			}
+		}
+	}
+	if c.insideQLXCall(stack) || !hasLink(links, "From") {
 		return
 	}
 	tables := map[types.Object]bool{}
@@ -777,34 +1104,180 @@ func (c *checker) lockScope(links []link, stack []ast.Node) {
 	}
 }
 
-// V014: a column is selected next to a GroupBy that never mentions its table.
-// Render accepts a column of a table whose primary key is grouped, so only the
-// case where no column of that table is grouped at all is reported.
+func (c *checker) tableFactOf(v types.Object) *TableFact {
+	if v == nil || v.Type() == nil {
+		return nil
+	}
+	n, ok := types.Unalias(v.Type()).(*types.Named)
+	if !ok {
+		return nil
+	}
+	var tf TableFact
+	if !c.pass.ImportObjectFact(n.Obj(), &tf) {
+		return nil
+	}
+	return &tf
+}
+
+// V014: a column used outside an aggregate in SELECT/HAVING/ORDER BY/DISTINCT ON
+// must appear in GROUP BY or belong to a table whose entire primary key is grouped.
 func (c *checker) groupCoverage(root *ast.CallExpr, links []link) {
 	gbs := findLinks(links, "GroupBy")
-	if len(gbs) == 0 {
+	if len(gbs) == 0 || hasLink(links, "GroupByAll") {
 		return
 	}
-	grouped := map[types.Object]bool{}
+	grouped := map[types.Object]map[string]bool{}
+	groupedExprs := map[string]bool{}
 	for _, l := range gbs {
 		if spread(l.call) {
 			return
 		}
 		for _, a := range l.call.Args {
-			sel, ok := ast.Unparen(a).(*ast.SelectorExpr)
-			if !ok || !c.isColumn(sel) {
-				return // expression, rollup or grouping sets: do not guess
+			if ca, ok := ast.Unparen(a).(*ast.CallExpr); ok {
+				if fn := c.callee(ca); isFunc(fn, "Rollup") || isFunc(fn, "Cube") || isFunc(fn, "GroupingSets") {
+					return
+				}
 			}
-			grouped[c.tableVar(sel.X)] = true
+			if sel := c.resolveColSel(a, 0); sel != nil && c.isColumn(sel) {
+				tv := c.tableVar(sel.X)
+				tf := c.tableFactOf(tv)
+				col := strings.ToLower(sel.Sel.Name)
+				if tf != nil && tf.Cols[sel.Sel.Name] != "" {
+					col = tf.Cols[sel.Sel.Name]
+				}
+				if grouped[tv] == nil {
+					grouped[tv] = map[string]bool{}
+				}
+				grouped[tv][col] = true
+				continue
+			}
+			if k, ok := c.canonicalExprKey(a); ok {
+				groupedExprs[k] = true
+				continue
+			}
+			return // unknown expression: do not guess
 		}
 	}
-	for _, a := range root.Args {
-		sel, ok := unwrapAs(a).(*ast.SelectorExpr)
-		if !ok || !c.isColumn(sel) {
+	pkCovered := map[types.Object]bool{}
+	for tv, cols := range grouped {
+		tf := c.tableFactOf(tv)
+		if tf == nil || len(tf.PK) == 0 {
 			continue
 		}
-		if v := c.tableVar(sel.X); !grouped[v] && c.hasPK(v) {
-			c.report(sel, "V014", "column "+types.ExprString(sel)+" is selected but GroupBy lists no column of "+v.Name()+": group by it or use an aggregate")
+		ok := true
+		for _, pk := range tf.PK {
+			if !cols[pk] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			pkCovered[tv] = true
+		}
+	}
+
+	checkExpr := func(rootArg ast.Expr, clause string) {
+		var walk func(n ast.Node)
+		walk = func(n ast.Node) {
+			if n == nil {
+				return
+			}
+			switch x := n.(type) {
+			case *ast.FuncLit:
+				return
+			case *ast.ParenExpr:
+				walk(x.X)
+				return
+			case *ast.CallExpr:
+				if isScopeKind(c.resolveQueryChain(x).kind) {
+					return
+				}
+				if !c.hasWindowMethod(x) && c.isAggregateExpr(x) {
+					return
+				}
+				if k, ok := c.canonicalExprKey(x); ok && groupedExprs[k] {
+					return
+				}
+				if sel := c.resolveColSel(x, 0); sel != nil && c.isColumn(sel) {
+					n = sel
+					goto checkSel
+				}
+				if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
+					walk(sel.X)
+				} else {
+					walk(x.Fun)
+				}
+				for _, a := range x.Args {
+					walk(a)
+				}
+				return
+			case *ast.SelectorExpr:
+				goto checkSel
+			case *ast.Ident:
+				if sel := c.resolveColSel(x, 0); sel != nil && c.isColumn(sel) {
+					n = sel
+					goto checkSel
+				}
+				return
+			}
+			ast.Inspect(n, func(sub ast.Node) bool {
+				if sub == nil || sub == n {
+					return sub == n
+				}
+				walk(sub)
+				return false
+			})
+			return
+
+		checkSel:
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok || !c.isColumn(sel) {
+				return
+			}
+			tv := c.tableVar(sel.X)
+			tf := c.tableFactOf(tv)
+			if tf == nil || len(tf.PK) == 0 {
+				return
+			}
+			sqlCol := tf.Cols[sel.Sel.Name]
+			if sqlCol == "" {
+				sqlCol = strings.ToLower(sel.Sel.Name)
+			}
+			if !pkCovered[tv] && !grouped[tv][sqlCol] {
+				c.report(sel, "V014", "column "+types.ExprString(sel)+" in "+clause+" must appear in GROUP BY or be used in an aggregate")
+			}
+		}
+		walk(rootArg)
+	}
+
+	selArgs := root.Args
+	if spread(root) {
+		if resolved, ok := c.resolveColsSelect(root); ok {
+			selArgs = resolved
+		} else {
+			selArgs = nil
+		}
+	}
+	for _, a := range selArgs {
+		checkExpr(a, "SELECT")
+	}
+	for _, l := range findLinks(links, "Having") {
+		for _, a := range l.call.Args {
+			checkExpr(a, "HAVING")
+		}
+	}
+	for _, l := range findLinks(links, "OrderBy") {
+		if !spread(l.call) {
+			for _, a := range l.call.Args {
+				checkExpr(a, "ORDER BY")
+			}
+		}
+	}
+	for _, l := range findLinks(links, "DistinctOn") {
+		if !spread(l.call) {
+			for _, a := range l.call.Args {
+				checkExpr(a, "DISTINCT ON")
+			}
 		}
 	}
 }
@@ -854,6 +1327,77 @@ func (c *checker) shapeUpdate(root *ast.CallExpr, links []link, complete bool) {
 			c.report(at, "V013", "column "+d+" is assigned twice in this UPDATE")
 		}
 	}
+}
+
+func sameInlineChain(a, b *ast.CallExpr) bool {
+	contains := func(outer, target *ast.CallExpr) bool {
+		cur := outer
+		for cur != nil {
+			if cur == target {
+				return true
+			}
+			sel, ok := ast.Unparen(cur.Fun).(*ast.SelectorExpr)
+			if !ok {
+				return false
+			}
+			next, ok := ast.Unparen(sel.X).(*ast.CallExpr)
+			if !ok {
+				return false
+			}
+			cur = next
+		}
+		return false
+	}
+	return contains(a, b) || contains(b, a)
+}
+
+func (c *checker) toIfToDefaultFixes(args []ast.Expr) []analysis.SuggestedFix {
+	var edits []analysis.TextEdit
+	for _, a := range args {
+		ac, ok := ast.Unparen(a).(*ast.CallExpr)
+		if !ok || c.callee(ac) == nil {
+			continue
+		}
+		sel, ok := ast.Unparen(ac.Fun).(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "ToIf" {
+			continue
+		}
+		if len(ac.Args) > 0 && c.isQtOfCall(ac.Args[0]) {
+			continue
+		}
+		fld := c.resolveColSel(sel.X, 0)
+		if fld == nil || !c.isFieldSel(fld) {
+			return nil
+		}
+		tv := c.tableVar(fld.X)
+		if tv == nil {
+			return nil
+		}
+		named, ok := types.Unalias(tv.Type()).(*types.Named)
+		if !ok {
+			return nil
+		}
+		var tf TableFact
+		if !c.pass.ImportObjectFact(named.Obj(), &tf) {
+			return nil
+		}
+		col := tf.Cols[fld.Sel.Name]
+		if col == "" || slices.Contains(tf.Required, col) {
+			return nil
+		}
+		edits = append(edits, analysis.TextEdit{
+			Pos:     sel.Sel.Pos(),
+			End:     sel.Sel.End(),
+			NewText: []byte("ToOrDefault"),
+		})
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	return []analysis.SuggestedFix{{
+		Message:   "replace ToIf with ToOrDefault",
+		TextEdits: edits,
+	}}
 }
 
 // hasAssign reports whether any argument is a call of the named assignment
@@ -958,14 +1502,53 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			} else {
 				rowKeysKnown = false
 			}
+		case "Chunks":
+			if len(l.call.Args) == 0 {
+				continue
+			}
+			if _, isLit := ast.Unparen(l.call.Args[0]).(*ast.CompositeLit); !isLit {
+				rowKeysKnown = false
+				continue
+			}
+			valsKnown := true
+			var valsKeys [][]string
+			for _, a := range chunkElems(l.call.Args[0]) {
+				rv, ok := c.rowValuesCall(a, 0)
+				if !ok {
+					valsKnown = false
+					break
+				}
+				k, all := c.assignTargets(rv.Args)
+				if !all || spread(rv) {
+					valsKnown = false
+					break
+				}
+				var ucols []string
+				for _, t := range k {
+					if !t.cond {
+						ucols = append(ucols, t.col)
+					}
+				}
+				valsKeys = append(valsKeys, ucols)
+			}
+			if valsKnown {
+				rowKeys = append(rowKeys, valsKeys...)
+			} else {
+				rowKeysKnown = false
+			}
 		}
 	}
 	defaults := hasLink(links, "DefaultValues")
 	fq := findLinks(links, "FromQuery")
 	chunks := findLinks(links, "Chunks")
+	cols := findLinks(links, "Columns")
 	switch {
 	case len(chunks) > 0 && (rows || defaults || len(fq) > 0):
 		c.report(chunks[0].call, "V013", "Chunks needs an insert without rows, source or DEFAULT VALUES")
+	case len(cols) > 0 && len(fq) == 0 && (rows || defaults || len(chunks) > 0):
+		c.report(cols[0].call, "V013", "Columns only applies to INSERT ... SELECT (FromQuery)")
+	case complete && len(cols) > 0 && len(fq) == 0:
+		c.report(cols[0].call, "V013", "Columns requires FromQuery")
 	case complete && !rows && !defaults && len(fq) == 0 && len(chunks) == 0:
 		c.report(root, "V012", "INSERT has no row: call Row, Values, DefaultValues or FromQuery")
 	case len(fq) > 0 && (rows || defaults):
@@ -976,7 +1559,8 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 	if len(rowKeys) > 1 {
 		for _, l := range findLinks(links, "Row") {
 			if c.hasAssign(l.call.Args, "ToIf") {
-				c.report(l.call, "V013", "ToIf can leave a column out of one row and not of another, and rows of one INSERT must assign the same columns: use ToOrDefault")
+				c.reportRich(l.call, "V013", "ToIf can leave a column out of one row and not of another, and rows of one INSERT must assign the same columns: use ToOrDefault",
+					nil, c.toIfToDefaultFixes(l.call.Args))
 				break
 			}
 		}
@@ -989,16 +1573,35 @@ func (c *checker) shapeInsert(root *ast.CallExpr, links []link, complete bool) {
 			}
 		}
 	}
-	if len(fq) > 0 {
-		cols := findLinks(links, "Columns")
-		if complete && len(cols) == 0 {
-			c.report(fq[0].call, "V012", "INSERT ... SELECT needs Columns naming the target columns")
-		}
-		if len(cols) == 1 && !spread(cols[0].call) && len(fq[0].call.Args) == 1 {
-			if n, ok := c.outWidth(fq[0].call.Args[0]); ok && n != len(cols[0].call.Args) {
-				c.report(fq[0].call, "V013", "INSERT names "+strconv.Itoa(len(cols[0].call.Args))+" columns but the query produces "+strconv.Itoa(n))
+	if len(cols) > 0 {
+		seenCols := map[string]ast.Expr{}
+		totalCols := 0
+		colsKnown := true
+		for _, cl := range cols {
+			if spread(cl.call) {
+				colsKnown = false
+				continue
+			}
+			totalCols += len(cl.call.Args)
+			for _, a := range cl.call.Args {
+				if sel := c.resolveColSel(a, 0); sel != nil && c.isFieldSel(sel) {
+					key, display, _ := c.assignCol(sel)
+					if prev, dup := seenCols[key]; dup {
+						c.reportRich(a, "V013", "column "+display+" is listed twice in Columns",
+							[]analysis.RelatedInformation{{Pos: prev.Pos(), End: prev.End(), Message: "first occurrence"}}, nil)
+					} else {
+						seenCols[key] = a
+					}
+				}
 			}
 		}
+		if len(fq) > 0 && colsKnown && len(fq[0].call.Args) == 1 {
+			if n, ok := c.outWidth(fq[0].call.Args[0]); ok && n != totalCols {
+				c.report(fq[0].call, "V013", "INSERT names "+strconv.Itoa(totalCols)+" columns but the query produces "+strconv.Itoa(n))
+			}
+		}
+	} else if len(fq) > 0 && complete {
+		c.report(fq[0].call, "V012", "INSERT ... SELECT needs Columns naming the target columns")
 	}
 	c.shapeInsertLinksOnly(links, complete)
 }
@@ -1162,20 +1765,49 @@ func (c *checker) shapeCall(call *ast.CallExpr, stack []ast.Node) {
 		}
 		singleInsert := u.insertMaxRows == 1 && !u.inSetPatch && !u.outside
 		if !inSetPatch && !singleInsert && c.hasAssign(call.Args, "ToIf") {
-			c.report(call, "V013", "ToIf can leave a column out of one row and not of another, and rows of one INSERT must assign the same columns: use ToOrDefault")
+			c.reportRich(call, "V013", "ToIf can leave a column out of one row and not of another, and rows of one INSERT must assign the same columns: use ToOrDefault",
+				nil, c.toIfToDefaultFixes(call.Args))
 		}
-	case isFunc(fn, "Union"), isFunc(fn, "Intersect"), isFunc(fn, "Except"):
-		if len(call.Args) == 2 && !spread(call) {
-			l, lok := c.outWidth(call.Args[0])
-			r, rok := c.outWidth(call.Args[1])
-			if lok && rok && l != r {
-				c.report(call, "V013", fn.Name()+" operands have "+strconv.Itoa(l)+" and "+strconv.Itoa(r)+" columns")
+	case func() bool {
+		op, left, right, ok := c.setOpOperands(call, fn)
+		if !ok {
+			return false
+		}
+		l, lok := c.outWidth(left)
+		r, rok := c.outWidth(right)
+		if lok && rok && l != r {
+			c.report(call, "V013", op+" operands have "+strconv.Itoa(l)+" and "+strconv.Itoa(r)+" columns")
+		}
+		for _, a := range []ast.Expr{left, right} {
+			qcArg := c.resolveQueryExpr(a, 0)
+			for _, lnk := range qcArg.links {
+				if kw, ok := lockClause[lnk.name]; ok {
+					c.report(lnk.call, "V028", kw+" is not allowed with a set operation: the server rejects it; lock the rows with a query of their own, or select from a locked subquery")
+				}
 			}
 		}
+		return true
+	}():
 	case isFunc(fn, "ArrayFromQuery"), isFunc(fn, "Scalar"), isFunc(fn, "ScalarN"):
 		if len(call.Args) == 2 {
 			if n, ok := c.outWidth(call.Args[0]); ok && n != 1 {
 				c.report(call, "V013", fn.Name()+" subquery selects "+strconv.Itoa(n)+" columns; expected 1")
+			} else if ok && n == 1 {
+				if wantName, okWant := c.exactOutName(call.Args[1]); okWant && wantName != "" {
+					if gotName, okGot := c.singleSelectOutName(call.Args[0]); okGot && gotName != wantName {
+						if gotName == "" {
+							c.report(call, "V013", fn.Name()+" subquery column has no name; add .As("+strconv.Quote(wantName)+")")
+						} else {
+							c.report(call, "V013", fn.Name()+" subquery selects "+strconv.Quote(gotName)+", expected "+strconv.Quote(wantName))
+						}
+					}
+				}
+			}
+		}
+	case isFunc(fn, "JSONArrayFrom"):
+		if len(call.Args) == 1 {
+			if n, ok := c.outWidth(call.Args[0]); ok && n != 1 {
+				c.report(call, "V013", "JSONArrayFrom subquery selects "+strconv.Itoa(n)+" columns; expected 1")
 			}
 		}
 	case isFunc(fn, "InSelect"), isFunc(fn, "NotInSelect"):
@@ -1278,16 +1910,12 @@ func (c *checker) checkBulkInsertCall(call *ast.CallExpr) {
 		return
 	}
 	for _, a := range call.Args {
-		ce, ok := ast.Unparen(a).(*ast.CallExpr)
-		if !ok {
+		qc := c.resolveQueryExpr(a, 0)
+		if qc.kind != "InsertInto" {
 			continue
 		}
-		root, links := chain(ce)
-		if !isFunc(c.callee(root), "InsertInto") {
-			continue
-		}
-		if hasLink(links, "Row", "Values", "DefaultValues", "FromQuery") {
-			c.report(ce, "V013", fn.Name()+" needs an insert without rows, source or DEFAULT VALUES")
+		if hasLink(qc.links, "Row", "Values", "DefaultValues", "FromQuery") {
+			c.report(a, "V013", fn.Name()+" needs an insert without rows, source or DEFAULT VALUES")
 		}
 		return
 	}

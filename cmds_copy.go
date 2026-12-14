@@ -102,6 +102,8 @@ func WithHeader(n int) CopyOption {
 var WithFreeze = kw(dirFromOnly, 0, "FREEZE")
 
 // WithForceArray is FORCE_ARRAY for JSON output (PostgreSQL 19).
+//
+// Requires PostgreSQL 19.
 var WithForceArray = kw(dirToOnly, PG19, "FORCE_ARRAY true")
 
 // OnErrorMode is the ON_ERROR behaviour.

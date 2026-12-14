@@ -153,9 +153,9 @@ func locals(cond bool, other q.SelectQuery) {
 	grow(&addr)
 	pgxexec.One[UserRow](nil, nil, addr)
 
-	// a set operation changes the type of the variable's value: not followed
+	// a set operation selects the columns of its left operand
 	u := q.Select(Users.ID).From(Users)
-	pgxexec.One[UserRow](nil, nil, u.Union(q.Select(Users.ID).From(Users)))
+	pgxexec.One[UserRow](nil, nil, u.Union(q.Select(Users.ID).From(Users))) // want `V018 UserRow scans 2 columns`
 }
 
 func grow(*q.SelectQuery) {}

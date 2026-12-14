@@ -41,11 +41,12 @@ func commands() {
 // ---- table functions, JSON_TABLE, XMLTABLE ----
 
 func tables(doc q.Operand[qt.RawJSON], x q.Operand[qt.XML], xp q.Operand[string]) {
-	use(q.Select(Users.ID).From(q.Func("", "f")))                  // want `V021 Func needs As`
-	use(q.Select(Users.ID).From(q.Func("", "f").As("t")))          // fine
-	use(q.JSONTable(doc, q.Root(), "t"))                           // want `V021 JSONTable needs at least one column`
-	use(q.XMLTable(xp, x, "t"))                                    // want `V021 XMLTable needs at least one column`
-	use(q.JSONTable(doc, q.Root(), "", q.JSONColNested(q.Root()))) // want `V021 JSONTable needs a non-empty alias`
+	use(q.Select(Users.ID).From(q.Func("", "f")))                                 // want `V021 Func needs As`
+	use(q.Select(Users.ID).From(q.Func("", "f").As("t", q.NewField[int64]("c")))) // fine
+	use(q.Select(Users.ID).From(q.Func("", "f").As("t")))                         // want `V021 TableFunc.As requires at least one column`
+	use(q.JSONTable(doc, q.Root(), "t"))                                          // want `V021 JSONTable needs at least one column`
+	use(q.XMLTable(xp, x, "t"))                                                   // want `V021 XMLTable needs at least one column`
+	use(q.JSONTable(doc, q.Root(), "", q.JSONColNested(q.Root())))                // want `V021 JSONTable needs a non-empty alias` `V012 JSONColNested requires at least one column`
 }
 
 // ---- JSON ----
@@ -150,7 +151,7 @@ func scopes() {
 	// Each WHEN sees only its own side(s): conditions and assignment
 	// values are judged there, receivers by V026.
 	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatched(Users.ID.Eq(1)).ThenInsert(Users.Email.To("a"), Users.Tier.ToX(Orders.Status))) // want `V006 column Users.ID`
-	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatched().ThenInsert(Users.Balance.ToX(Users.Balance)))                                 // want `V006 column Users.Balance`
+	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatched().ThenInsert(Users.Balance.ToX(Users.Balance)))                                 // want `V006 column Users.Balance` `V008 INSERT INTO users does not set required`
 	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatched().ThenInsert(Users.Email.ToX(Orders.Status)))                                   // fine: source value, target receiver
 	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenNotMatchedBySource().ThenUpdate(Users.Balance.ToX(Orders.Total)))                          // want `V006 column Orders.Total`
 	use(q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID)).WhenMatched().ThenUpdate(Users.Balance.ToX(Orders.Total)))                                     // fine: MATCHED sees both sides

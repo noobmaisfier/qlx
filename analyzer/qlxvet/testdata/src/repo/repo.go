@@ -45,3 +45,26 @@ func Open(items ...q.Selectable) q.SelectQuery {
 func hidden() q.SelectQuery {
 	return q.Select(Users.ID).From(Users)
 }
+
+var (
+	ExportedSelect = q.Select(Users.ID, Users.Email).From(Users) // want ExportedSelect:"select id,email"
+	ExportedCols   = q.Cols(Users.ID, Users.Email)               // want ExportedCols:"cols 2"
+)
+
+func MultiStmt(minBal int64) q.SelectQuery { // want MultiStmt:"select id,email"
+	s := q.Select(Users.ID, Users.Email).From(Users)
+	s = s.Where(Users.Balance.Gt(minBal))
+	return s
+}
+
+func PairHelper() (q.SelectQuery, error) { // want PairHelper:"select id,email"
+	return q.Select(Users.ID, Users.Email).From(Users), nil
+}
+
+func PaginatedHelper() q.SelectQuery { // want PaginatedHelper:"select id,email"
+	return q.Select(Users.ID, Users.Email).From(Users).Limit(10)
+}
+
+func GenericFixed[T any]() q.SelectQuery { // want GenericFixed:"select id,email"
+	return q.Select(Users.ID, Users.Email).From(Users)
+}
