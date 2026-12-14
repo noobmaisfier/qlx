@@ -92,6 +92,32 @@ jobs:
           fi
           if [ -n "$RELEASE_NOTES" ]; then
             flags+=(--notes "$RELEASE_NOTES")
+          elif [ -f CHANGELOG.md ]; then
+            notes_file="$(mktemp)"
+            awk -v ver="$v" '
+              BEGIN { prefix = "## " ver; n = length(prefix) }
+              substr($0, 1, n) == prefix && (length($0) == n || substr($0, n + 1, 1) ~ /[[:space:]]/) { in_sec=1; next }
+              in_sec && /^## / { exit }
+              in_sec { print }
+            ' CHANGELOG.md > "$notes_file"
+            if grep -q '[^[:space:]]' "$notes_file"; then
+              full_file="$(mktemp)"
+              {
+                echo "## What's Changed in $v"
+                cat "$notes_file"
+                echo ""
+                echo "### Published Modules"
+                echo ""
+                echo "- \`github.com/noobmaisfier/qlx@$v\`"
+                echo "- \`github.com/noobmaisfier/qlx/pgxexec@$v\`"
+                echo "- \`github.com/noobmaisfier/qlx/otelqlx@$v\`"
+                echo "- \`github.com/noobmaisfier/qlx/analyzer@$v\`"
+                echo "- \`github.com/noobmaisfier/qlx/qjson/validator@$v\`"
+              } > "$full_file"
+              flags+=(--notes-file "$full_file")
+            else
+              flags+=(--generate-notes)
+            fi
           else
             flags+=(--generate-notes)
           fi
