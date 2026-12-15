@@ -16,7 +16,7 @@
 4. **Immutable Builders**: Every builder method (`Where`, `OrderBy`, `Set`, `Row`, etc.) returns a new value without mutating the receiver. Always assign or chain the returned value (enforced by `qlxvet` V001).
 5. **Compile-Time & Analyzer Safety**:
    - Columns are strictly typed; an integer column cannot accept a string.
-   - `qlxvet` analyzer catches logical errors at build time (`V001`–`V033`, with `V027` retired): e.g. `Update` or `DeleteFrom` without `.Where(...)` or `.All()` (`V002`); `ToNull()` on a non-nullable column (`V030`); `qt.Opt[qt.Null[T]]` struct fields without `omitzero` in their `json` tag (`V031`); `OrderBy`/`Limit` on `Page` queries (`V032`); `qpage.Sorts` without `Tiebreak` (`V033`); result mapping mismatches (`V018`).
+   - `qlxvet` analyzer catches logical errors at build time (`V001`–`V040`, with `V027` retired): e.g. `Update` or `DeleteFrom` without `.Where(...)` or `.All()` (`V002`); `ToNull()` on a non-nullable column (`V030`); `qt.Opt[qt.Null[T]]` struct fields without `omitzero` in their `json` tag (`V031`); `OrderBy`/`Limit` on `Page` queries (`V032`); `qpage.Sorts` without `Tiebreak` (`V033`); result mapping mismatches (`V018`).
 6. **Zero-Reflection Row Scanning**:
    - Use `//qlx:row` above custom result structs and run `qlx rows ./...`.
    - Generates a `ScanTargets()` method for positional scanning directly into memory pointers with no per-row reflection.
