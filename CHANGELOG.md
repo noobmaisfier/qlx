@@ -3,6 +3,24 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.12.0 - 2026-12-15
+
+### Added
+
+- **`qlxvet` static analyzer (`analyzer`, V034–V040 & SSA flow)**:
+  - Added rules `V034`–`V040` covering unused `//qlx:ignore` directives (`-unused-ignore`), `MERGE` action & pseudo-column guards (`Old`/`New`/`Excluded`), CTE lifecycle and recursion checks (`With`, duplicates, forward references, DML CTE `RETURNING` / attachment, anchor/recursive invariants), duplicate table/alias names in scope, `COPY` / `Batch.Queue` rules (`CopyQueryOut` parameter inlining, `WithFreeze`/`WithForceQuote`/`WithRejectLimit`), `qlx.Param` / `Bind` / `Declare` / `Prepare` hygiene, and compile-time constant/nil checks (typed enum validation, numeric bounds, disallowed zero literals, hashable `Cache.Render` keys, non-null keyset pagination columns).
+  - Added intra-procedural SSA control-flow analysis (`golang.org/x/tools/go/analysis/passes/buildssa`) tracking builders across variables, conditional branches, loops, `*ssa.Alloc` program-order stores, generic sinks (`Client.Page[R]`, `Tx.Page[R]`, `pgxexec.One[R]`, `Tagged`, `Register`), and `ConflictV028`.
+  - Added cross-package analyzer facts (`SelectFact`, `QueryFact`, `ColsFact`, `ItemFact`, clause masks including `ClAgg`/`ClWindow`) enabling cross-package checking for `V002`, `V012`, `V013`, `V018`, `V028`, and `V032` (including `qpage.Window.Apply` and local variable forwarding).
+  - Added analyzer flags `-checks` (allow/deny rule filters) and `-audit` (diagnostic summary & ignore reporting).
+- **PostgreSQL version gates (`qlx`)**:
+  - Annotated `WithForceArray` (PostgreSQL 19) and `JSONSerializeBytea` (PostgreSQL 17) docs/gates for `qlxvet` `V009`.
+
+### Fixed
+
+- **`qlxvet` precision & false-positive/negative hardening**:
+  - Honored closing-line `//qlx:ignore` on multi-line builder chains (`V034`), inner `.With(...)` shadowing (`V036`), case-sensitive quoted scope aliases / overwritten `.From` / reassigned table variables (`V037`), dynamic `WithOnError` / overwritten `CopyFromStdin.Where` / standalone parameterized `CopyQueryOut` / copied `Stmt` in `Batch.Queue` (`V038`), `Param` copy origin in `Bind`/`Declare` (`V039`), and extra nil checks (`V040`: `Resolve`, `NewCTE`, `CopyQueryOut`, `KeyAsc`/`KeyDesc`).
+  - Prevented false-positive `V002` on concrete mutable builders inside composite literals and false-positive `V028` when conditional `Distinct` branches do not meet `ForUpdate` on a path.
+
 ## v1.11.0 - 2026-12-14
 
 ### Added
