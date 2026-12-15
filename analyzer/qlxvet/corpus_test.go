@@ -44,6 +44,7 @@ var negativeTests = map[string]bool{
 	"bugscan_fixes_test.go": true, "fixes_scan_test.go": true, // tests deliberately building invalid shapes/windows/locks for Render ErrShape/ErrScope
 	"dml_test.go": true, "latent_fixes_test.go": true, "scope_order_test.go": true, "wincall_test.go": true, // tests deliberately building invalid DML/empty/out-of-scope/window-in-WHERE statements
 	"clone_id_fixes_test.go": true, "enum_validation_test.go": true, "negatives_eqnull_test.go": true, "negatives_setop_test.go": true, // tests deliberately passing invalid enum/negative/zero-literal values to Render
+	"nullin_inline_test.go": true, // tests deliberately calling CopyQueryOut without InlineArgs for ErrParams
 }
 
 var finding = regexp.MustCompile(`^(?:\./)?(\S+\.go):(\d+):(\d+): (V\d{3}) (.*)$`)

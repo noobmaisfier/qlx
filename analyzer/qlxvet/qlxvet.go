@@ -500,7 +500,19 @@ func (c *checker) reportPosRich(pos, end token.Pos, code, msg string, related []
 	if p.Filename != "" && p.Line > 0 {
 		c.reportedLine[lineCode{file: p.Filename, line: p.Line, code: code}] = true
 	}
-	if ig := c.ignores[p.Filename][p.Line]; ig != nil && (ig.codes == nil || ig.codes[code]) {
+	ig := c.ignores[p.Filename][p.Line]
+	if ig != nil && ig.codes != nil && !ig.codes[code] {
+		ig = nil
+	}
+	if ig == nil && end.IsValid() {
+		endP := c.pass.Fset.Position(end)
+		if endP.Line != p.Line {
+			if eig := c.ignores[p.Filename][endP.Line]; eig != nil && (eig.codes == nil || eig.codes[code]) {
+				ig = eig
+			}
+		}
+	}
+	if ig != nil {
 		ig.used = true
 		ig.usedCodes[code] = true
 		return

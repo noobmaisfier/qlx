@@ -12,6 +12,11 @@ type oneColRow struct {
 	ID int64 `db:"id"`
 }
 
+type idEmailRow struct {
+	ID    int64  `db:"id"`
+	Email string `db:"email"`
+}
+
 func use(...any) {}
 
 func ssaVarAndBranchFlow(d q.Dialect, cond bool, cl *pgxexec.Client, w qpage.Window, sorts any) {
@@ -57,16 +62,55 @@ func ssaVarAndBranchFlow(d q.Dialect, cond bool, cl *pgxexec.Client, w qpage.Win
 	_, _ = cl.Page(nil, selPage, sorts, nil) // want `V032`
 	_, _ = w.Apply(selPage)                  // want `V032`
 
-	// V028 via SSA: ForUpdate combined with Distinct across conditional branches.
+	// W7-2: Exclusive branches (ForUpdate and Distinct never coexist on one path) -> silent!
+	selExcl := q.Select(Users.ID).From(Users)
+	if cond {
+		selExcl = selExcl.Distinct()
+	} else {
+		selExcl = selExcl.ForUpdate()
+	}
+	_, err5 := q.Render(d, selExcl) // fine: never combined
+	_ = err5
+
+	// V028 via SSA: Distinct on conditional branch then ForUpdate unconditionally after.
 	selLock := q.Select(Users.ID).From(Users)
 	if cond {
 		selLock = selLock.Distinct()
 	}
-	if !cond {
-		selLock = selLock.ForUpdate()
+	selLock = selLock.ForUpdate()
+	_, err6 := q.Render(d, selLock) // want `V028`
+	_ = err6
+
+	// W7-1: Generic sink One / Page receives SSA variable & cross-pkg helper.
+	uGeneric := q.Update(Users).Set(Users.Balance.To(1)).Returning(Users.ID)
+	_, _ = pgxexec.One[oneColRow](nil, nil, uGeneric)            // want `V002`
+	_, _ = pgxexec.Page[oneColRow](cl, nil, selPage, sorts, nil) // want `V032`
+
+	// W7-3: Store AFTER sink on addressed local must not mask V002 or mint ghost V032.
+	var uAddr q.UpdateQuery
+	uAddr = q.Update(Users).Set(Users.Balance.To(1))
+	_ = &uAddr
+	_, err7 := q.Render(d, uAddr) // want `V002`
+	_ = err7
+	uAddr = uAddr.Where(Users.ID.Eq(1))
+	_ = uAddr
+
+	selAddr := q.Select(Users.ID).From(Users)
+	_ = &selAddr
+	_, _ = pgxexec.Page[oneColRow](cl, nil, selAddr, sorts, nil) // fine: OrderBy added after Page
+	selAddr = selAddr.OrderBy(Users.ID.Asc())
+	_ = selAddr
+
+	// W7-3: Loop-added OrderBy propagates May into Page.
+	selLoop := q.Select(Users.ID).From(Users)
+	for i := 0; i < 2; i++ {
+		selLoop = selLoop.OrderBy(Users.ID.Asc())
 	}
-	_, err5 := q.Render(d, selLock) // want `V028`
-	_ = err5
+	_, _ = pgxexec.Page[oneColRow](cl, nil, selLoop, sorts, nil) // want `V032`
+
+	// W7-3: CompositeLit typed as UpdateQuery stays silent; typed as Statement fires V002.
+	_ = []q.UpdateQuery{q.Update(Users).Set(Users.Balance.To(1))}
+	_ = []q.Statement{q.Update(Users).Set(Users.Balance.To(1))} // want `V002`
 }
 
 func crossPackageFacts(cl *pgxexec.Client, sorts any) {
@@ -83,5 +127,7 @@ func crossPackageFacts(cl *pgxexec.Client, sorts any) {
 
 	// Cross-package QueryFact/SelectFact clause mask (V032).
 	_, _ = cl.Page(nil, repo.PaginatedHelper(), sorts, nil) // want `V032`
+	pVar := repo.PaginatedHelper()
+	_, _ = pgxexec.Page[idEmailRow](cl, nil, pVar, sorts, nil) // want `V032`
 	use(sPair)
 }

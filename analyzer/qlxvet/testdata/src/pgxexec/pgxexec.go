@@ -46,3 +46,7 @@ func (t *Tx) InsertMany(ctx any, base q.InsertQuery, rows []q.RowAssigner) error
 func (t *Tx) InsertManyReturning(ctx any, base q.InsertQuery, rows []q.RowAssigner) (any, error) {
 	return nil, nil
 }
+
+func Page[R any](c *Client, ctx any, base q.SelectQuery, sorts any, req any) (any, error) {
+	return nil, nil
+}

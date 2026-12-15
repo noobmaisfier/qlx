@@ -51,7 +51,7 @@ func (c *checker) cmdCheck(call *ast.CallExpr, stack []ast.Node) {
 	}
 
 	if sig.Recv() == nil {
-		c.checkQlxFuncShape(call, name)
+		c.checkQlxFuncShape(call, name, stack)
 		return
 	}
 
@@ -162,8 +162,12 @@ func (c *checker) checkCopyChain(call *ast.CallExpr, from bool) {
 					c.report(a, "V038", "WithOnError is only valid on COPY ... FROM")
 				}
 				if len(optCall.Args) == 1 {
-					if v, ok := c.constString(optCall.Args[0]); ok && v == "ignore" {
-						hasOnErrorIgnore = true
+					if v, ok := c.constString(optCall.Args[0]); ok {
+						if v == "ignore" {
+							hasOnErrorIgnore = true
+						}
+					} else {
+						withUnknown = true
 					}
 				}
 			case "WithRejectLimit":
@@ -211,11 +215,12 @@ func (c *checker) checkCopyChain(call *ast.CallExpr, from bool) {
 		return
 	}
 	// COPY cannot take $n parameters unless InlineArgs() is used.
+	// Only the last Where(...) on CopyFromStdin is active.
 	if from {
-		for _, l := range links {
-			if l.name == "Where" && len(l.call.Args) == 1 && c.subtreeHasBoundParamOrConst(l.call.Args[0]) {
-				c.report(l.call, "V038", "COPY FROM ... WHERE with parameters requires .InlineArgs()")
-				break
+		if wl := findLinks(links, "Where"); len(wl) > 0 {
+			last := wl[len(wl)-1]
+			if len(last.call.Args) == 1 && c.subtreeHasBoundParamOrConst(last.call.Args[0]) {
+				c.report(last.call, "V038", "COPY FROM ... WHERE with parameters requires .InlineArgs()")
 			}
 		}
 	} else if rfn.Name() == "CopyQueryOut" && len(root.Args) == 1 && c.subtreeHasBoundParamOrConst(root.Args[0]) {
@@ -229,6 +234,9 @@ func (c *checker) checkBatchQueue(queueCall *ast.CallExpr, stExpr ast.Expr) {
 		return
 	}
 	obj := c.pass.TypesInfo.Uses[id]
+	if orig, ok := c.varOrigin(obj); ok && orig != nil {
+		obj = orig
+	}
 	renderExpr := c.stmtRenderSource(obj)
 	if renderExpr == nil {
 		return
@@ -318,6 +326,9 @@ func (c *checker) checkParamDuplicateBinds(call *ast.CallExpr) {
 			continue
 		}
 		obj := c.pass.TypesInfo.Uses[pid]
+		if orig, ok := c.varOrigin(obj); ok && orig != nil {
+			obj = orig
+		}
 		if obj == nil {
 			continue
 		}
@@ -330,8 +341,12 @@ func (c *checker) checkParamDuplicateBinds(call *ast.CallExpr) {
 	}
 }
 
-func (c *checker) checkQlxFuncShape(call *ast.CallExpr, name string) {
+func (c *checker) checkQlxFuncShape(call *ast.CallExpr, name string, stack []ast.Node) {
 	switch name {
+	case "CopyQueryOut":
+		if outermost(call, stack) && len(call.Args) == 1 && c.subtreeHasBoundParamOrConst(call.Args[0]) {
+			c.report(call, "V038", "COPY (query) TO with bound parameters requires .InlineArgs()")
+		}
 	case "ExecuteInline":
 		for i := 1; i < len(call.Args); i++ {
 			c.checkNoParamInside(call.Args[i], "ExecuteInline")
@@ -467,6 +482,9 @@ func (c *checker) checkPrepare(call *ast.CallExpr) {
 			declsKnown = false
 			continue
 		}
+		if orig, ok := c.varOrigin(pobj); ok && orig != nil {
+			pobj = orig
+		}
 		if prev, dup := declared[pobj]; dup {
 			c.reportRich(dc, "V039", "parameter "+pobj.Name()+" declared twice in Prepare",
 				[]analysis.RelatedInformation{{Pos: prev.Pos(), End: prev.End(), Message: "first Declare of " + pobj.Name()}}, nil)
@@ -481,7 +499,11 @@ func (c *checker) checkPrepare(call *ast.CallExpr) {
 	ast.Inspect(stmtExpr, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
 			if obj := c.pass.TypesInfo.Uses[id]; obj != nil && isParamType(obj.Type()) {
-				if declsKnown && declared[obj] == nil {
+				keyObj := obj
+				if orig, ok := c.varOrigin(obj); ok && orig != nil {
+					keyObj = orig
+				}
+				if declsKnown && declared[keyObj] == nil {
 					c.report(id, "V039", "parameter "+obj.Name()+" used in Prepare has no Declare")
 				}
 			}

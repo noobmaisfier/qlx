@@ -3,6 +3,7 @@ package qlxvet_test
 import (
 	"bytes"
 	"encoding/gob"
+	"reflect"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -11,56 +12,94 @@ import (
 )
 
 func TestFactsDeterministicGobEncoding(t *testing.T) {
-	facts := []analysis.Fact{
-		&qlxvet.TableFact{
-			Name:     "users",
-			Required: []string{"email"},
-			PK:       []string{"id"},
-			Cols: map[string]string{
-				"ID":        "id",
-				"Email":     "email",
-				"Balance":   "balance",
-				"Nickname":  "nickname",
-				"CreatedAt": "created_at",
+	facts := []struct {
+		name string
+		val  analysis.Fact
+		zero func() analysis.Fact
+	}{
+		{
+			name: "TableFact",
+			val: &qlxvet.TableFact{
+				Name:     "users",
+				Required: []string{"email"},
+				PK:       []string{"id"},
+				Cols: map[string]string{
+					"ID": "id", "Email": "email", "Balance": "balance",
+					"Nickname": "nickname", "CreatedAt": "created_at",
+				},
 			},
+			zero: func() analysis.Fact { return &qlxvet.TableFact{} },
 		},
-		&qlxvet.VersionFact{Since: 18, Until: 19},
-		&qlxvet.RowFact{Fields: []string{"ID", "Email"}},
-		&qlxvet.SelectFact{Items: []qlxvet.ItemFact{{Text: "id", Name: "id", Known: true}}},
-		&qlxvet.QueryFact{
-			Kind:  "Select",
-			May:   qlxvet.ClWhere | qlxvet.ClOrderBy,
-			Must:  qlxvet.ClWhere,
-			Table: "users",
-			Items: []qlxvet.ItemFact{{Text: "id", Name: "id", Known: true}},
+		{
+			name: "VersionFact",
+			val:  &qlxvet.VersionFact{Since: 18, Until: 19},
+			zero: func() analysis.Fact { return &qlxvet.VersionFact{} },
 		},
-		&qlxvet.ColsFact{Items: []qlxvet.ItemFact{{Text: "id", Name: "id"}, {Text: "email", Name: "email"}}},
+		{
+			name: "RowFact",
+			val:  &qlxvet.RowFact{Fields: []string{"ID", "Email"}},
+			zero: func() analysis.Fact { return &qlxvet.RowFact{} },
+		},
+		{
+			name: "SelectFact",
+			val: &qlxvet.SelectFact{
+				Kind:  "Select",
+				May:   qlxvet.ClWhere | qlxvet.ClOrderBy,
+				Must:  qlxvet.ClWhere,
+				Table: "users",
+				Items: []qlxvet.ItemFact{{
+					Text: "id", Name: "id", Known: true, Outer: false,
+					Desc: qlxvet.ColDesc{Full: "int64", Inner: "int64", InnerShort: "int64", Class: "int", Null: false},
+				}},
+			},
+			zero: func() analysis.Fact { return &qlxvet.SelectFact{} },
+		},
+		{
+			name: "QueryFact",
+			val: &qlxvet.QueryFact{
+				Kind:  "Update",
+				May:   qlxvet.ClSet | qlxvet.ClWhere,
+				Must:  qlxvet.ClSet,
+				Table: "users",
+				Items: []qlxvet.ItemFact{{Text: "id", Name: "id", Known: true}},
+			},
+			zero: func() analysis.Fact { return &qlxvet.QueryFact{} },
+		},
+		{
+			name: "ColsFact",
+			val: &qlxvet.ColsFact{
+				Items: []qlxvet.ItemFact{
+					{Text: "id", Name: "id"},
+					{Text: "email", Name: "email"},
+				},
+			},
+			zero: func() analysis.Fact { return &qlxvet.ColsFact{} },
+		},
 	}
 
-	for _, f := range facts {
-		var b1, b2 bytes.Buffer
-		if err := gob.NewEncoder(&b1).Encode(f); err != nil {
-			t.Fatalf("%T encode 1: %v", f, err)
+	for _, tc := range facts {
+		encode := func() []byte {
+			t.Helper()
+			var buf bytes.Buffer
+			if err := gob.NewEncoder(&buf).Encode(tc.val); err != nil {
+				t.Fatalf("%s encode: %v", tc.name, err)
+			}
+			return buf.Bytes()
 		}
-		if err := gob.NewEncoder(&b2).Encode(f); err != nil {
-			t.Fatalf("%T encode 2: %v", f, err)
-		}
-		if !bytes.Equal(b1.Bytes(), b2.Bytes()) {
-			t.Fatalf("%T non-deterministic gob encoding", f)
-		}
-	}
 
-	// TableFact gob round-trip preserves sorted Cols map entries.
-	tf := facts[0].(*qlxvet.TableFact)
-	var enc bytes.Buffer
-	if err := gob.NewEncoder(&enc).Encode(tf); err != nil {
-		t.Fatal(err)
-	}
-	var dec qlxvet.TableFact
-	if err := gob.NewDecoder(&enc).Decode(&dec); err != nil {
-		t.Fatal(err)
-	}
-	if dec.Name != tf.Name || len(dec.Cols) != len(tf.Cols) || dec.Cols["Email"] != "email" {
-		t.Fatalf("decoded TableFact mismatch: %+v", dec)
+		first := encode()
+		for i := 0; i < 20; i++ {
+			if got := encode(); !bytes.Equal(first, got) {
+				t.Fatalf("%s gob encoding is not deterministic on iteration %d", tc.name, i)
+			}
+		}
+
+		decoded := tc.zero()
+		if err := gob.NewDecoder(bytes.NewReader(first)).Decode(decoded); err != nil {
+			t.Fatalf("%s decode: %v", tc.name, err)
+		}
+		if !reflect.DeepEqual(tc.val, decoded) {
+			t.Fatalf("%s round-trip mismatch: got %#v, want %#v", tc.name, decoded, tc.val)
+		}
 	}
 }

@@ -109,6 +109,11 @@ type SelectFact struct {
 	Table string
 }
 
+// ColDesc describes the Go type of a selected column in terms that survive
+// serialisation, exported on ItemFact so gob round-trip tests and external facts
+// see every field.
+type ColDesc = colDesc
+
 // ItemFact is one selected item of a SelectFact.
 type ItemFact struct {
 	Text, Name string
@@ -294,7 +299,7 @@ func (c *checker) exportExprFacts(obj types.Object, expr ast.Expr) {
 	if qc.kind == "" || qc.condExt {
 		return
 	}
-	may := clauseMaskFromLinks(qc.links, qc.kind)
+	may := c.queryClauseMask(qc)
 	if qc.kind == "Select" || qc.kind == "SelectExists" || qc.kind == "SetOp" {
 		its, ok := c.selectItems(expr, 0)
 		if !ok || c.selectHasTypeParam(expr) {
@@ -335,7 +340,7 @@ func (c *checker) exportFuncFacts(fn *types.Func, decl *ast.FuncDecl) {
 		if ret := c.helperReturn(fn); ret != nil {
 			if items, ok := c.selectItems(ret, 0); ok {
 				qc := c.resolveQueryExpr(ret, 0)
-				may := clauseMaskFromLinks(qc.links, qc.kind)
+				may := c.queryClauseMask(qc)
 				sf := factOf(items)
 				sf.Kind, sf.May, sf.Must, sf.Table = qc.kind, may, may, c.targetTableName(qc)
 				c.pass.ExportObjectFact(fn, sf)
@@ -355,7 +360,7 @@ func (c *checker) exportFuncFacts(fn *types.Func, decl *ast.FuncDecl) {
 		if qc.kind == "" || qc.condExt {
 			return
 		}
-		m := clauseMaskFromLinks(qc.links, qc.kind)
+		m := c.queryClauseMask(qc)
 		var its []item
 		if qc.kind == "Select" || qc.kind == "SelectExists" || qc.kind == "SetOp" {
 			s, ok := c.selectItems(re, 0)
@@ -435,6 +440,34 @@ func isQueryType(t types.Type) bool {
 		isNamed(t, "DeleteQuery") || isNamed(t, "InsertQuery") ||
 		isNamed(t, "MergeQuery") || isNamed(t, "SetQuery") ||
 		isNamed(t, "SelectExists") || isNamed(t, "Query") || isNamed(t, "Statement")
+}
+
+func (c *checker) queryClauseMask(qc qchain) ClauseMask {
+	m := clauseMaskFromLinks(qc.links, qc.kind)
+	if qc.kind == "Select" && qc.root != nil {
+		for _, a := range qc.root.Args {
+			var found bool
+			ast.Inspect(a, func(n ast.Node) bool {
+				if found {
+					return false
+				}
+				e, ok := n.(ast.Expr)
+				if !ok {
+					return true
+				}
+				t := c.exprType(e)
+				if isNamed(t, "AggExpr") || isNamed(t, "OrderedAgg") {
+					m |= ClAgg
+					found = true
+				} else if isNamed(t, "WinExpr") {
+					m |= ClWindow
+					found = true
+				}
+				return true
+			})
+		}
+	}
+	return m
 }
 
 func clauseMaskFromLinks(links []link, kind string) ClauseMask {

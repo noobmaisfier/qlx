@@ -162,4 +162,41 @@ func testCommandsAndConsts(cache *q.Cache) {
 	use(kNick.After(qt.None[string]())) // want `V040 KeyCol.After\(qt.None\)`
 	use(q.Explain(nil))                 // want `V040 Explain statement argument must not be nil`
 	_ = time.Second
+
+	// W7-4 & W7-5 regressions.
+	// Closing-line //qlx:ignore on multi-line chain (no V034).
+	use(q.Update(Users).
+		Set(Users.Balance.To(1))) //qlx:ignore V002 intentional bulk update
+
+	// Inner .With shadows outer forward CTE name (no V036).
+	c2Shadow := q.NewCTE("c2_shadow", q.Select(Users.ID).From(Users))
+	cLocalShadow := q.NewCTE("c2_shadow", q.Select(Users.ID).From(Users))
+	c1Shadow := q.NewCTE("c1_shadow", q.Select(Users.ID).From(cLocalShadow).With(cLocalShadow))
+	use(q.Select(Users.ID).From(c2Shadow).With(c1Shadow, c2Shadow))
+
+	// Case-sensitive V037 aliases, overwritten From, and reassigned table var (no false V037).
+	uUpper := Users.As("U")
+	oLower := Orders.As("u")
+	use(q.Select(uUpper.ID).From(uUpper).Join(oLower).On(oLower.UserID.EqX(uUpper.ID)))
+	use(q.Select(Users.ID).From(Users).From(Users))
+	tVar := q.FromItem(Users)
+	tVar = Orders
+	use(q.Select(Users.ID).From(Users).Join(tVar).On(Users.ID.Eq(1)))
+
+	// V038 precision: non-constant WithOnError, overwritten CopyFromStdin.Where, standalone CopyQueryOut, var copy in Batch.Queue.
+	var modeVar q.OnErrorMode
+	use(q.CopyIn(Users, Users.Email).With(q.WithRejectLimit(5), q.WithOnError(modeVar)))
+	use(q.CopyIn(Users, Users.Email).Where(Users.Balance.Gt(0)).Where(Users.Nickname.IsNotNull()))
+	use(q.CopyQueryOut(q.Select(Users.ID).From(Users).Where(Users.ID.Eq(1)))) // want `V038 COPY \(query\) TO with bound parameters requires .InlineArgs`
+	stExecCopy := stExec
+	b.Queue(stExecCopy) // want `V038 pgxexec.Batch.Queue cannot run qlx.Execute with bound arguments`
+
+	// V039 precision: Param copy preserves origin for Declare.
+	pCopy := p1
+	use(q.Prepare("prep_copy", q.Select(Users.ID).From(Users).Where(Users.ID.EqX(pCopy)), q.Declare(p1, q.PgInt8)))
+
+	// V040 extra nil checks.
+	use(q.Resolve(d, nil))      // want `V040 Resolve statement argument must not be nil`
+	use(q.NewCTE("c_nil", nil)) // want `V040 NewCTE body must not be nil`
+	use(q.KeyAsc[int64](nil))   // want `V040 KeyAsc operand must not be nil`
 }

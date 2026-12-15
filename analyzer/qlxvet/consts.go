@@ -285,9 +285,12 @@ func (c *checker) constCall(call *ast.CallExpr) {
 					c.report(call.Args[0], "V040", name+" requires a non-empty name")
 				}
 			}
-		case "Explain", "Render", "SQL", "JSONArrayFrom":
+			if name == "NewCTE" && len(call.Args) >= 2 && isUntypedNil(call.Args[1]) {
+				c.report(call.Args[1], "V040", "NewCTE body must not be nil")
+			}
+		case "Explain", "Render", "SQL", "Resolve", "JSONArrayFrom", "CopyQueryOut":
 			idx := 0
-			if name == "Render" || name == "SQL" {
+			if name == "Render" || name == "SQL" || name == "Resolve" {
 				idx = 1
 			}
 			if len(call.Args) > idx && isUntypedNil(call.Args[idx]) {
@@ -305,7 +308,9 @@ func (c *checker) constCall(call *ast.CallExpr) {
 			}
 		case "KeyAsc", "KeyDesc":
 			if len(call.Args) == 1 {
-				if tv, ok := c.pass.TypesInfo.Types[call.Args[0]]; ok {
+				if isUntypedNil(call.Args[0]) {
+					c.report(call.Args[0], "V040", name+" operand must not be nil")
+				} else if tv, ok := c.pass.TypesInfo.Types[call.Args[0]]; ok {
 					if v := valueType(tv.Type); v != nil && isQPageNullableType(v) {
 						c.report(call, "V040", name+" key column is nullable ("+types.TypeString(v, nil)+"); a keyset key must be NOT NULL")
 					}

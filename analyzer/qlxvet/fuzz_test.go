@@ -7,15 +7,79 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/analysis/passes/ctrlflow"
 	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/packages"
 
 	"github.com/noobmaisfier/qlx/analyzer/qlxvet"
 )
+
+type loadedQlxEnv struct {
+	qlxPkg     *types.Package
+	fixturePkg *types.Package
+	stdImp     types.Importer
+}
+
+var (
+	fuzzEnvOnce sync.Once
+	fuzzEnv     loadedQlxEnv
+)
+
+func getFuzzEnv() loadedQlxEnv {
+	fuzzEnvOnce.Do(func() {
+		fuzzEnv.stdImp = importer.Default()
+		root, err := filepath.Abs("../..")
+		if err != nil {
+			return
+		}
+		cfg := &packages.Config{
+			Dir:  root,
+			Mode: packages.NeedName | packages.NeedTypes | packages.NeedDeps | packages.NeedImports,
+			Env:  append(os.Environ(), "GOWORK=off"),
+		}
+		pkgs, err := packages.Load(cfg, ".", "./fixture")
+		if err != nil {
+			return
+		}
+		for _, p := range pkgs {
+			if len(p.Errors) > 0 {
+				continue
+			}
+			switch p.PkgPath {
+			case "github.com/noobmaisfier/qlx":
+				fuzzEnv.qlxPkg = p.Types
+			case "github.com/noobmaisfier/qlx/fixture":
+				fuzzEnv.fixturePkg = p.Types
+			}
+		}
+	})
+	return fuzzEnv
+}
+
+type fuzzImporter struct {
+	env loadedQlxEnv
+}
+
+func (f fuzzImporter) Import(path string) (*types.Package, error) {
+	switch path {
+	case "github.com/noobmaisfier/qlx":
+		if f.env.qlxPkg != nil {
+			return f.env.qlxPkg, nil
+		}
+	case "github.com/noobmaisfier/qlx/fixture":
+		if f.env.fixturePkg != nil {
+			return f.env.fixturePkg, nil
+		}
+	}
+	return f.env.stdImp.Import(path)
+}
 
 func FuzzAnalyzer(f *testing.F) {
 	f.Add(uint8(0), int64(5), "users", "V002 test ignore")
@@ -24,11 +88,20 @@ func FuzzAnalyzer(f *testing.F) {
 	f.Add(uint8(3), int64(101), "c1", "V001,V032 ok")
 	f.Add(uint8(4), int64(10), "id", "allow")
 	f.Add(uint8(5), int64(3), "u", "ok")
+	f.Add(uint8(6), int64(-2), "U", "V037")
+	f.Add(uint8(7), int64(0), "c", "")
 
-	imp := importer.Default()
+	env := getFuzzEnv()
+	imp := fuzzImporter{env: env}
+
 	f.Fuzz(func(t *testing.T, variant uint8, n int64, ident string, ig string) {
-		var body string
-		switch variant % 6 {
+		hasQlx := env.qlxPkg != nil && env.fixturePkg != nil
+		var imports, body string
+		mode := variant % 8
+		if !hasQlx && mode >= 4 {
+			mode = mode % 4
+		}
+		switch mode {
 		case 0:
 			body = fmt.Sprintf(`
 //qlx:ignore %s
@@ -56,19 +129,42 @@ fn := func(v int64) int64 { return v + %d }
 _ = fn(%d)
 `, n, n-1)
 		case 4:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
 			body = fmt.Sprintf(`
-for i := int64(0); i < %d && i < 3; i++ {
-	_ = i
+//qlx:ignore %s
+sel := q.Select(Users.ID, Users.Email).From(Users).Limit(%d)
+if %d > 0 {
+	sel = sel.OrderBy(Users.ID.Asc())
 }
-`, n)
-		default:
+_, _ = q.Render(q.Dialect{Version: q.PG19}, sel)
+`, sanitizeLine(ig), n, n)
+		case 5:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
 			body = fmt.Sprintf(`
-m := map[string]int64{%q: %d}
-_ = m
-`, ident, n)
+u := q.Update(Users).Set(Users.Balance.To(%d))
+if %d > 0 {
+	u = u.Where(Users.ID.Eq(%d))
+}
+_, _ = q.Render(q.Dialect{Version: q.PG19}, u)
+`, n, n, n)
+		case 6:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
+			body = fmt.Sprintf(`
+c := q.NewCTE(%q, q.Select(Users.ID).From(Users))
+_, _ = q.Render(q.Dialect{Version: q.PG19}, q.Select(Users.ID).With(c).From(c))
+`, ident)
+		default:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
+			body = fmt.Sprintf(`
+_, _ = q.Render(q.Dialect{Version: q.PG19}, q.LockTable(q.LockMode(%q), false, Users))
+_, _ = q.Render(q.Dialect{Version: q.PG19}, q.Select(Users.ID).From(Users.As(%q)).Join(Orders.As("o")).On(Orders.UserID.EqX(Users.ID)))
+`, ident, ident)
 		}
 
-		src := "package fuzzpkg\nfunc F() {\n" + body + "\n}\n"
+		src := "package fuzzpkg\nimport (\n" + imports + ")\nfunc F() {\n" + body + "\n}\n"
+		if imports == "" {
+			src = "package fuzzpkg\nfunc F() {\n" + body + "\n}\n"
+		}
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, "fuzz.go", src, parser.ParseComments)
 		if err != nil {

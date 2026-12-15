@@ -108,9 +108,54 @@ func (c *checker) handedOn(call *ast.CallExpr, stack []ast.Node) bool {
 	case *ast.ReturnStmt:
 		return c.returnsStatement(call, parent, stack)
 	case *ast.CompositeLit, *ast.KeyValueExpr:
-		return true
+		return c.compositeEltAcceptsCompleted(call, pi, stack)
 	}
 	return false
+}
+
+func (c *checker) compositeEltAcceptsCompleted(call *ast.CallExpr, pi int, stack []ast.Node) bool {
+	var cl *ast.CompositeLit
+	for i := pi; i >= 0; i-- {
+		if x, ok := stack[i].(*ast.CompositeLit); ok {
+			cl = x
+			break
+		}
+		if _, ok := stack[i].(*ast.KeyValueExpr); ok {
+			continue
+		}
+		break
+	}
+	if cl == nil {
+		return true
+	}
+	t := c.exprType(cl)
+	if t == nil {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		return !isConcreteQueryType(u.Elem())
+	case *types.Array:
+		return !isConcreteQueryType(u.Elem())
+	case *types.Map:
+		return !isConcreteQueryType(u.Elem())
+	case *types.Struct:
+		if kv, ok := stack[pi].(*ast.KeyValueExpr); ok {
+			kname := keyName(kv.Key)
+			for i := 0; i < u.NumFields(); i++ {
+				if u.Field(i).Name() == kname {
+					return !isConcreteQueryType(u.Field(i).Type())
+				}
+			}
+		} else {
+			for i, elt := range cl.Elts {
+				if ast.Unparen(elt) == ast.Expr(call) && i < u.NumFields() {
+					return !isConcreteQueryType(u.Field(i).Type())
+				}
+			}
+		}
+	}
+	return true
 }
 
 // returnsStatement reports whether a return hands the chain over for good:
@@ -611,7 +656,7 @@ func (c *checker) shapeChain(call *ast.CallExpr, stack []ast.Node) {
 	}
 	switch qc.kind {
 	case "Select":
-		c.shapeSelect(qc.root, qc.links, complete, stack)
+		c.shapeSelect(qc.root, qc.links, complete, qc.condExt, stack)
 	case "Update":
 		c.shapeUpdate(qc.root, qc.links, complete)
 	case "InsertInto":
@@ -696,7 +741,7 @@ func (c *checker) shapeSelectLinksOnly(links []link) {
 	}
 }
 
-func (c *checker) shapeSelect(root *ast.CallExpr, links []link, complete bool, stack []ast.Node) {
+func (c *checker) shapeSelect(root *ast.CallExpr, links []link, complete, condExt bool, stack []ast.Node) {
 	if noArgs(root) {
 		c.report(root, "V012", "Select with no item: SELECT needs at least one column or expression")
 	}
@@ -725,7 +770,9 @@ func (c *checker) shapeSelect(root *ast.CallExpr, links []link, complete bool, s
 	}
 	c.lockScope(links, stack)
 	c.groupCoverage(root, links)
-	c.lockConflicts(root, links)
+	if !condExt {
+		c.lockConflicts(root, links)
+	}
 	c.distinctOrder(root, links)
 }
 

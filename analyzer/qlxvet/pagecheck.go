@@ -46,6 +46,8 @@ func (c *checker) pageCall(call *ast.CallExpr) {
 		c.pageBase(call.Args[0], fn.Name(), nil)
 	case isPgxexec(path) && fn.Name() == "Page" && (recvName(fn) == "Client" || recvName(fn) == "Tx") && len(call.Args) >= 3:
 		c.pageBase(call.Args[1], "Page", call.Args[2])
+	case isPgxexec(path) && fn.Name() == "Page" && sig.Recv() == nil && len(call.Args) >= 4:
+		c.pageBase(call.Args[2], "Page", call.Args[3])
 	}
 }
 
@@ -343,7 +345,7 @@ func (c *checker) sortsCall(call *ast.CallExpr, id *ast.Ident, typeArg ast.Expr)
 
 func (c *checker) pageBase(arg ast.Expr, entry string, sortArg ast.Expr) {
 	qc := c.resolveQueryExpr(arg, 0)
-	if qc.kind == "" {
+	if qc.root == nil && len(qc.links) == 0 {
 		if qf, ok := c.crossPkgQueryFact(arg); ok && (qf.Kind == "Select" || qf.Kind == "SelectExists") {
 			for _, cls := range []struct {
 				bit  ClauseMask

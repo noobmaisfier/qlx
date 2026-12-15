@@ -385,28 +385,51 @@ func (c *checker) checkQueryCTEsAndAliases(expr ast.Expr, outerCTEs map[string]b
 }
 
 func (c *checker) checkForwardCTERef(body ast.Expr, curName string, later map[string]ast.Expr) {
-	ast.Inspect(body, func(n ast.Node) bool {
-		ce, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
+	var walk func(n ast.Node, shadowed map[string]bool)
+	walk = func(n ast.Node, shadowed map[string]bool) {
+		if n == nil {
+			return
 		}
-		fn := c.callee(ce)
-		if fn == nil || !scopeAdders[fn.Name()] {
-			return true
-		}
-		for _, a := range ce.Args {
-			if !isNamed(c.exprType(a), "CTE") {
-				continue
+		if ce, ok := n.(*ast.CallExpr); ok {
+			fn := c.callee(ce)
+			if isMethod(fn, "With") {
+				// Any subquery carrying its own .With(...) shadows sibling names it defines locally.
+				sub := map[string]bool{}
+				for k, v := range shadowed {
+					sub[k] = v
+				}
+				for _, a := range ce.Args {
+					if def, ok := c.resolveCTE(a, 0); ok && def.name != "" {
+						sub[def.name] = true
+					}
+				}
+				shadowed = sub
 			}
-			if def, ok := c.resolveCTE(a, 0); ok && def.name != "" {
-				if laterArg, isLater := later[def.name]; isLater {
-					c.reportRich(a, "V036", "non-recursive CTE "+strconv.Quote(curName)+" references "+strconv.Quote(def.name)+" before it is defined in WITH",
-						[]analysis.RelatedInformation{{Pos: laterArg.Pos(), End: laterArg.End(), Message: strconv.Quote(def.name) + " defined later here"}}, nil)
+			if fn != nil && scopeAdders[fn.Name()] {
+				for _, a := range ce.Args {
+					if !isNamed(c.exprType(a), "CTE") {
+						continue
+					}
+					if def, ok := c.resolveCTE(a, 0); ok && def.name != "" && !shadowed[def.name] {
+						if laterArg, isLater := later[def.name]; isLater {
+							c.reportRich(a, "V036", "non-recursive CTE "+strconv.Quote(curName)+" references "+strconv.Quote(def.name)+" before it is defined in WITH",
+								[]analysis.RelatedInformation{{Pos: laterArg.Pos(), End: laterArg.End(), Message: strconv.Quote(def.name) + " defined later here"}}, nil)
+						}
+					}
 				}
 			}
 		}
-		return true
-	})
+		ast.Inspect(n, func(child ast.Node) bool {
+			if child == n {
+				return true
+			}
+			if child != nil {
+				walk(child, shadowed)
+			}
+			return false
+		})
+	}
+	walk(body, map[string]bool{})
 }
 
 func (c *checker) checkDuplicateScopeKeys(kind string, root *ast.CallExpr, links []link) {
@@ -415,8 +438,7 @@ func (c *checker) checkDuplicateScopeKeys(kind string, root *ast.CallExpr, links
 		key  string
 	}
 	seen := map[string]seenKey{}
-	record := func(n ast.Node, rawKey string) {
-		k := strings.ToLower(rawKey)
+	record := func(n ast.Node, k string) {
 		if k == "" {
 			return
 		}
@@ -433,9 +455,20 @@ func (c *checker) checkDuplicateScopeKeys(kind string, root *ast.CallExpr, links
 			record(root.Args[0], key)
 		}
 	}
-	for _, l := range links {
+	lastFromIdx := -1
+	if kind == "Select" {
+		for i, l := range links {
+			if l.name == "From" {
+				lastFromIdx = i
+			}
+		}
+	}
+	for i, l := range links {
 		if !isScopeAdder(kind, l.name) {
 			continue
+		}
+		if kind == "Select" && l.name == "From" && i != lastFromIdx {
+			continue // SelectQuery.From overwrites any earlier From
 		}
 		if spread(l.call) {
 			continue
@@ -450,6 +483,11 @@ func (c *checker) checkDuplicateScopeKeys(kind string, root *ast.CallExpr, links
 
 func (c *checker) fromItemScopeKey(e ast.Expr) string {
 	e = ast.Unparen(e)
+	if id := identOf(e); id != nil {
+		if obj := c.pass.TypesInfo.Uses[id]; obj != nil && (c.reassigned[obj] || c.selReassigned(obj)) {
+			return ""
+		}
+	}
 	if isNamed(c.exprType(e), "CTE") {
 		if ce, ok := e.(*ast.CallExpr); ok {
 			if fn := c.callee(ce); isMethod(fn, "As") && len(ce.Args) == 1 {
@@ -464,7 +502,10 @@ func (c *checker) fromItemScopeKey(e ast.Expr) string {
 		}
 		return ""
 	}
-	if _, info, ok := c.resolveNonTableSource(e); ok {
+	if obj, info, ok := c.resolveNonTableSource(e); ok {
+		if obj != nil && (c.reassigned[obj] || c.selReassigned(obj)) {
+			return ""
+		}
 		return info.alias
 	}
 	if tv := c.tableVar(e); tv != nil {
@@ -476,6 +517,9 @@ func (c *checker) fromItemScopeKey(e ast.Expr) string {
 				}
 			}
 			return ""
+		}
+		if !c.isKnownTable(tv) {
+			return "" // parameter or reassigned table variable may carry a runtime alias
 		}
 		if tf := c.tableFactOf(tv); tf != nil && tf.Name != "" {
 			return tf.Name
