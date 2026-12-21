@@ -54,7 +54,7 @@ func (n jsonCtor) render(b *builder) {
 		return
 	}
 	if n.fn == "JSON_OBJECTAGG" || n.fn == "JSON_ARRAYAGG" {
-		if b.noAgg > 0 {
+		if b.noAgg > 0 || b.aggDepth > 0 {
 			b.fail(fmt.Errorf("%w: aggregate %s not allowed here", ErrShape, n.fn))
 			return
 		}
@@ -81,6 +81,9 @@ func (n jsonCtor) render(b *builder) {
 		})
 	case "JSON_ARRAY", "JSON_ARRAYAGG":
 		if !isTypedNil(n.query) {
+			if !checkOneColSubquery(b, n.query, n.fn) {
+				return
+			}
 			n.query.render(b)
 		} else {
 			joinParts(b, len(n.items), func(i int) { reqNode(n.items[i], n.fn).render(b) })
@@ -138,7 +141,12 @@ func (j JSONObjectBuilder) WithUniqueKeys() JSONObjectBuilder { j.n.unique = tru
 func (j JSONObjectBuilder) AsJSON() JSONObjectBuilder         { j.n.ret = "json"; return j }
 
 // Filter applies to the aggregate form.
-func (j JSONObjectBuilder) Filter(p Pred) JSONObjectBuilder { j.n.filter = p.n; return j }
+func (j JSONObjectBuilder) Filter(p Pred) JSONObjectBuilder {
+	if p.valid() {
+		j.n.filter = p.n
+	}
+	return j
+}
 
 // Expr is the jsonb (or json) value.
 func (j JSONObjectBuilder) Expr() Expr[qt.RawJSON] { return Expr[qt.RawJSON]{j.n} }
@@ -178,7 +186,12 @@ func (j JSONArrayBuilder) OrderBy(ts ...OrderTerm) JSONArrayBuilder {
 }
 
 // Filter applies to the aggregate form.
-func (j JSONArrayBuilder) Filter(p Pred) JSONArrayBuilder { j.n.filter = p.n; return j }
+func (j JSONArrayBuilder) Filter(p Pred) JSONArrayBuilder {
+	if p.valid() {
+		j.n.filter = p.n
+	}
+	return j
+}
 
 // Expr is the jsonb (or json) value.
 func (j JSONArrayBuilder) Expr() Expr[qt.RawJSON] { return Expr[qt.RawJSON]{j.n} }
@@ -253,6 +266,8 @@ type jsonParseNode struct {
 func (n jsonParseNode) render(b *builder) {
 	if n.unique {
 		b.need(PG17, "JSON(... WITH UNIQUE KEYS)")
+	} else {
+		b.need(PG17, "JSON()")
 	}
 	if n.arg == nil {
 		b.fail(fmt.Errorf("%w: empty JSON() builder", ErrShape))
@@ -266,8 +281,10 @@ func (n jsonParseNode) render(b *builder) {
 	b.write(")")
 }
 
-// JSONParse is JSON(text): parses text as json (uses the json(text) cast on
-// PostgreSQL 16 and the SQL/JSON JSON() constructor on 17+).
+// JSONParse is JSON(text): parses text as json using the SQL/JSON JSON()
+// constructor.
+//
+// Requires PostgreSQL 17.
 func JSONParse(text Operand[string]) JSONParseBuilder {
 	return JSONParseBuilder{arg: ArgT(text, PgText).valueNode()}
 }

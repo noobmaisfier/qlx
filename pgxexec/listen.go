@@ -2,6 +2,7 @@ package pgxexec
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -61,6 +62,7 @@ func ListenChan(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, chan
 	if opt.BackoffMax < opt.BackoffBase {
 		opt.BackoffMax = opt.BackoffBase
 	}
+	channels = slices.Clone(channels)
 	out := make(chan Notification, opt.Buffer)
 	go func() {
 		defer close(out)
@@ -98,11 +100,14 @@ func listenOnce(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, atte
 	if err != nil {
 		return err
 	}
+	subscribed := false
 	defer func() {
-		// Best effort: a broken connection is discarded by the pool anyway.
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		_, _ = conn.Exec(cctx, "UNLISTEN *")
+		if subscribed {
+			// Best effort: a broken connection is discarded by the pool anyway.
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			_, _ = conn.Exec(cctx, "UNLISTEN *")
+		}
 		conn.Release()
 	}()
 	for _, ch := range channels {
@@ -113,6 +118,7 @@ func listenOnce(ctx context.Context, pool *pgxpool.Pool, opt ListenOptions, atte
 		if _, err := conn.Exec(ctx, sql); err != nil {
 			return err
 		}
+		subscribed = true
 	}
 	connected()
 	if opt.OnReconnect != nil {

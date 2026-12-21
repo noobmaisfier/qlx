@@ -397,9 +397,14 @@ type Tracers []Tracer
 func (ts Tracers) TraceQuery(ctx context.Context, i QueryInfo) (context.Context, func(QueryResult)) {
 	dones := make([]func(QueryResult), 0, len(ts))
 	for _, t := range ts {
+		if t == nil {
+			continue
+		}
 		var d func(QueryResult)
 		ctx, d = t.TraceQuery(ctx, i)
-		dones = append(dones, d)
+		if d != nil {
+			dones = append(dones, d)
+		}
 	}
 	return ctx, func(r QueryResult) {
 		for i := len(dones) - 1; i >= 0; i-- {

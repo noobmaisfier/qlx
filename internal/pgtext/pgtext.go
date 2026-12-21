@@ -86,6 +86,13 @@ func Elem(v any) (text string, null bool, err error) {
 	case float64:
 		return float(x, 64), false, nil
 	case time.Time:
+		if y := x.Year(); y <= 0 {
+			layout := "15:04:05.999999999Z07:00"
+			if _, off := x.Zone(); off%60 != 0 {
+				layout = "15:04:05.999999999Z07:00:00"
+			}
+			return fmt.Sprintf("%04d-%02d-%02d %s BC", 1-y, x.Month(), x.Day(), x.Format(layout)), false, nil
+		}
 		layout := "2006-01-02 15:04:05.999999999Z07:00"
 		if _, off := x.Zone(); off%60 != 0 {
 			layout = "2006-01-02 15:04:05.999999999Z07:00:00"
@@ -117,6 +124,14 @@ func Elem(v any) (text string, null bool, err error) {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return strconv.FormatInt(rv.Int(), 10), false, nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		// qt.Char is PostgreSQL's single-byte "char" type: emit its byte as
+		// text instead of its decimal ASCII code.
+		if rv.Kind() == reflect.Uint8 && rv.Type().PkgPath() == "github.com/noobmaisfier/qlx/qt" && rv.Type().Name() == "Char" {
+			if b := byte(rv.Uint()); b != 0 {
+				return string([]byte{b}), false, nil
+			}
+			return "", false, nil
+		}
 		return strconv.FormatUint(rv.Uint(), 10), false, nil
 	case reflect.Float32:
 		return float(rv.Float(), 32), false, nil

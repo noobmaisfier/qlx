@@ -496,11 +496,8 @@ func sqlLiteral(v any) (string, error) {
 		}
 		return "'" + t.Format("2006-01-02") + "'", nil
 	case qt.LocalTime:
-		if x == qt.LocalTimeInfinity {
-			return "'infinity'", nil
-		}
-		if x == qt.LocalTimeNegInfinity {
-			return "'-infinity'", nil
+		if x.IsInfinite() {
+			return "'" + x.String() + "'", nil
 		}
 		t := time.Time(x)
 		if t.Year() < 1 {
@@ -527,9 +524,15 @@ func sqlLiteral(v any) (string, error) {
 		return "'" + t.Format(layout) + "'", nil
 	}
 	if r, ok := v.(json.RawMessage); ok {
+		if len(r) == 0 {
+			return "'null'", nil
+		}
 		return sqlStringLiteral(string(r))
 	}
 	if r, ok := v.(qt.RawJSON); ok {
+		if len(r.V) == 0 {
+			return "'null'", nil
+		}
 		return sqlStringLiteral(string(r.V))
 	}
 	rv := reflect.ValueOf(v)
@@ -548,7 +551,11 @@ func sqlLiteral(v any) (string, error) {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return "", fmt.Errorf("%w: %v has no literal form here", ErrParams, f)
 		}
-		return strconv.FormatFloat(f, 'g', -1, 64), nil
+		bits := 64
+		if rv.Kind() == reflect.Float32 {
+			bits = 32
+		}
+		return strconv.FormatFloat(f, 'g', -1, bits), nil
 	case reflect.String:
 		return sqlStringLiteral(rv.String())
 	}

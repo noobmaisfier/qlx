@@ -119,18 +119,33 @@ func (p *intervalEncodePlan) Encode(value any, buf []byte) ([]byte, error) {
 	return p.next.Encode(intervalValuer{v}, buf)
 }
 
+func nullElemType(value any) (reflect.Type, bool) {
+	t := reflect.TypeOf(value)
+	if t == nil {
+		return nil, false
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return nullVType(t)
+}
+
 func tryWrapIntervalEncode(value any) (pgtype.WrappedEncodePlanNextSetter, any, bool) {
 	if v, ok := value.(qt.Interval); ok {
 		return &intervalEncodePlan{}, intervalValuer{v}, true
 	}
 	// A qt.Null[qt.Interval] (valid or not): claim it here, since the
 	// standard interval codec has no plan for the Null wrapper in binary.
-	if inner, valid, isNull := unwrapNullEncode(value); isNull {
-		if !valid {
-			return &intervalEncodePlan{}, intervalValuer{}, true
-		}
-		if v, ok := inner.(qt.Interval); ok {
-			return &intervalEncodePlan{}, intervalValuer{v}, true
+	// Guard on the exact element type so an unset qt.Null[U] (U != qt.Interval)
+	// never poisons pgx's encode plan cache for that type.
+	if vt, isNull := nullElemType(value); isNull && vt == reflect.TypeFor[qt.Interval]() {
+		if inner, valid, ok := unwrapNullEncode(value); ok {
+			if !valid {
+				return &intervalEncodePlan{}, intervalValuer{}, true
+			}
+			if v, ok := inner.(qt.Interval); ok {
+				return &intervalEncodePlan{}, intervalValuer{v}, true
+			}
 		}
 	}
 	return nil, nil, false
@@ -162,12 +177,18 @@ func (p *qtEncodePlan[T]) Encode(value any, buf []byte) ([]byte, error) {
 }
 
 func unwrapQTValue[T any](value any) (v T, valid bool, ok bool) {
-	if inner, vld, isNull := unwrapNullEncode(value); isNull {
-		if !vld {
-			return v, false, true
+	if vt, isNull := nullElemType(value); isNull {
+		if vt != reflect.TypeFor[T]() {
+			return v, false, false
 		}
-		tv, tok := inner.(T)
-		return tv, true, tok
+		if inner, vld, okNull := unwrapNullEncode(value); okNull {
+			if !vld {
+				return v, false, true
+			}
+			tv, tok := inner.(T)
+			return tv, true, tok
+		}
+		return v, false, false
 	}
 	if isTypedNilPointer(value) {
 		if _, isPtr := value.(*T); isPtr {

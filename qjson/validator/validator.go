@@ -371,6 +371,11 @@ func unwrap(field reflect.Value) any {
 	return vf.Interface()
 }
 
+// provided reports whether the field was supplied. On struct fields it reads
+// Opt.Set directly (so an explicit null passes). Inside slice/map containers
+// (`validate:"dive,provided"`), go-playground/validator does not expose the
+// element index/key to look up the pre-unwrapped Opt, so an explicit null
+// inside Opt[Null[T]] falls back to hasValue and is rejected.
 func provided(fl validator.FieldLevel) bool {
 	// The engine calls this rule on the unwrapped value, so look the original
 	// struct field back up to read Set.

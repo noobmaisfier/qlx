@@ -857,7 +857,8 @@ func assignNamesIn(ws []*wrapper, parts func(*wrapper) (base, suffix string), us
 			if len(g) > 1 || (len(force) > 0 && force[0]) {
 				name = b + s
 			}
-			for i := 2; used[name] || used[name+"N"]; i++ {
+			orig := name
+			for i := 2; used[name] || used[name+"N"] || (name != orig && len(w.outs) > 0 && (used[name+"Columns"] || used[name+"Cols"])); i++ {
 				name = fmt.Sprintf("%s%s%d", b, s, i)
 			}
 			used[name] = true
@@ -955,6 +956,11 @@ func emitOneTo(b *bytes.Buffer, w *wrapper, schema string, nullable bool, import
 	}
 	for _, p := range w.params {
 		for _, im := range p.imports {
+			taken[importName(im)] = true
+		}
+	}
+	if w.variadic == "operand" {
+		for _, im := range w.varType.imports {
 			taken[importName(im)] = true
 		}
 	}
@@ -1398,7 +1404,8 @@ func TestServerAcceptsEveryWrapper(t *testing.T) {
 		env = append(env, "PGUSER="+u)
 	}
 	if ext := "__EXT__"; ext != "" {
-		create := exec.Command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS "+ext)
+		quoted := "\"" + strings.ReplaceAll(ext, "\"", "\"\"") + "\""
+		create := exec.Command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS "+quoted)
 		create.Env = env
 		if out, err := create.CombinedOutput(); err != nil {
 			t.Skipf("extension %s is not available on this server: %s", ext, strings.TrimSpace(string(out)))

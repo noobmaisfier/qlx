@@ -52,4 +52,21 @@ func TestVectorAndHstoreScanDoNotMutateOnError(t *testing.T) {
 	if len(h) != 1 || h["a"] != qt.Some("1") {
 		t.Fatalf("Hstore mutated on error: %v", h)
 	}
+	if err := h.Scan(`"a"=>"1",`); err == nil {
+		t.Fatal("expected error for trailing comma in hstore")
+	}
+}
+
+func TestNullCharValueEncodesAsCharNotASCII(t *testing.T) {
+	v, err := qt.Some(qt.Char('r')).Value()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v != "r" {
+		t.Fatalf("got %#v, want \"r\"", v)
+	}
+	vz, err := qt.Some(qt.Char(0)).Value()
+	if err != nil || vz != "" {
+		t.Fatalf("got %#v err=%v, want \"\"", vz, err)
+	}
 }

@@ -90,7 +90,8 @@ func StartEphemeral(bin string) (*Server, error) {
 		s.Close()
 		return nil, fmt.Errorf("initdb: %v: %s", err, out)
 	}
-	opts := fmt.Sprintf("-c listen_addresses='' -c unix_socket_directories='%s' -c fsync=off", s.sock)
+	sock := strings.ReplaceAll(s.sock, "'", "''")
+	opts := fmt.Sprintf("-c listen_addresses='' -c unix_socket_directories='%s' -c fsync=off", sock)
 	if out, err := s.run("pg_ctl", "-D", data, "-w", "-l", filepath.Join(dir, "log"), "-o", opts, "start"); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("pg_ctl start: %v: %s", err, out)

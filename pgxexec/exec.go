@@ -758,6 +758,30 @@ func (r *observedBatchResults) Close() error {
 	return err
 }
 
+type observedRows struct {
+	pgx.Rows
+	ctx   context.Context
+	sql   string
+	obs   Observer
+	start time.Time
+	fin   atomic.Bool
+}
+
+func (r *observedRows) Next() bool {
+	ok := r.Rows.Next()
+	if !ok {
+		r.Close()
+	}
+	return ok
+}
+
+func (r *observedRows) Close() {
+	r.Rows.Close()
+	if r.obs != nil && r.fin.CompareAndSwap(false, true) {
+		r.obs(r.ctx, r.sql, time.Since(r.start), r.Rows.Err())
+	}
+}
+
 func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	q := o.Querier
 	if q == nil {
@@ -765,10 +789,10 @@ func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 	}
 	start := time.Now()
 	rows, err := q.Query(ctx, sql, args...)
-	if o.obs != nil {
-		o.obs(ctx, sql, time.Since(start), err)
-	}
 	if err != nil {
+		if o.obs != nil {
+			o.obs(ctx, sql, time.Since(start), err)
+		}
 		// Mirror traced.Query: pgx returns nil rows on error, but a
 		// non-pgx Querier may return rows alongside it; we drop them for
 		// the caller, so close them here rather than leak the connection.
@@ -777,7 +801,10 @@ func (o observed) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 		}
 		return nil, err
 	}
-	return rows, nil
+	if o.obs == nil {
+		return rows, nil
+	}
+	return &observedRows{Rows: rows, ctx: ctx, sql: sql, obs: o.obs, start: start}, nil
 }
 
 func (o observed) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

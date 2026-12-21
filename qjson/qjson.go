@@ -398,7 +398,9 @@ func errorField(data []byte, dst any) string {
 		one = append(one, ':')
 		one = append(one, raw...)
 		one = append(one, '}')
-		if err := json.Unmarshal(one, reflect.New(t).Interface()); err != nil {
+		probe := reflect.New(t).Interface()
+		allocateUnexportedEmbedPointers(probe)
+		if err := json.Unmarshal(one, probe); err != nil {
 			return key
 		}
 	}

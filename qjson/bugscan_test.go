@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/noobmaisfier/qlx/qjson"
+	"github.com/noobmaisfier/qlx/qt"
 )
 
 type selfShaper struct {
@@ -47,5 +48,29 @@ func TestPlainCyclicJSONInnerChecksOwnUnknownFields(t *testing.T) {
 	var e *qjson.Error
 	if !errors.As(err, &e) || e.Code != qjson.CodeUnknownField || e.Field != "extra" {
 		t.Fatalf("expected unknown_field extra, got %v", err)
+	}
+}
+
+type testIDSpace struct{}
+
+func (testIDSpace) IDSpace() string { return "test" }
+
+type unexpEmbed struct {
+	Name string `json:"name"`
+}
+
+type dtoWithUnexpEmbed struct {
+	*unexpEmbed
+	ID qt.ID[testIDSpace] `json:"id"`
+}
+
+func TestErrorFieldAllocatesUnexportedEmbedPointers(t *testing.T) {
+	_, err := qjson.Decode[dtoWithUnexpEmbed](strings.NewReader(`{"name":"alice","id":"not-a-valid-id"}`))
+	var e *qjson.Error
+	if !errors.As(err, &e) {
+		t.Fatalf("expected *qjson.Error, got %v", err)
+	}
+	if e.Field != "id" {
+		t.Fatalf("expected failing field %q, got %q (err=%v)", "id", e.Field, e)
 	}
 }

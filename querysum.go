@@ -32,9 +32,10 @@ func DescribeSQL(sql string) QueryInfo {
 	var info QueryInfo
 	s := strings.TrimLeft(sql, " \t\r\n")
 	if strings.HasPrefix(s, tagPrefix) {
-		if end := strings.Index(s, " */"); end > 0 {
-			info.Name = s[len(tagPrefix):end]
-			s = s[end+3:]
+		rest := s[len(tagPrefix):]
+		if end := strings.Index(rest, " */"); end >= 0 {
+			info.Name = rest[:end]
+			s = rest[end+3:]
 		}
 	}
 	for {

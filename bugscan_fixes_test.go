@@ -225,4 +225,104 @@ func TestBugscanCoreFixes(t *testing.T) {
 			t.Fatalf("unexpected SQL: %s", sql)
 		}
 	})
+
+	t.Run("DescribeSQL handles empty tag comment without panicking", func(t *testing.T) {
+		info := q.DescribeSQL("/* qlx: */ SELECT 1")
+		if info.Name != "" || info.Operation != "SELECT" {
+			t.Fatalf("got %+v, want Name=\"\" Operation=SELECT", info)
+		}
+	})
+
+	t.Run("LocalTime non-canonical infinities render as infinity", func(t *testing.T) {
+		pos := qt.LocalTime(time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC))
+		neg := qt.LocalTime(time.Date(-5000, 1, 1, 0, 0, 0, 0, time.UTC))
+		sql, _, err := q.SQL(d, q.ExecuteInline("by_ts", pos, neg))
+		if err != nil {
+			t.Fatalf("ExecuteInline LocalTime infinities: %v", err)
+		}
+		if !strings.Contains(sql, "'infinity'::timestamp") || !strings.Contains(sql, "'-infinity'::timestamp") {
+			t.Fatalf("unexpected SQL: %s", sql)
+		}
+		doc := q.NewParam[qt.RawJSON]()
+		b := q.JSONValue(doc, q.Root(), q.PgTimestamp).DefaultOnEmpty(pos).DefaultOnError(neg)
+		st, err := q.Render(d, q.Select(b.Expr()).From(Users))
+		if err != nil {
+			t.Fatalf("JSONValue LocalTime infinities: %v", err)
+		}
+		if !strings.Contains(st.SQL, "DEFAULT 'infinity' ON EMPTY") || !strings.Contains(st.SQL, "DEFAULT '-infinity' ON ERROR") {
+			t.Fatalf("unexpected SQL: %s", st.SQL)
+		}
+	})
+
+	t.Run("JSONExpr Path/PathText with zero keys bind non-nil empty slice", func(t *testing.T) {
+		meta := q.NewJSONBCol[qt.RawJSON](Users.TableRef, "meta")
+		for _, expr := range []q.Selectable{meta.Path(), meta.PathText()} {
+			_, args, err := q.SQL(d, q.Select(expr).From(Users))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sl, ok := args[0].([]string)
+			if !ok || sl == nil || len(sl) != 0 {
+				t.Fatalf("expected non-nil empty []string, got %#v (nil=%v)", args[0], sl == nil)
+			}
+		}
+	})
+
+	t.Run("sqlLiteral renders empty RawJSON as null and float32 at 32-bit precision", func(t *testing.T) {
+		doc := q.NewParam[qt.RawJSON]()
+		b := q.JSONValue(doc, q.Root(), q.PgJSONB).DefaultOnEmpty(qt.RawJSON{})
+		st, err := q.Render(d, q.Select(b.Expr()).From(Users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(st.SQL, "DEFAULT 'null' ON EMPTY") {
+			t.Fatalf("unexpected SQL for empty RawJSON: %s", st.SQL)
+		}
+		bf := q.JSONValue(doc, q.Root(), q.PgFloat4).DefaultOnEmpty(float32(1.1))
+		stf, err := q.Render(d, q.Select(bf.Expr()).From(Users))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(stf.SQL, "DEFAULT 1.1 ON EMPTY") {
+			t.Fatalf("unexpected float32 literal SQL: %s", stf.SQL)
+		}
+	})
+
+	t.Run("Nested JSON aggregates and multi-column JSONArrayFrom rejected", func(t *testing.T) {
+		if _, _, err := q.SQL(d, q.Select(q.Count(q.JSONArrayAgg(Users.ID).Expr())).From(Users)); !errors.Is(err, q.ErrShape) {
+			t.Errorf("Count(JSONArrayAgg): want ErrShape, got %v", err)
+		}
+		if _, _, err := q.SQL(d, q.Select(q.JSONArrayAgg(q.JSONObjectAgg(q.JSONKV(q.Val("k"), Users.ID)).Expr()).Expr()).From(Users)); !errors.Is(err, q.ErrShape) {
+			t.Errorf("JSONArrayAgg(JSONObjectAgg): want ErrShape, got %v", err)
+		}
+		if _, _, err := q.SQL(d, q.Select(q.JSONArrayFrom(q.Select(Orders.ID, Orders.Total).From(Orders)).Expr())); !errors.Is(err, q.ErrShape) {
+			t.Errorf("2-col JSONArrayFrom: want ErrShape, got %v", err)
+		}
+	})
+
+	t.Run("JSON builder Filter with absent Pred keeps prior filter", func(t *testing.T) {
+		arr := q.JSONArrayAgg(Orders.ID).Filter(Orders.Total.Gt(0)).Filter(q.If(false, Orders.Status.Eq("paid"))).Expr()
+		sql, _, err := q.SQL(d, q.Select(arr).From(Orders))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(sql, "FILTER (WHERE") {
+			t.Fatalf("prior filter lost: %s", sql)
+		}
+		obj := q.JSONObjectAgg(q.JSONKV(q.Val("k"), Orders.ID)).Filter(Orders.Total.Gt(0)).Filter(q.Pred{}).Expr()
+		sqlObj, _, err := q.SQL(d, q.Select(obj).From(Orders))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(sqlObj, "FILTER (WHERE") {
+			t.Fatalf("prior JSONObjectAgg filter lost: %s", sqlObj)
+		}
+	})
+
+	t.Run("Pretty breaks before ON CONFLICT", func(t *testing.T) {
+		got := q.Pretty(`INSERT INTO "t" ("a") VALUES ($1) ON CONFLICT ("a") DO NOTHING`)
+		if !strings.Contains(got, "\nON CONFLICT") {
+			t.Fatalf("expected newline before ON CONFLICT, got:\n%s", got)
+		}
+	})
 }

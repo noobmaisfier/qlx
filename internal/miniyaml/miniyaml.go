@@ -102,13 +102,21 @@ func stripComment(s string) string {
 				inS = true
 			}
 		case c == '"' && !inS:
+			if !inD {
+				// Open a double-quoted scalar only at a token boundary, matching
+				// single quotes so values like `5" pipe # comment` keep stripping comments.
+				if i == 0 || strings.IndexByte(" \t[,:", s[i-1]) >= 0 {
+					inD = true
+				}
+				break
+			}
 			// Escaped when preceded by an odd number of backslashes.
 			n := 0
 			for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
 				n++
 			}
-			if !inD || n%2 == 0 {
-				inD = !inD
+			if n%2 == 0 {
+				inD = false
 			}
 		case c == '#' && !inS && !inD && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t'):
 			return s[:i]

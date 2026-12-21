@@ -2,6 +2,7 @@ package pgxexec_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -61,4 +62,48 @@ func TestBinaryCopyEncodePlansForQTScalarsAndInfinity(t *testing.T) {
 			t.Errorf("oid=%d val=%T: binary encode failed: buf=%v err=%v", tc.oid, tc.val, buf, err)
 		}
 	}
+}
+
+func TestUnsetNullOfOtherTypeDoesNotPoisonEncodePlanCache(t *testing.T) {
+	m := pgtype.NewMap()
+	pgxexec.RegisterRangeTypes(m)
+	t0 := time.Date(2024, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	// Encode unset qt.Null[U] FIRST, then valid qt.Null[U] on the same map.
+	// Before the fix, tryWrapQT / tryWrapIntervalEncode poisoned the plan cache.
+	pairs := []struct {
+		name  string
+		oid   uint32
+		unset any
+		valid any
+	}{
+		{"timestamptz/Null[time.Time]", pgtype.TimestamptzOID, qt.Null[time.Time]{}, qt.Some(t0)},
+		{"date/Null[time.Time]", pgtype.DateOID, qt.Null[time.Time]{}, qt.Some(t0)},
+		{"timestamp/Null[time.Time]", pgtype.TimestampOID, qt.Null[time.Time]{}, qt.Some(t0)},
+		{"numeric/Null[string]", pgtype.NumericOID, qt.Null[string]{}, qt.Some("12.34")},
+		{"interval/Null[pgtype.Interval]", pgtype.IntervalOID, qt.Null[pgtype.Interval]{}, qt.Some(pgtype.Interval{Days: 2, Valid: true})},
+	}
+	for _, tc := range pairs {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := m.Encode(tc.oid, pgtype.BinaryFormatCode, tc.unset, nil); err != nil {
+				t.Fatalf("encode unset: %v", err)
+			}
+			buf, err := m.Encode(tc.oid, pgtype.BinaryFormatCode, tc.valid, nil)
+			if err != nil || len(buf) == 0 {
+				t.Fatalf("encode valid after unset failed (poisoned plan cache): buf=%v err=%v", buf, err)
+			}
+		})
+	}
+}
+
+type nilDoneTracer struct{}
+
+func (nilDoneTracer) TraceQuery(ctx context.Context, _ pgxexec.QueryInfo) (context.Context, func(pgxexec.QueryResult)) {
+	return ctx, nil
+}
+
+func TestTracersSkipsNilTracerAndNilDone(t *testing.T) {
+	ts := pgxexec.Tracers{nil, nilDoneTracer{}, pgxexec.StatsTracer{}}
+	_, done := ts.TraceQuery(context.Background(), pgxexec.QueryInfo{SQL: "SELECT 1"})
+	done(pgxexec.QueryResult{Err: errors.New("boom")})
 }

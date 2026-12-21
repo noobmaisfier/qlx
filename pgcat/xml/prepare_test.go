@@ -147,7 +147,8 @@ func TestServerAcceptsEveryWrapper(t *testing.T) {
 		env = append(env, "PGUSER="+u)
 	}
 	if ext := ""; ext != "" {
-		create := exec.Command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS "+ext)
+		quoted := "\"" + strings.ReplaceAll(ext, "\"", "\"\"") + "\""
+		create := exec.Command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "CREATE EXTENSION IF NOT EXISTS "+quoted)
 		create.Env = env
 		if out, err := create.CombinedOutput(); err != nil {
 			t.Skipf("extension %s is not available on this server: %s", ext, strings.TrimSpace(string(out)))

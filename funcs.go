@@ -942,12 +942,20 @@ func (e JSONExpr[T]) GetText(key string) TextExpr[qt.Null[string]] {
 
 // Path is expr #> path.
 func (e JSONExpr[T]) Path(keys ...string) JSONExpr[qt.Null[qt.RawJSON]] {
-	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{reqNode(e.n, "#>"), "#>", slices.Clone(keys), "text[]"}}}
+	p := slices.Clone(keys)
+	if p == nil {
+		p = []string{}
+	}
+	return JSONExpr[qt.Null[qt.RawJSON]]{Expr[qt.Null[qt.RawJSON]]{jsonOptNode{reqNode(e.n, "#>"), "#>", p, "text[]"}}}
 }
 
 // PathText is expr #>> path, as text.
 func (e JSONExpr[T]) PathText(keys ...string) TextExpr[qt.Null[string]] {
-	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{reqNode(e.n, "#>>"), "#>>", slices.Clone(keys), "text[]"}}}
+	p := slices.Clone(keys)
+	if p == nil {
+		p = []string{}
+	}
+	return TextExpr[qt.Null[string]]{Expr[qt.Null[string]]{jsonOptNode{reqNode(e.n, "#>>"), "#>>", p, "text[]"}}}
 }
 
 // Contains is jsonb @> doc.

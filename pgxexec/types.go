@@ -94,7 +94,12 @@ func (p refusedScan) Scan(src []byte, target any) error {
 			return sc.Scan(nil)
 		}
 		if rv := reflect.ValueOf(target); rv.Kind() == reflect.Pointer && !rv.IsNil() {
-			rv.Elem().Set(reflect.Zero(rv.Type().Elem()))
+			switch rv.Elem().Kind() {
+			case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+				rv.Elem().Set(reflect.Zero(rv.Type().Elem()))
+				return nil
+			}
+			return fmt.Errorf("pgxexec: cannot scan NULL into %T", target)
 		}
 		return nil
 	}

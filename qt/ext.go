@@ -234,6 +234,10 @@ func (h *Hstore) Scan(src any) error {
 				return fmt.Errorf("qt: hstore: expected ',' at %d in %q", i, s)
 			}
 			i++
+			skip()
+			if i >= len(s) {
+				return fmt.Errorf("qt: hstore: trailing ',' in %q", s)
+			}
 		}
 	}
 	*h = m

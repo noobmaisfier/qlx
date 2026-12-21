@@ -53,4 +53,13 @@ func TestBugscanFixes(t *testing.T) {
 	if !reflect.DeepEqual(got, wantBools) {
 		t.Fatalf("got %#v, want %#v", got, wantBools)
 	}
+
+	// Double quote inside a plain scalar must not swallow trailing comments.
+	got, err = Parse([]byte("note: 5\" pipe # comment\n"))
+	if err != nil {
+		t.Fatalf("plain scalar with quote: %v", err)
+	}
+	if m, ok := got.(map[string]any); !ok || m["note"] != `5" pipe` {
+		t.Fatalf("got %#v, want note=%q", got, `5" pipe`)
+	}
 }

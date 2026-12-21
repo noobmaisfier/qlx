@@ -71,11 +71,8 @@ func inlineLiteral(v any) (string, error) {
 		}
 		return inlineLiteral(x.V)
 	case qt.LocalTime:
-		if x == qt.LocalTimeInfinity {
-			return "'infinity'::timestamp", nil
-		}
-		if x == qt.LocalTimeNegInfinity {
-			return "'-infinity'::timestamp", nil
+		if x.IsInfinite() {
+			return "'" + x.String() + "'::timestamp", nil
 		}
 		t := time.Time(x)
 		if t.Year() < 1 {

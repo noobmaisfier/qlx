@@ -171,6 +171,12 @@ func (n Null[T]) Value() (driver.Value, error) {
 	if rv := reflect.ValueOf(n.V); (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map) && rv.IsNil() {
 		return nil, nil
 	}
+	if c, ok := any(n.V).(Char); ok {
+		if c == 0 {
+			return "", nil
+		}
+		return string([]byte{byte(c)}), nil
+	}
 	if dv, err := driver.DefaultParameterConverter.ConvertValue(n.V); err == nil {
 		return dv, nil
 	}

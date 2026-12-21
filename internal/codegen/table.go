@@ -358,6 +358,11 @@ func (g *tableGen) emitInsert(f *file, nm *namer) {
 	taken := map[string]bool{}
 	for _, c := range g.cols {
 		if c.required {
+			exprQualifiers(c.assignT(), taken)
+		}
+	}
+	for _, c := range g.cols {
+		if c.required {
 			p := lowerCamel(c.col.Name)
 			for base, i := p, 2; taken[p]; i++ { // two columns can collapse to one name
 				p = base + itoa(i)

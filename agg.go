@@ -66,6 +66,10 @@ func (n aggNode) render(b *builder) {
 	if b.winCall {
 		b.winCall = false // a window function call: its arguments are not exempt from grouping
 	} else {
+		if b.aggDepth > 0 {
+			b.fail(fmt.Errorf("%w: aggregate %s() cannot be nested inside another aggregate", ErrShape, n.name))
+			return
+		}
 		b.sawAgg = true
 		b.aggDepth++
 		defer func() { b.aggDepth-- }()

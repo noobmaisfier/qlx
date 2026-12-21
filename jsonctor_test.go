@@ -54,11 +54,14 @@ func TestJSONCtorValidationFixes(t *testing.T) {
 		}
 	}
 
-	// JSONParse without WithUniqueKeys works on PG16+; WithUniqueKeys needs PG17+.
-	if st, err := q.Render(q.Dialect{Version: q.PG16}, q.Select(q.JSONParse(Users.Email).Expr()).From(Users)); err != nil {
-		t.Errorf("JSONParse on PG16: unexpected error %v", err)
+	// JSONParse (SQL/JSON JSON() constructor) requires PG17+.
+	if _, err := q.Render(q.Dialect{Version: q.PG16}, q.Select(q.JSONParse(Users.Email).Expr()).From(Users)); !errors.Is(err, q.ErrUnsupportedByServer) {
+		t.Errorf("JSONParse on PG16: want ErrUnsupportedByServer, got %v", err)
+	}
+	if st, err := q.Render(q.Dialect{Version: q.PG17}, q.Select(q.JSONParse(Users.Email).Expr()).From(Users)); err != nil {
+		t.Errorf("JSONParse on PG17: unexpected error %v", err)
 	} else if !strings.Contains(st.SQL, "JSON(") {
-		t.Errorf("JSONParse on PG16: unexpected SQL %q", st.SQL)
+		t.Errorf("JSONParse on PG17: unexpected SQL %q", st.SQL)
 	}
 	if _, err := q.Render(q.Dialect{Version: q.PG16}, q.Select(q.JSONParse(Users.Email).WithUniqueKeys().Expr()).From(Users)); !errors.Is(err, q.ErrUnsupportedByServer) {
 		t.Errorf("JSONParse.WithUniqueKeys on PG16: want ErrUnsupportedByServer, got %v", err)

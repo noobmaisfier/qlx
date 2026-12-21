@@ -20,8 +20,8 @@ var clauseWords = []string{
 	"SELECT", "FROM", "WHERE", "GROUP BY", "HAVING", "WINDOW", "ORDER BY", "LIMIT", "OFFSET", "FETCH FIRST",
 	"UNION ALL", "UNION", "INTERSECT ALL", "INTERSECT", "EXCEPT ALL", "EXCEPT",
 	"NATURAL LEFT JOIN", "NATURAL RIGHT JOIN", "NATURAL FULL JOIN", "NATURAL JOIN",
-	"LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN", "JOIN", "ON", "SET", "VALUES", "RETURNING", "USING",
-	"WHEN MATCHED", "WHEN NOT MATCHED", "ON CONFLICT", "FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE", "FOR KEY SHARE",
+	"LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "CROSS JOIN", "JOIN", "ON CONFLICT", "ON", "SET", "VALUES", "RETURNING", "USING",
+	"WHEN MATCHED", "WHEN NOT MATCHED", "FOR UPDATE", "FOR NO KEY UPDATE", "FOR SHARE", "FOR KEY SHARE",
 }
 
 // Pretty formats rendered SQL; see Stmt.Pretty.
@@ -55,7 +55,7 @@ func Pretty(sql string) string {
 			out.WriteByte(c)
 			i++
 		case c == ' ' && i > 0:
-			if kw := clauseAt(sql, i+1); kw != "" && !(kw == "ON" && inConflict(sql, i)) {
+			if kw := clauseAt(sql, i+1); kw != "" {
 				out.WriteString("\n" + strings.Repeat("  ", depth))
 				out.WriteString(kw)
 				i += 1 + len(kw)
@@ -270,5 +270,3 @@ func clauseAt(s string, i int) string {
 	return ""
 }
 
-// inConflict avoids breaking "ON CONFLICT" into a join-style ON line.
-func inConflict(s string, i int) bool { return strings.HasPrefix(s[i+1:], "ON CONFLICT") }
