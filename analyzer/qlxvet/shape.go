@@ -509,7 +509,7 @@ func (c *checker) outWidthDepth(e ast.Expr, depth int) (int, bool) {
 		return c.outWidthDepth(left, depth+1)
 	}
 	if fn == nil {
-		if hf := c.anyCallee(root); hf != nil && hf.Pkg() != c.pass.Pkg {
+		if hf := c.anyCallee(root); hf != nil && hf.Pkg() != nil && hf.Pkg() != c.pass.Pkg {
 			var sf SelectFact
 			if c.pass.ImportObjectFact(hf.Origin(), &sf) {
 				return len(sf.Items), true
@@ -872,7 +872,7 @@ func (c *checker) lockConflicts(root *ast.CallExpr, links []link) {
 		with = "a set operation"
 	case hasLink(links, "Distinct", "DistinctOn"):
 		with = "DISTINCT clause"
-	case hasLink(links, "GroupBy", "GroupByAll"):
+	case hasLink(links, "GroupBy"):
 		with = "GROUP BY clause"
 	case hasLink(links, "Having"):
 		with = "HAVING clause"
@@ -1170,7 +1170,7 @@ func (c *checker) tableFactOf(v types.Object) *TableFact {
 // must appear in GROUP BY or belong to a table whose entire primary key is grouped.
 func (c *checker) groupCoverage(root *ast.CallExpr, links []link) {
 	gbs := findLinks(links, "GroupBy")
-	if len(gbs) == 0 || hasLink(links, "GroupByAll") {
+	if len(gbs) == 0 {
 		return
 	}
 	grouped := map[types.Object]map[string]bool{}
@@ -1994,7 +1994,24 @@ func (c *checker) explainOptions(call *ast.CallExpr, args []ast.Expr) {
 	_, analyze := names["Analyze"]
 	for name, a := range names {
 		if explainNeedsAnalyze[name] && !analyze && !unknown {
-			c.report(a, "V015", "EXPLAIN option "+name+" requires Analyze")
+			var fixes []analysis.SuggestedFix
+			if len(args) > 0 && args[0].Pos().IsValid() && !c.isGeneratedPos(a.Pos()) {
+				qual := ""
+				if sel, ok := ast.Unparen(a).(*ast.SelectorExpr); ok {
+					if id := identOf(sel.X); id != nil {
+						qual = id.Name + "."
+					}
+				}
+				fixes = []analysis.SuggestedFix{{
+					Message: "add " + qual + "Analyze to Explain options",
+					TextEdits: []analysis.TextEdit{{
+						Pos:     args[0].Pos(),
+						End:     args[0].Pos(),
+						NewText: []byte(qual + "Analyze, "),
+					}},
+				}}
+			}
+			c.reportRich(a, "V015", "EXPLAIN option "+name+" requires Analyze", nil, fixes)
 		}
 		if name == "GenericPlan" && analyze {
 			c.report(a, "V015", "EXPLAIN options Analyze and GenericPlan cannot be used together")

@@ -214,13 +214,14 @@ type checker struct {
 	pass         *analysis.Pass
 	cfg          Config
 	regs         map[string]regInfo
-	ignores      map[string]map[int]*ignore // file -> line -> ignore
+	ignores      map[string]map[int][]*ignore // file -> line -> ignores (supports stacked directives)
 	targets      []int
 	reported     map[reportKey]bool
 	reportedPos  map[posCode]bool
 	reportedLine map[lineCode]bool
 	genFiles     map[*token.File]bool
 	chainCache   map[*ast.CallExpr]qchain
+	srcCache     map[ast.Expr]nonTableCacheEntry
 	varInits     map[types.Object]ast.Expr // package-level variable initializers (V018)
 	assigns      map[types.Object]ast.Expr // single-assignment variable initializers (V025)
 	selInit      map[types.Object]ast.Expr // variable initializers, for the Select a variable holds (V018)
@@ -232,6 +233,12 @@ type checker struct {
 	aliasObjs    map[types.Object]bool
 	funcDecls    map[types.Object]*ast.FuncDecl
 	rowUses      map[*ast.CallExpr]rowUse // RowValues call-site classification
+}
+
+type nonTableCacheEntry struct {
+	obj  types.Object
+	info sourceInfo
+	ok   bool
 }
 
 type rowUse struct {
@@ -264,9 +271,10 @@ func runWithConfig(pass *analysis.Pass, cfg Config) (any, error) {
 		pass:       pass,
 		cfg:        cfg,
 		regs:       map[string]regInfo{},
-		ignores:    map[string]map[int]*ignore{},
+		ignores:    map[string]map[int][]*ignore{},
 		genFiles:   map[*token.File]bool{},
 		chainCache: map[*ast.CallExpr]qchain{},
+		srcCache:   map[ast.Expr]nonTableCacheEntry{},
 		aliasObjs:  map[types.Object]bool{},
 	}
 	c.targets = append([]int(nil), cfg.Targets...)
@@ -297,11 +305,13 @@ func runWithConfig(pass *analysis.Pass, cfg Config) (any, error) {
 		seenIg := map[*ignore]bool{}
 		var entries []igEntry
 		for _, byLine := range c.ignores {
-			for _, ig := range byLine {
-				if ig.reason != "" && !seenIg[ig] {
-					seenIg[ig] = true
-					p := c.pass.Fset.Position(ig.pos)
-					entries = append(entries, igEntry{file: p.Filename, line: p.Line, col: p.Column, ig: ig})
+			for _, list := range byLine {
+				for _, ig := range list {
+					if ig.reason != "" && !seenIg[ig] {
+						seenIg[ig] = true
+						p := c.pass.Fset.Position(ig.pos)
+						entries = append(entries, igEntry{file: p.Filename, line: p.Line, col: p.Column, ig: ig})
+					}
 				}
 			}
 		}
@@ -368,6 +378,7 @@ func (c *checker) collectIgnores(f *ast.File) {
 	})
 	var src []byte
 	var tf *token.File
+	commentOnlyIg := map[string]map[int][]*ignore{}
 	for _, cg := range f.Comments {
 		for _, cm := range cg.List {
 			txt := strings.TrimSpace(strings.TrimPrefix(cm.Text, "//"))
@@ -399,7 +410,7 @@ func (c *checker) collectIgnores(f *ast.File) {
 			}
 			m := c.ignores[p.Filename]
 			if m == nil {
-				m = map[int]*ignore{}
+				m = map[int][]*ignore{}
 				c.ignores[p.Filename] = m
 			}
 			var delStart, delEnd token.Pos
@@ -441,10 +452,24 @@ func (c *checker) collectIgnores(f *ast.File) {
 				delEnd:    delEnd,
 				usedCodes: map[string]bool{},
 			}
-			m[p.Line] = ig
+			m[p.Line] = append(m[p.Line], ig)
 			if !codeLines[p.Line] {
-				m[p.Line+1] = ig
+				if commentOnlyIg[p.Filename] == nil {
+					commentOnlyIg[p.Filename] = map[int][]*ignore{}
+				}
+				commentOnlyIg[p.Filename][p.Line] = append(commentOnlyIg[p.Filename][p.Line], ig)
 			}
+		}
+	}
+	// Propagate stacked comment-only //qlx:ignore lines to the statement line immediately below them.
+	for filename, byLine := range commentOnlyIg {
+		m := c.ignores[filename]
+		for line, igs := range byLine {
+			target := line + 1
+			for len(byLine[target]) > 0 {
+				target++
+			}
+			m[target] = append(m[target], igs...)
 		}
 	}
 }
@@ -500,15 +525,21 @@ func (c *checker) reportPosRich(pos, end token.Pos, code, msg string, related []
 	if p.Filename != "" && p.Line > 0 {
 		c.reportedLine[lineCode{file: p.Filename, line: p.Line, code: code}] = true
 	}
-	ig := c.ignores[p.Filename][p.Line]
-	if ig != nil && ig.codes != nil && !ig.codes[code] {
-		ig = nil
+	var ig *ignore
+	for _, cand := range c.ignores[p.Filename][p.Line] {
+		if cand.codes == nil || cand.codes[code] {
+			ig = cand
+			break
+		}
 	}
 	if ig == nil && end.IsValid() {
 		endP := c.pass.Fset.Position(end)
 		if endP.Line != p.Line {
-			if eig := c.ignores[p.Filename][endP.Line]; eig != nil && (eig.codes == nil || eig.codes[code]) {
-				ig = eig
+			for _, cand := range c.ignores[p.Filename][endP.Line] {
+				if cand.codes == nil || cand.codes[code] {
+					ig = cand
+					break
+				}
 			}
 		}
 	}
@@ -760,7 +791,7 @@ func (c *checker) checkDiscardedCall(call *ast.CallExpr) {
 	if fn == nil || (fn.Pkg() != nil && fn.Pkg().Path() == qlxPath && isFunc(fn, "Register")) {
 		return
 	}
-	if fn.Pkg() != nil && fn.Pkg().Path() == qlxPath && (isFunc(fn, "SQL") || isFunc(fn, "Render")) {
+	if fn.Pkg() != nil && fn.Pkg().Path() == qlxPath && (isFunc(fn, "SQL") || isFunc(fn, "Render") || isFunc(fn, "Resolve")) {
 		c.report(call, "V004", "result of "+fn.Name()+" is discarded: the rendered statement and its error are lost")
 		return
 	}
@@ -778,7 +809,7 @@ func (c *checker) ignoredError(a *ast.AssignStmt) {
 		return
 	}
 	fn := c.callee(call)
-	if !isFunc(fn, "SQL") && !isFunc(fn, "Render") {
+	if !isFunc(fn, "SQL") && !isFunc(fn, "Render") && !isFunc(fn, "Resolve") {
 		return
 	}
 	if id, ok := a.Lhs[len(a.Lhs)-1].(*ast.Ident); ok && id.Name == "_" {
@@ -1456,6 +1487,19 @@ func (c *checker) descend(e ast.Expr, outer *scope) {
 }
 
 func (c *checker) resolveNonTableSource(e ast.Expr) (types.Object, sourceInfo, bool) {
+	if c.srcCache != nil {
+		if ce, ok := c.srcCache[e]; ok {
+			return ce.obj, ce.info, ce.ok
+		}
+	}
+	obj, info, ok := c.resolveNonTableSourceUncached(e)
+	if c.srcCache != nil && e != nil {
+		c.srcCache[e] = nonTableCacheEntry{obj: obj, info: info, ok: ok}
+	}
+	return obj, info, ok
+}
+
+func (c *checker) resolveNonTableSourceUncached(e ast.Expr) (types.Object, sourceInfo, bool) {
 	obj := c.varObj(e)
 	init := e
 	if obj != nil {
@@ -2161,7 +2205,7 @@ func unwrapAs(e ast.Expr) ast.Expr {
 func (c *checker) groupByCheck(root *ast.CallExpr, links []link) {
 	// A WINDOW clause does not group anything: agg(...) plus a bare
 	// column stays invalid with Windows(...) present.
-	if hasLink(links, "GroupBy", "GroupByAll") {
+	if hasLink(links, "GroupBy") {
 		return
 	}
 	hasAgg, hasBare := false, false
@@ -2424,6 +2468,7 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 		c.rowUses = map[*ast.CallExpr]rowUse{}
 		handled := map[*ast.CallExpr]bool{}
 		varAssigns := map[types.Object][]*ast.CallExpr{}
+		var allRowValues []*ast.CallExpr
 		lhsIdents := map[*ast.Ident]bool{}
 		argVarUses := map[*ast.Ident]bool{}
 		markInsert := func(rv *ast.CallExpr, n int) {
@@ -2438,9 +2483,25 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 				handled[rv] = true
 			}
 		}
+		type pendingCall struct {
+			cl *ast.CallExpr
+			fn *types.Func
+		}
+		var consumerCalls []pendingCall
 		for _, f := range c.pass.Files {
 			ast.Inspect(f, func(n ast.Node) bool {
 				switch s := n.(type) {
+				case *ast.CallExpr:
+					if fn := c.callee(s); fn != nil {
+						switch {
+						case fn.Name() == "RowValues" && isFunc(fn, "RowValues"):
+							allRowValues = append(allRowValues, s)
+						case (fn.Name() == "Values" || fn.Name() == "Chunks") && recvName(fn) == "InsertQuery":
+							consumerCalls = append(consumerCalls, pendingCall{cl: s, fn: fn})
+						case fn.Name() == "SetPatch" && recvName(fn) == "UpdateQuery" && len(s.Args) == 1:
+							consumerCalls = append(consumerCalls, pendingCall{cl: s, fn: fn})
+						}
+					}
 				case *ast.ValueSpec:
 					if len(s.Names) == len(s.Values) {
 						for i, id := range s.Names {
@@ -2495,43 +2556,33 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 				}
 			}
 		}
-		for _, f := range c.pass.Files {
-			ast.Inspect(f, func(n ast.Node) bool {
-				cl, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
+		for _, pc := range consumerCalls {
+			cl, fn := pc.cl, pc.fn
+			switch {
+			case fn.Name() == "Values":
+				nrows := len(cl.Args)
+				if spread(cl) || nrows == 0 {
+					nrows = 2 // unknown/spread: treat conservatively as multi-row
 				}
-				fn := c.callee(cl)
-				if fn == nil {
-					return true
+				for _, a := range cl.Args {
+					handleArg(a, func(rv *ast.CallExpr) { markInsert(rv, nrows) })
 				}
-				switch {
-				case fn.Name() == "Values" && recvName(fn) == "InsertQuery":
-					nrows := len(cl.Args)
-					if spread(cl) || nrows == 0 {
-						nrows = 2 // unknown/spread: treat conservatively as multi-row
-					}
-					for _, a := range cl.Args {
-						handleArg(a, func(rv *ast.CallExpr) { markInsert(rv, nrows) })
-					}
-				case fn.Name() == "Chunks" && recvName(fn) == "InsertQuery" && len(cl.Args) > 0:
-					elems := chunkElems(cl.Args[0])
-					nrows := len(elems)
-					if _, isLit := ast.Unparen(cl.Args[0]).(*ast.CompositeLit); !isLit || nrows == 0 {
-						nrows = 2
-					}
-					for _, a := range elems {
-						handleArg(a, func(rv *ast.CallExpr) { markInsert(rv, nrows) })
-					}
-				case fn.Name() == "SetPatch" && recvName(fn) == "UpdateQuery" && len(cl.Args) == 1:
-					handleArg(cl.Args[0], func(rv *ast.CallExpr) {
-						u := c.rowUses[rv]
-						u.inSetPatch = true
-						c.rowUses[rv] = u
-					})
+			case fn.Name() == "Chunks" && len(cl.Args) > 0:
+				elems := chunkElems(cl.Args[0])
+				nrows := len(elems)
+				if _, isLit := ast.Unparen(cl.Args[0]).(*ast.CompositeLit); !isLit || nrows == 0 {
+					nrows = 2
 				}
-				return true
-			})
+				for _, a := range elems {
+					handleArg(a, func(rv *ast.CallExpr) { markInsert(rv, nrows) })
+				}
+			case fn.Name() == "SetPatch" && len(cl.Args) == 1:
+				handleArg(cl.Args[0], func(rv *ast.CallExpr) {
+					u := c.rowUses[rv]
+					u.inSetPatch = true
+					c.rowUses[rv] = u
+				})
+			}
 		}
 		for id, obj := range c.pass.TypesInfo.Uses {
 			if lhsIdents[id] || argVarUses[id] {
@@ -2543,24 +2594,20 @@ func (c *checker) rowUseOf(call *ast.CallExpr) rowUse {
 				c.rowUses[rv] = u
 			}
 		}
-		for _, f := range c.pass.Files {
-			ast.Inspect(f, func(n ast.Node) bool {
-				cl, ok := n.(*ast.CallExpr)
-				if !ok || !isFunc(c.callee(cl), "RowValues") || handled[cl] {
-					return true
-				}
-				// If cl is assigned to a variable used only inside
-				// Values/Chunks/SetPatch, it is already recorded in c.rowUses and
-				// must not also be marked outside unless another use exists.
-				// Any direct call not handled above (e.g. passed to use() or a
-				// helper) marks outside.
-				u := c.rowUses[cl]
-				if u.insertMaxRows == 0 && !u.inSetPatch {
-					u.outside = true
-					c.rowUses[cl] = u
-				}
-				return true
-			})
+		for _, cl := range allRowValues {
+			if handled[cl] {
+				continue
+			}
+			// If cl is assigned to a variable used only inside
+			// Values/Chunks/SetPatch, it is already recorded in c.rowUses and
+			// must not also be marked outside unless another use exists.
+			// Any direct call not handled above (e.g. passed to use() or a
+			// helper) marks outside.
+			u := c.rowUses[cl]
+			if u.insertMaxRows == 0 && !u.inSetPatch {
+				u.outside = true
+				c.rowUses[cl] = u
+			}
 		}
 	}
 	return c.rowUses[call]

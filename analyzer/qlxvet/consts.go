@@ -6,8 +6,11 @@ import (
 	"go/types"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/analysis"
 )
 
 // consts.go validates constant arguments, enum values, numeric bounds,
@@ -158,8 +161,85 @@ func (c *checker) checkEnumArg(e ast.Expr, enumType string) {
 		return
 	}
 	if !allowed[s] {
-		c.report(e, "V040", strconv.Quote(s)+" is not a valid "+enumType)
+		msg := strconv.Quote(s) + " is not a valid " + enumType
+		var fixes []analysis.SuggestedFix
+		if sug := closestEnumValue(s, allowed); sug != "" {
+			msg += " (did you mean " + strconv.Quote(sug) + "?)"
+			if bl, ok := ast.Unparen(e).(*ast.BasicLit); ok && !c.isGeneratedPos(bl.Pos()) {
+				fixes = []analysis.SuggestedFix{{
+					Message: "replace with " + strconv.Quote(sug),
+					TextEdits: []analysis.TextEdit{{
+						Pos:     bl.Pos(),
+						End:     bl.End(),
+						NewText: []byte(strconv.Quote(sug)),
+					}},
+				}}
+			}
+		}
+		c.reportRich(e, "V040", msg, nil, fixes)
 	}
+}
+
+func closestEnumValue(got string, allowed map[string]bool) string {
+	candidates := make([]string, 0, len(allowed))
+	for k := range allowed {
+		if k != "" {
+			candidates = append(candidates, k)
+		}
+	}
+	sort.Strings(candidates)
+	gl := strings.ToLower(got)
+	best, bestDist := "", 4
+	for _, cand := range candidates {
+		d := editDistance(gl, strings.ToLower(cand))
+		if d < bestDist {
+			best, bestDist = cand, d
+		}
+	}
+	if bestDist <= 3 && bestDist < len(best) {
+		return best
+	}
+	return ""
+}
+
+func editDistance(a, b string) int {
+	if a == b {
+		return 0
+	}
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
+	}
+	if len(rb) == 0 {
+		return len(ra)
+	}
+	prev := make([]int, len(rb)+1)
+	curr := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		curr[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(rb)]
 }
 
 func (c *checker) isEnumConversion(e ast.Expr) bool {
@@ -334,12 +414,9 @@ func (c *checker) constCall(call *ast.CallExpr) {
 				c.report(call.Args[0], "V040", "Occurrence must be >= 1")
 			}
 		}
-	case (rn == "Cache" || rn == "ShapeCache") && name == "Render":
-		// Args: Cache.Render(d, key, build), ShapeCache.Render(key, build)
+	case rn == "Cache" && name == "Render":
+		// Args: Cache.Render(d, key, build)
 		keyIdx := 1
-		if rn == "ShapeCache" {
-			keyIdx = 0
-		}
 		if len(call.Args) > keyIdx {
 			if kt := c.exprType(call.Args[keyIdx]); kt != nil && !hasTypeParam(kt) && !types.Comparable(kt) {
 				c.report(call.Args[keyIdx], "V040", rn+".Render key type "+types.TypeString(kt, nil)+" is not comparable (ErrShape at runtime)")

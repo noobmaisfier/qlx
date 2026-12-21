@@ -216,15 +216,28 @@ func (c *checker) checkCopyChain(call *ast.CallExpr, from bool) {
 	}
 	// COPY cannot take $n parameters unless InlineArgs() is used.
 	// Only the last Where(...) on CopyFromStdin is active.
+	inlineFix := func() []analysis.SuggestedFix {
+		if !call.End().IsValid() || c.isGeneratedPos(call.Pos()) {
+			return nil
+		}
+		return []analysis.SuggestedFix{{
+			Message: "append .InlineArgs()",
+			TextEdits: []analysis.TextEdit{{
+				Pos:     call.End(),
+				End:     call.End(),
+				NewText: []byte(".InlineArgs()"),
+			}},
+		}}
+	}
 	if from {
 		if wl := findLinks(links, "Where"); len(wl) > 0 {
 			last := wl[len(wl)-1]
 			if len(last.call.Args) == 1 && c.subtreeHasBoundParamOrConst(last.call.Args[0]) {
-				c.report(last.call, "V038", "COPY FROM ... WHERE with parameters requires .InlineArgs()")
+				c.reportRich(last.call, "V038", "COPY FROM ... WHERE with parameters requires .InlineArgs()", nil, inlineFix())
 			}
 		}
 	} else if rfn.Name() == "CopyQueryOut" && len(root.Args) == 1 && c.subtreeHasBoundParamOrConst(root.Args[0]) {
-		c.report(call, "V038", "COPY (query) TO with bound parameters requires .InlineArgs()")
+		c.reportRich(call, "V038", "COPY (query) TO with bound parameters requires .InlineArgs()", nil, inlineFix())
 	}
 }
 
@@ -250,28 +263,11 @@ func (c *checker) stmtRenderSource(obj types.Object) ast.Expr {
 	if obj == nil || c.reassigned[obj] {
 		return nil
 	}
+	// singleInit covers both single-value initializers and 2-value
+	// `st, err := qlx.Render(d, expr)` declarations.
 	init := c.singleInit(obj)
 	if init == nil {
 		init = c.pkgVarInit(obj)
-	}
-	if init == nil {
-		// Handle 2-value `st, err := qlx.Render(d, expr)`.
-		for _, f := range c.pass.Files {
-			ast.Inspect(f, func(n ast.Node) bool {
-				if init != nil {
-					return false
-				}
-				as, ok := n.(*ast.AssignStmt)
-				if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 2 || len(as.Rhs) != 1 {
-					return true
-				}
-				if id, ok := as.Lhs[0].(*ast.Ident); ok && c.pass.TypesInfo.Defs[id] == obj {
-					init = as.Rhs[0]
-					return false
-				}
-				return true
-			})
-		}
 	}
 	ce, ok := ast.Unparen(init).(*ast.CallExpr)
 	if !ok {
@@ -288,12 +284,16 @@ func (c *checker) checkNoParamInside(e ast.Expr, ctx string) {
 		return
 	}
 	ast.Inspect(e, func(n ast.Node) bool {
-		id, ok := n.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		if t := c.pass.TypesInfo.TypeOf(id); isParamType(t) {
-			c.report(id, "V039", "qlx.Param cannot be used inside "+ctx)
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			if t := c.exprType(x); isParamType(t) {
+				c.report(x, "V039", "qlx.Param cannot be used inside "+ctx)
+				return false
+			}
+		case *ast.Ident:
+			if t := c.pass.TypesInfo.TypeOf(x); isParamType(t) {
+				c.report(x, "V039", "qlx.Param cannot be used inside "+ctx)
+			}
 		}
 		return true
 	})
@@ -345,7 +345,18 @@ func (c *checker) checkQlxFuncShape(call *ast.CallExpr, name string, stack []ast
 	switch name {
 	case "CopyQueryOut":
 		if outermost(call, stack) && len(call.Args) == 1 && c.subtreeHasBoundParamOrConst(call.Args[0]) {
-			c.report(call, "V038", "COPY (query) TO with bound parameters requires .InlineArgs()")
+			var fixes []analysis.SuggestedFix
+			if call.End().IsValid() && !c.isGeneratedPos(call.Pos()) {
+				fixes = []analysis.SuggestedFix{{
+					Message: "append .InlineArgs()",
+					TextEdits: []analysis.TextEdit{{
+						Pos:     call.End(),
+						End:     call.End(),
+						NewText: []byte(".InlineArgs()"),
+					}},
+				}}
+			}
+			c.reportRich(call, "V038", "COPY (query) TO with bound parameters requires .InlineArgs()", nil, fixes)
 		}
 	case "ExecuteInline":
 		for i := 1; i < len(call.Args); i++ {
@@ -437,9 +448,6 @@ func (c *checker) checkQlxFuncShape(call *ast.CallExpr, name string, stack []ast
 			}
 		}
 	}
-	if _, ok := c.callee(call).Type().(*types.Signature); ok {
-		// Method JoinMethod.Using / Together
-	}
 }
 
 func (c *checker) checkNoAlias(e ast.Expr, stmt string) {
@@ -497,6 +505,18 @@ func (c *checker) checkPrepare(call *ast.CallExpr) {
 		return
 	}
 	ast.Inspect(stmtExpr, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if obj := c.pass.TypesInfo.Uses[sel.Sel]; obj != nil && isParamType(obj.Type()) {
+				keyObj := obj
+				if orig, ok := c.varOrigin(obj); ok && orig != nil {
+					keyObj = orig
+				}
+				if declsKnown && declared[keyObj] == nil {
+					c.report(sel, "V039", "parameter "+obj.Name()+" used in Prepare has no Declare")
+				}
+				return false
+			}
+		}
 		if id, ok := n.(*ast.Ident); ok {
 			if obj := c.pass.TypesInfo.Uses[id]; obj != nil && isParamType(obj.Type()) {
 				keyObj := obj
@@ -563,13 +583,22 @@ func (c *checker) subtreeHasBoundParamOrConst(e ast.Expr) bool {
 		if found {
 			return false
 		}
-		if id, ok := n.(*ast.Ident); ok && isParamType(c.pass.TypesInfo.TypeOf(id)) {
-			found = true
-			return false
-		}
-		if ce, ok := n.(*ast.CallExpr); ok && c.callBindsRawConstant(ce) {
-			found = true
-			return false
+		switch x := n.(type) {
+		case *ast.Ident:
+			if isParamType(c.pass.TypesInfo.TypeOf(x)) {
+				found = true
+				return false
+			}
+		case *ast.SelectorExpr:
+			if isParamType(c.exprType(x)) {
+				found = true
+				return false
+			}
+		case *ast.CallExpr:
+			if c.callBindsRawConstant(x) {
+				found = true
+				return false
+			}
 		}
 		return true
 	})

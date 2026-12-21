@@ -90,6 +90,10 @@ func FuzzAnalyzer(f *testing.F) {
 	f.Add(uint8(5), int64(3), "u", "ok")
 	f.Add(uint8(6), int64(-2), "U", "V037")
 	f.Add(uint8(7), int64(0), "c", "")
+	f.Add(uint8(8), int64(1), "a@b.c", "")
+	f.Add(uint8(9), int64(2), "m", "")
+	f.Add(uint8(10), int64(3), "u", "")
+	f.Add(uint8(11), int64(4), "s", "")
 
 	env := getFuzzEnv()
 	imp := fuzzImporter{env: env}
@@ -97,7 +101,7 @@ func FuzzAnalyzer(f *testing.F) {
 	f.Fuzz(func(t *testing.T, variant uint8, n int64, ident string, ig string) {
 		hasQlx := env.qlxPkg != nil && env.fixturePkg != nil
 		var imports, body string
-		mode := variant % 8
+		mode := variant % 12
 		if !hasQlx && mode >= 4 {
 			mode = mode % 4
 		}
@@ -153,12 +157,48 @@ _, _ = q.Render(q.Dialect{Version: q.PG19}, u)
 c := q.NewCTE(%q, q.Select(Users.ID).From(Users))
 _, _ = q.Render(q.Dialect{Version: q.PG19}, q.Select(Users.ID).With(c).From(c))
 `, ident)
-		default:
+		case 7:
 			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
 			body = fmt.Sprintf(`
 _, _ = q.Render(q.Dialect{Version: q.PG19}, q.LockTable(q.LockMode(%q), false, Users))
 _, _ = q.Render(q.Dialect{Version: q.PG19}, q.Select(Users.ID).From(Users.As(%q)).Join(Orders.As("o")).On(Orders.UserID.EqX(Users.ID)))
 `, ident, ident)
+		case 8:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
+			body = fmt.Sprintf(`
+ins := q.InsertInto(Users).Row(Users.Email.To(%q), Users.Balance.To(%d))
+if %d > 0 {
+	ins = ins.OnConflict(Users.Email).DoNothing()
+}
+_, _ = q.Resolve(q.Dialect{Version: q.PG19}, ins)
+`, ident, n, n)
+		case 9:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
+			body = fmt.Sprintf(`
+mg := q.Merge(Users).Using(Orders).On(Orders.UserID.EqX(Users.ID))
+if %d > 0 {
+	mg = mg.WhenMatched().ThenUpdate(Users.Balance.To(%d))
+}
+_, _ = q.Render(q.Dialect{Version: q.PG19}, mg)
+`, n, n)
+		case 10:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
+			body = fmt.Sprintf(`
+l := q.Select(Users.ID).From(Users)
+r := q.Select(Orders.ID).From(Orders)
+if %d > 0 {
+	l = l.ForUpdate()
+}
+_, _ = q.Render(q.Dialect{Version: q.PG19}, q.Union(l, r))
+`, n)
+		default:
+			imports = "\tq \"github.com/noobmaisfier/qlx\"\n\t. \"github.com/noobmaisfier/qlx/fixture\"\n"
+			body = fmt.Sprintf(`
+p := q.NewParam[int64]()
+stmt := q.Select(Users.ID).From(Users).Where(Users.ID.EqX(p))
+_, _ = q.Render(q.Dialect{Version: q.PG19}, q.CopyQueryOut(stmt))
+_, _ = q.Render(q.Dialect{Version: q.PG19}, q.Prepare(%q, stmt, q.Declare(p, q.PgInt8)))
+`, ident)
 		}
 
 		src := "package fuzzpkg\nimport (\n" + imports + ")\nfunc F() {\n" + body + "\n}\n"

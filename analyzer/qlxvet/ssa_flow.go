@@ -64,8 +64,12 @@ type BuilderState struct {
 }
 
 type ssaTracker struct {
-	c    *checker
-	memo map[ssa.Value]BuilderState
+	c              *checker
+	memo           map[ssa.Value]BuilderState
+	localSummaries map[*ssa.Function]BuilderState
+	visitingFn     map[*ssa.Function]bool
+	instrIdx       map[*ssa.BasicBlock]map[ssa.Instruction]int
+	reach          map[*ssa.BasicBlock]map[*ssa.BasicBlock]bool
 }
 
 func (c *checker) runSSAFlow() {
@@ -81,15 +85,123 @@ func (c *checker) runSSAFlow() {
 		}
 	}
 	st := &ssaTracker{
-		c:    c,
-		memo: map[ssa.Value]BuilderState{},
+		c:              c,
+		memo:           map[ssa.Value]BuilderState{},
+		localSummaries: map[*ssa.Function]BuilderState{},
+		visitingFn:     map[*ssa.Function]bool{},
+		instrIdx:       map[*ssa.BasicBlock]map[ssa.Instruction]int{},
+		reach:          map[*ssa.BasicBlock]map[*ssa.BasicBlock]bool{},
 	}
+	st.computeLocalSummaries(ssaRes.SrcFuncs)
+	st.memo = map[ssa.Value]BuilderState{}
 	for _, fn := range ssaRes.SrcFuncs {
 		if fn == nil || len(fn.Blocks) == 0 {
 			continue
 		}
 		st.checkFunc(fn)
 	}
+}
+
+func funcReturnsQuery(fn *ssa.Function) (int, bool) {
+	if fn == nil || fn.Signature == nil || fn.Signature.Results() == nil {
+		return 0, false
+	}
+	n := fn.Signature.Results().Len()
+	if n < 1 || n > 2 {
+		return 0, false
+	}
+	if !isQueryType(fn.Signature.Results().At(0).Type()) {
+		return 0, false
+	}
+	return n, true
+}
+
+func (t *ssaTracker) computeLocalSummaries(funcs []*ssa.Function) {
+	var candidates []*ssa.Function
+	for _, fn := range funcs {
+		if fn == nil || len(fn.Blocks) == 0 {
+			continue
+		}
+		if _, ok := funcReturnsQuery(fn); ok {
+			candidates = append(candidates, fn)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	// Bounded fixed-point passes so callers benefit from callee summaries in any order.
+	for pass := 0; pass < 3; pass++ {
+		changed := false
+		t.memo = map[ssa.Value]BuilderState{}
+		for _, fn := range candidates {
+			nRes, _ := funcReturnsQuery(fn)
+			t.visitingFn[fn] = true
+			var retStates []BuilderState
+			opaque := false
+			for _, blk := range fn.Blocks {
+				for _, instr := range blk.Instrs {
+					ret, ok := instr.(*ssa.Return)
+					if !ok || len(ret.Results) != nRes {
+						continue
+					}
+					if nRes == 2 && !isNilSSAVal(ret.Results[1]) {
+						// Error return branch: ignore zero query value.
+						if isZeroQuerySSAVal(ret.Results[0]) {
+							continue
+						}
+					}
+					rs := t.evalRoot(ret.Results[0])
+					if !rs.Known && rs.May == 0 && !rs.ConflictV028 {
+						opaque = true
+					}
+					retStates = append(retStates, rs)
+				}
+			}
+			delete(t.visitingFn, fn)
+			if len(retStates) == 0 {
+				continue
+			}
+			sum := joinStates(retStates)
+			if opaque {
+				sum.Known = false
+				sum.Must = 0
+			}
+			if !sum.Known && sum.May == 0 && !sum.ConflictV028 {
+				continue
+			}
+			if prev, exists := t.localSummaries[fn]; !exists || prev != sum {
+				t.localSummaries[fn] = sum
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+func isNilSSAVal(v ssa.Value) bool {
+	if c, ok := v.(*ssa.Const); ok {
+		return c.IsNil()
+	}
+	return false
+}
+
+func isZeroQuerySSAVal(v ssa.Value) bool {
+	if c, ok := v.(*ssa.Const); ok {
+		return c.Value == nil
+	}
+	if un, ok := v.(*ssa.UnOp); ok && un.Op == token.MUL {
+		if alloc, ok := un.X.(*ssa.Alloc); ok && alloc.Referrers() != nil {
+			for _, r := range *alloc.Referrers() {
+				if _, isStore := r.(*ssa.Store); isStore {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func calleePkgAndName(callee *ssa.Function) (pkgPath, name string, fnObj *types.Func, ok bool) {
@@ -141,7 +253,7 @@ func sinkQueryArg(cc *ssa.CallCommon, pkgPath, fnName string) (ssa.Value, string
 	switch {
 	case pkgPath == qlxPath:
 		switch fnName {
-		case "Render", "SQL", "Prepare", "Register", "Tagged":
+		case "Render", "SQL", "Resolve", "Prepare", "Register", "Tagged":
 			if len(cc.Args) >= 2 {
 				return cc.Args[1], fnName, true
 			}
@@ -398,10 +510,10 @@ func (t *ssaTracker) evalLoad(ptr ssa.Value, load *ssa.UnOp, visiting map[ssa.Va
 			if !ok || s.Addr != p {
 				continue
 			}
-			if !storeReachesLoad(s, load) {
+			if !t.storeReachesLoad(s, load) {
 				continue
 			}
-			if !storeDominatesLoad(s, load) {
+			if !t.storeDominatesLoad(s, load) {
 				allDominate = false
 			}
 			if visiting[s.Val] {
@@ -422,61 +534,153 @@ func (t *ssaTracker) evalLoad(ptr ssa.Value, load *ssa.UnOp, visiting map[ssa.Va
 			}
 			return st, hitCycle
 		}
+	case *ssa.FieldAddr:
+		return t.evalFieldLoad(p.X, p.Field, load, visiting, cycleMemo)
 	}
 	return BuilderState{Known: false}, false
 }
 
-func storeDominatesLoad(s *ssa.Store, load *ssa.UnOp) bool {
-	sb, lb := s.Block(), load.Block()
-	if sb == nil || lb == nil {
-		return false
+func (t *ssaTracker) evalFieldLoad(structPtr ssa.Value, field int, load *ssa.UnOp, visiting map[ssa.Value]bool, cycleMemo map[ssa.Value]BuilderState) (BuilderState, bool) {
+	if structPtr == nil || visiting[structPtr] {
+		return BuilderState{Known: false}, structPtr != nil
 	}
-	if sb == lb {
-		return instrIndex(sb, s) < instrIndex(lb, load)
+	visiting[structPtr] = true
+	defer delete(visiting, structPtr)
+	baseRefs := structPtr.Referrers()
+	if baseRefs == nil {
+		return BuilderState{Known: false}, false
 	}
-	return sb.Dominates(lb)
-}
-
-func storeReachesLoad(s *ssa.Store, load *ssa.UnOp) bool {
-	sb, lb := s.Block(), load.Block()
-	if sb == nil || lb == nil {
-		return false
-	}
-	if sb == lb && instrIndex(sb, s) < instrIndex(lb, load) {
-		return true
-	}
-	if sb == lb {
-		// Store comes after load in the same block: only reaches via a back-edge.
-		return canReachBlock(sb.Succs, lb)
-	}
-	return canReachBlock([]*ssa.BasicBlock{sb}, lb)
-}
-
-func instrIndex(b *ssa.BasicBlock, target ssa.Instruction) int {
-	for i, ins := range b.Instrs {
-		if ins == target {
-			return i
+	var stores []BuilderState
+	allDominate := true
+	escaped := false
+	hitCycle := false
+	for _, ref := range *baseRefs {
+		switch r := ref.(type) {
+		case *ssa.FieldAddr:
+			if r.Field != field || r.Referrers() == nil {
+				continue
+			}
+			for _, instr := range *r.Referrers() {
+				s, ok := instr.(*ssa.Store)
+				if !ok || s.Addr != r {
+					continue
+				}
+				if !t.storeReachesLoad(s, load) {
+					continue
+				}
+				if !t.storeDominatesLoad(s, load) {
+					allDominate = false
+				}
+				if visiting[s.Val] {
+					hitCycle = true
+					continue
+				}
+				es, hc := t.evalWithCycles(s.Val, visiting, cycleMemo)
+				if hc {
+					hitCycle = true
+				}
+				stores = append(stores, es)
+			}
+		case *ssa.Store:
+			if r.Addr == structPtr {
+				// Whole-struct copy such as `h := queryHolder{base: q}` emits
+				// `*h = *complit` in Go SSA.
+				if !t.storeReachesLoad(r, load) {
+					continue
+				}
+				if !t.storeDominatesLoad(r, load) {
+					allDominate = false
+				}
+				if un, ok := r.Val.(*ssa.UnOp); ok && un.Op == token.MUL {
+					es, hc := t.evalFieldLoad(un.X, field, un, visiting, cycleMemo)
+					if hc {
+						hitCycle = true
+					}
+					if es.Known || es.May != 0 || es.ConflictV028 {
+						stores = append(stores, es)
+					}
+				}
+			} else if r.Val == structPtr {
+				escaped = true
+			}
+		case *ssa.Call:
+			escaped = true
 		}
+	}
+	if len(stores) > 0 {
+		st := joinStates(stores)
+		if escaped || !allDominate || len(stores) > 1 {
+			st.Known = false
+			st.Must = 0
+		}
+		return st, hitCycle
+	}
+	return BuilderState{Known: false}, hitCycle
+}
+
+func (t *ssaTracker) blockInstrIndex(b *ssa.BasicBlock, target ssa.Instruction) int {
+	m, ok := t.instrIdx[b]
+	if !ok {
+		m = make(map[ssa.Instruction]int, len(b.Instrs))
+		for i, ins := range b.Instrs {
+			m[ins] = i
+		}
+		t.instrIdx[b] = m
+	}
+	if idx, ok := m[target]; ok {
+		return idx
 	}
 	return -1
 }
 
-func canReachBlock(starts []*ssa.BasicBlock, target *ssa.BasicBlock) bool {
+func (t *ssaTracker) reachableFrom(start *ssa.BasicBlock) map[*ssa.BasicBlock]bool {
+	if cached, ok := t.reach[start]; ok {
+		return cached
+	}
 	seen := map[*ssa.BasicBlock]bool{}
-	queue := append([]*ssa.BasicBlock(nil), starts...)
+	queue := []*ssa.BasicBlock{start}
 	for len(queue) > 0 {
 		b := queue[0]
 		queue = queue[1:]
 		if b == nil || seen[b] {
 			continue
 		}
-		if b == target {
-			return true
-		}
 		seen[b] = true
 		queue = append(queue, b.Succs...)
 	}
-	return false
+	t.reach[start] = seen
+	return seen
+}
+
+func (t *ssaTracker) storeDominatesLoad(s *ssa.Store, load *ssa.UnOp) bool {
+	sb, lb := s.Block(), load.Block()
+	if sb == nil || lb == nil {
+		return false
+	}
+	if sb == lb {
+		return t.blockInstrIndex(sb, s) < t.blockInstrIndex(lb, load)
+	}
+	return sb.Dominates(lb)
+}
+
+func (t *ssaTracker) storeReachesLoad(s *ssa.Store, load *ssa.UnOp) bool {
+	sb, lb := s.Block(), load.Block()
+	if sb == nil || lb == nil {
+		return false
+	}
+	if sb == lb {
+		if t.blockInstrIndex(sb, s) < t.blockInstrIndex(lb, load) {
+			return true
+		}
+		// Store comes after load in the same block: only reaches via a back-edge.
+		for _, succ := range sb.Succs {
+			if t.reachableFrom(succ)[lb] {
+				return true
+			}
+		}
+		return false
+	}
+	return t.reachableFrom(sb)[lb]
 }
 
 func (t *ssaTracker) evalCall(call *ssa.Call, visiting map[ssa.Value]bool, cycleMemo map[ssa.Value]BuilderState) (BuilderState, bool) {
@@ -573,6 +777,24 @@ func (t *ssaTracker) evalCall(call *ssa.Call, visiting map[ssa.Value]bool, cycle
 		}
 	}
 
+	// Intra-package helper function summary (covers unexported / branching helpers).
+	if callee := call.Call.StaticCallee(); callee != nil && !t.visitingFn[callee] {
+		if ls, ok := t.localSummaries[callee]; ok {
+			if ls.Origin == token.NoPos {
+				ls.Origin = call.Pos()
+			}
+			return ls, false
+		}
+		if orig := callee.Origin(); orig != nil && !t.visitingFn[orig] {
+			if ls, ok := t.localSummaries[orig]; ok {
+				if ls.Origin == token.NoPos {
+					ls.Origin = call.Pos()
+				}
+				return ls, false
+			}
+		}
+	}
+
 	// Cross-package or helper function returning a SelectFact or QueryFact.
 	if fnObj != nil {
 		if qf, ok := t.c.lookupCrossPkgQueryFact(fnObj); ok {
@@ -583,20 +805,29 @@ func (t *ssaTracker) evalCall(call *ssa.Call, visiting map[ssa.Value]bool, cycle
 }
 
 func (t *ssaTracker) callArgClauses(args []ssa.Value) ClauseMask {
-	// Detect aggregate or window arguments passed inside Select(...).
+	// Detect aggregate (AggExpr/OrderedAgg) or window (WinExpr) arguments
+	// passed inside Select(...), including expressions wrapped with .As(...),
+	// predicates, or other non-query operators.
 	var m ClauseMask
+	seen := map[ssa.Value]bool{}
 	for _, a := range args {
 		s, ok := a.(*ssa.Slice)
 		if !ok {
 			continue
 		}
-		refs := s.Referrers()
+		// In Go SSA, variadic arguments are stored into the backing array s.X
+		// (an *ssa.Alloc), then sliced via `slice s.X[:]`.
+		target := s.X
+		if target == nil || target.Referrers() == nil {
+			target = s
+		}
+		refs := target.Referrers()
 		if refs == nil {
 			continue
 		}
 		for _, r := range *refs {
 			ia, ok := r.(*ssa.IndexAddr)
-			if !ok || ia.X != s || ia.Referrers() == nil {
+			if !ok || ia.X != target || ia.Referrers() == nil {
 				continue
 			}
 			for _, ir := range *ia.Referrers() {
@@ -604,17 +835,64 @@ func (t *ssaTracker) callArgClauses(args []ssa.Value) ClauseMask {
 				if !ok || st.Addr != ia || st.Val == nil {
 					continue
 				}
-				tn := st.Val.Type().String()
-				switch {
-				case strings.Contains(tn, ".AggExpr["):
-					m |= ClAgg
-				case strings.Contains(tn, ".WinExpr["):
-					m |= ClWindow
-				}
+				m |= aggWinMaskOfSSA(st.Val, seen)
 			}
 		}
 	}
 	return m
+}
+
+func aggWinMaskOfSSA(v ssa.Value, seen map[ssa.Value]bool) ClauseMask {
+	if v == nil || seen[v] {
+		return 0
+	}
+	seen[v] = true
+	if typ := v.Type(); typ != nil {
+		switch {
+		case isNamed(typ, "WinExpr"):
+			return ClWindow
+		case isAggType(typ):
+			return ClAgg
+		}
+		tn := typ.String()
+		switch {
+		case strings.Contains(tn, ".WinExpr["):
+			return ClWindow
+		case strings.Contains(tn, ".AggExpr["), strings.Contains(tn, ".OrderedAgg["):
+			return ClAgg
+		}
+	}
+	switch x := v.(type) {
+	case *ssa.MakeInterface:
+		return aggWinMaskOfSSA(x.X, seen)
+	case *ssa.ChangeType:
+		return aggWinMaskOfSSA(x.X, seen)
+	case *ssa.Call:
+		pkgPath, name, _, ok := calleePkgAndName(x.Call.StaticCallee())
+		if !ok {
+			return 0
+		}
+		if pkgPath == qlxPath {
+			switch name {
+			case "Over":
+				return ClWindow
+			case "Select", "SelectExists", "Scalar", "ScalarN", "Exists", "ArrayFromQuery",
+				"Subquery", "Lateral", "InSelect", "NotInSelect", "AnySelect", "AllSelect":
+				// Nested query has its own SELECT/FROM/locking scope.
+				return 0
+			}
+		}
+		var m ClauseMask
+		for _, a := range x.Call.Args {
+			m |= aggWinMaskOfSSA(a, seen)
+		}
+		return m
+	case *ssa.BinOp:
+		return aggWinMaskOfSSA(x.X, seen) | aggWinMaskOfSSA(x.Y, seen)
+	case *ssa.UnOp:
+		return aggWinMaskOfSSA(x.X, seen)
+	}
+	return 0
 }
 
 func stateFromQueryFact(qf *QueryFact, pos token.Pos) BuilderState {

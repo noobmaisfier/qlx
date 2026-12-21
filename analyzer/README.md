@@ -47,7 +47,7 @@ func (p *plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 | V001 | a builder result is discarded (builders are immutable) |
 | V002 | `UPDATE`/`DELETE` handed on with neither `Where` nor `All` |
 | V003 | `Register` name is not a constant, or is duplicated |
-| V004 | the result or error of `SQL`/`Render` is discarded |
+| V004 | the result or error of `SQL`/`Render`/`Resolve` is discarded |
 | V005 | `Register` inside a function body |
 | V006 | a column of a table outside the query's `FROM`/`JOIN`/`USING` |
 | V007 | an aggregate mixed with bare columns and no `GroupBy` |
@@ -112,8 +112,9 @@ to carry generated table metadata (`TableFact`), PostgreSQL version ranges
 across packages; it never connects to a database.
 
 In addition to syntactic builder-chain rules, a `buildssa` May/Must dataflow pass
-follows query builders stored in local variables and merged across `if`/`else`
-branches into execution sinks (`qlx.Render`, `SQL`, `pgxexec.*`, `qpage.Window.Apply`).
+follows query builders stored in local variables, struct fields, and unexported
+helpers—and merged across `if`/`else` branches—into execution sinks
+(`qlx.Render`, `SQL`, `Resolve`, `pgxexec.*`, `qpage.Window.Apply`).
 Missing-clause checks (`V002`/`V012`) only report on variables when required clauses
 are absent across all incoming paths, keeping conditional branches free of false positives,
 while forbidden-clause checks (`V032`/`V028`) catch bugs introduced on any path.

@@ -299,7 +299,7 @@ func (c *checker) selectItemsExtra(e ast.Expr, depth int, extra []link) ([]item,
 					return c.selectItemsExtra(ret, depth+1, append(append([]link{}, links...), extra...))
 				}
 			}
-			if hf := c.anyCallee(root); hf != nil && hf.Pkg() != c.pass.Pkg {
+			if hf := c.anyCallee(root); hf != nil && hf.Pkg() != nil && hf.Pkg() != c.pass.Pkg {
 				var sf SelectFact
 				if c.pass.ImportObjectFact(hf.Origin(), &sf) {
 					// The fact carries the helper's own outer flags; the
