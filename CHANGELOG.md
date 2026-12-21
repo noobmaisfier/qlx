@@ -3,6 +3,38 @@
 Entries list user-visible changes. A **Breaking** line is a change that can make
 code that compiled, or produced a value, before behave differently.
 
+## v1.12.1 - 2026-12-21
+
+### Fixed
+
+- **Core query builder (`qlx`)**:
+  - `DescribeSQL`: fixed panic on empty tagged comment headers (`/* qlx: */ SELECT 1`).
+  - `JSONParse`: unconditionally gated with PostgreSQL 17 (`Requires PostgreSQL 17.`).
+  - `JSON_ARRAY` subquery now validates single-column output; `JSONObjectBuilder.Filter` and `JSONArrayBuilder.Filter` ignore invalid predicates; nested `JSON_OBJECTAGG`/`JSON_ARRAYAGG` and nested aggregates are rejected with `ErrShape`.
+  - `inline.go` / `sqljson.go`: handled infinite `qt.LocalTime` values via `IsInfinite()`, rendered empty `json.RawMessage`/`qt.RawJSON` as `'null'`, and formatted `float32` literals with 32-bit precision.
+  - `JSONExpr.Path`/`PathText`: normalized nil/empty key slices to non-nil `[]string{}`.
+  - `Pretty`: ordered `ON CONFLICT` before `ON` clause keyword matching.
+- **Execution & observability (`pgxexec`, `otelqlx`)**:
+  - `pgxexec`: matched `qt.Null[T]` element types in `tryWrapIntervalEncode`/`unwrapQTValue` to avoid poisoning pgx's encode plan cache.
+  - `pgxexec`: wrapped `observed.Query` rows so observers run once on `Close()` with `rows.Err()` and full streaming duration.
+  - `pgxexec`: skipped `nil` tracers and callbacks in `Tracers.TraceQuery`; cloned `channels` and guarded `UNLISTEN *` in `ListenChan`; refused binary SQL `NULL` into non-nullable scalar destinations in `refusedScan.Scan`.
+- **Value types & JSON (`qt`, `qjson`, `qjson/validator`, `internal/pgtext`)**:
+  - `qt`: handled `qt.Char` in `Null[T].Value()` as empty/single-byte string; rejected trailing commas in `qt.Hstore.Scan`.
+  - `internal/pgtext`: formatted BC `time.Time` values with `" BC"` suffix and handled `qt.Char` without adding `driver.Valuer`.
+  - `qjson`: initialized unexported embedded struct pointers in `errorField`; documented `provided` behavior inside `dive` slice/map containers on `Opt[Null[T]]` in `qjson/validator`.
+- **Codegen, `pgcat` & internal tooling**:
+  - `internal/pgcat`: double-quoted extension names in `CREATE EXTENSION IF NOT EXISTS` (fixes `uuid-ossp`), added operand type imports to `taken` to avoid parameter shadowing, and checked `Columns`/`Cols` collisions on rename.
+  - `internal/codegen`: recorded assignment expression qualifiers in `emitInsert`.
+  - `internal/miniyaml`: opened double-quoted scalar state in `stripComment` only at token boundaries.
+  - `internal/pgtool`: escaped single quotes in ephemeral socket path for `pg_ctl -o`.
+- **`qlxvet` static analyzer (`analyzer`)**:
+  - Fixed SSA variadic arg tracking (`callArgClauses`), struct-field/whole-struct copy literal tracking (`evalFieldLoad`), and added intra-package bottom-up summaries for unexported helpers returning `Q` / `(Q, error)`.
+  - Added `qlx.Resolve` to `V004` and SSA sinks; handled stacked comment-only `//qlx:ignore` lines without overwriting.
+  - Added `SuggestedFix` for `V015` (missing `Analyze`), `V038` (missing `.InlineArgs()`), and `V040` (closest enum value via edit distance).
+  - Caught `Param` in struct fields in `checkNoParamInside`/`checkPrepare`; removed dead `ShapeCache` and `GroupByAll` references; added table parity tests (`TestEnumAndOptionTablesMatchQLX`) and expanded fuzz modes.
+- **Documentation**:
+  - Updated `llms-full.txt` (fingerprint format `v6`, `JSONParse` PG 17 gate, aggregate nesting, `qjson/validator` `dive,provided` note, `qlxvet` `V004`/`Resolve`/`SuggestedFixes`/stacked ignores/SSA flow), `README.md`, and `site/*` for `v1.12.1`.
+
 ## v1.12.0 - 2026-12-15
 
 ### Added

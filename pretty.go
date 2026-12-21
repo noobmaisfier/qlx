@@ -269,4 +269,3 @@ func clauseAt(s string, i int) string {
 	}
 	return ""
 }
-

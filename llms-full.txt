@@ -40,7 +40,7 @@ qlx sql2go   # Converts SQL text to QLX Go code (-e "SQL", -q, -pkg; requires -t
 qlx regress  # Maintainer tool: translates PostgreSQL regression SQL and tracks outcomes (-tags sql2go)
 ```
 > Note: `qlx vet` was removed (exits with code 2). Run `qlxvet` directly via `go vet -vettool=$(which qlxvet) ./...`.
-> Schema locks carry a fingerprint format version (current: v4, covering every column's full type graph, collation, nullability, default, identity and generation, the base-column facts a view depends on, relation kind and view updatability, and primary/unique/foreign-key/exclusion constraints including actions, `ON DELETE SET NULL` column lists, PERIOD, NULLS NOT DISTINCT, and check-constraint names/columns/validated state). Any older lock (v1/v2/v3) is refused by `gen`/`check`/`verify`/`doctor` with an explicit upgrade message: regenerate once with a plain `qlx gen` against your database or migrations (`-from-lock` cannot upgrade a lock). A lock newer than the binary is refused too. Already-generated binaries keep working with their embedded fingerprints until regenerated. `qlx sql2go` emits `q.MinN`/`q.MaxN` for nullable-column `min`/`max`, canonicalizes integer literals (leading zeros are not preserved), translates `JOIN ... USING` (`JoinBuilder.Using`) and `NATURAL [LEFT|RIGHT|FULL] JOIN` (`Natural*Join`), merges columns for `SELECT *` and unqualified column lookups on `INNER`/`LEFT`/`RIGHT`, and explicitly refuses `*` or unqualified merged columns on `FULL JOIN USING`/`NATURAL`.
+> Schema locks carry a fingerprint format version (current: v6, covering every column's full type graph, collation, nullability, default, identity and generation, the base-column facts a view depends on, relation kind and view updatability, and primary/unique/foreign-key/exclusion constraints including actions, `ON DELETE SET NULL` column lists, PERIOD, NULLS NOT DISTINCT, and check-constraint names/columns/validated state). Any older lock (v1–v5) is refused by `gen`/`check`/`verify`/`doctor` with an explicit upgrade message: regenerate once with a plain `qlx gen` against your database or migrations (`-from-lock` cannot upgrade a lock). A lock newer than the binary is refused too. Already-generated binaries keep working with their embedded fingerprints until regenerated. `qlx sql2go` emits `q.MinN`/`q.MaxN` for nullable-column `min`/`max`, canonicalizes integer literals (leading zeros are not preserved), translates `JOIN ... USING` (`JoinBuilder.Using`) and `NATURAL [LEFT|RIGHT|FULL] JOIN` (`Natural*Join`), merges columns for `SELECT *` and unqualified column lookups on `INNER`/`LEFT`/`RIGHT`, and explicitly refuses `*` or unqualified merged columns on `FULL JOIN USING`/`NATURAL`.
 
 ### 2.2 `qlx.yaml` Reference (`qlx.yaml`, `qlx.yml`, or `qlx.json`)
 
@@ -483,7 +483,7 @@ if err := v.Validate(dto); err != nil {
 ```
 
 #### Special QLX Validation Rules & Tag Pitfalls
-- `provided`: Checks that an `Opt[T]` was explicitly present in the JSON body (even if set to `null`).
+- `provided`: Checks that an `Opt[T]` was explicitly present in the JSON body (even if set to `null`). Note: inside slice/map containers (`validate:"dive,provided"`), `go-playground/validator` does not expose the element index/key, so an explicit `null` inside `Opt[Null[T]]` falls back to `hasValue` and is rejected.
 - `notnull`: Checks that a `Null[T]` is not SQL NULL.
 - `nonzero`: Checks that types like `qt.Date`, `qt.ID`, `qt.Timestamptz`, or `qt.Range` are not their zero-value struct. (Standard `required` evaluates the struct header and falsely passes zero-value structs!)
 - `omitnil` (built into `validator/v10`): Unset `Opt[T]` and NULL `Null[T]` unwrap to a typed `nil` pointer, so `omitnil` skips absent/null values **without** skipping `""`, `0`, or `false`.
@@ -769,7 +769,8 @@ q.Select(Users.Email).From(Users).Where(
   - `q.GenerateSeries(start, stop)`, `q.GenerateSeriesStep(start, stop, step)`, `q.GenerateSeriesTime(start, stop, intervalStep)`
   - `q.JSONBArrayElements(doc)`, `q.JSONBEach(doc)`, `q.StringToTable(s, delim)`
 - **SQL/JSON Constructors & Query Functions**:
-  - `q.JSONObject(q.JSONKV(...)...)`, `q.JSONObjectAgg(...)`, `q.JSONArray(...)`, `q.JSONArrayFrom(subq)`, `q.JSONArrayAgg(v)`, `q.JSONScalar(v)`, `q.IsJSON(...)`, `q.JSONParse(...)`, `q.JSONSerialize(...)`
+  - `q.JSONObject(q.JSONKV(...)...)`, `q.JSONObjectAgg(...)`, `q.JSONArray(...)`, `q.JSONArrayFrom(subq)`, `q.JSONArrayAgg(v)`, `q.JSONScalar(v)`, `q.IsJSON(...)`, `q.JSONParse(...)` (PG 17), `q.JSONSerialize(...)`
+  - Aggregates (`q.Count`, `q.Sum*`, `q.JSONObjectAgg`, `q.JSONArrayAgg`, etc.) cannot be nested directly inside another aggregate (`qlx.ErrShape`); use a subquery instead.
   - `q.JSONExists(doc, path)`, `q.JSONValue(doc, path, asType)`, `q.JSONQuery(doc, path)`, `q.JSONTable(doc, path, alias, cols...)` (`Pass`, `JSONColOrdinality`, `JSONColValue`, `JSONColExists`, `JSONColQuery`, `JSONColNested`)
 - **SQL/XML**:
   - `q.XMLElement`, `q.XMLAttribute`, `q.XMLConcat`, `q.XMLForest`, `q.XMLParse`, `q.XMLPI`, `q.XMLRoot`, `q.XMLSerialize`, `q.XMLExists`, `q.IsDocument`, `q.XMLTable`
@@ -1019,10 +1020,36 @@ Run as a `go vet` tool (`go install github.com/noobmaisfier/qlx/analyzer/cmd/qlx
 ```bash
 go vet -vettool=$(which qlxvet) -targets=16,17,18,19 ./...
 ```
-* Flags: `-targets` (default `18,19`, keep in sync with `qlx.yaml` `targets`), `-checks` (comma-separated rule filter, e.g. `all,-V031`), `-audit` (reports all `//qlx:ignore` suppressions with V011), `-unused-ignore` (reports stale ignores with V034).
-* Suppress a finding with a comment on the same or previous line: `//qlx:ignore <mandatory reason>` or scoped `//qlx:ignore V002,V006 <reason>` (missing reason triggers `V010`).
+* Flags: `-targets` (default `18,19`, keep in sync with `qlx.yaml` `targets`), `-checks` (comma-separated rule filter, e.g. `all,-V031`), `-audit` (reports all `//qlx:ignore` suppressions with V011), `-unused-ignore` (reports stale ignores with V034). Many findings include IDE `RelatedInformation` and safe `SuggestedFixes` (e.g. `V015`, `V038`, `V040`).
+* Suppress a finding with a comment on the same or previous line: `//qlx:ignore <mandatory reason>` or scoped `//qlx:ignore V002,V006 <reason>` (missing reason triggers `V010`). Stacked comment-only `//qlx:ignore` lines all apply to the statement below.
 * Key rule codes (`V001`–`V040`, `V027` retired):
-  - `V001` discarded immutable builder; `V002` `Update`/`DeleteFrom` without `Where`/`All`; `V003`/`V005` `Register` rules; `V004` discarded `SQL`/`Render`; `V006` out-of-scope column (including `SelectExists` with inner/outer scope distinction, correlated `Exists`/`Lateral`/`Scalar`/`InSelect`/`NotInSelect`/`AnySelect`/`AllSelect` assigned to variables or predicate slices without false positives, `pgxexec.Exists`, and `JoinBuilder.Using` vs `DeleteQuery`/`MergeQuery.Using`); `V007`/`V014` aggregate/GROUP BY mismatch (including `SumNumeric`/`AvgNumeric`); `V008` missing required INSERT columns (in `Row` and `RowValues`, including `RowValues` rows passed to `Values` or literal-slice `Chunks`, skipped when `RowValues` only feeds `UpdateQuery.SetPatch`); `V009` feature newer than `-targets`; `V012`/`V013` malformed/contradictory clauses (empty/`""`/duplicate literal columns in `JoinBuilder.Using`, no false-positive `V012` on `InsertInto(...)` passed to concrete `InsertQuery` parameters like `InsertMany`/`InsertManyReturning`/`Chunks`, `V013` if such a base already has rows or if `RowValues` uses `ToIf` outside `SetPatch` or multi-row inserts, and `SelectExists`/`InSelect`/`AnySelect`/`AllSelect` 1-column width checks); `V015` EXPLAIN option rules; `V018` result type `R` vs SELECT columns mismatch (count, order, names, Go types, nullability including `Natural*Join`; resolves `q.Select(cols.Select()...)` from `q.Cols(...)` and `q.SelectExists(...)`); `V019`/`V020` window rules; `V021`/`V022` table function / SQL-JSON rules; `V026` conflict target/assign table mismatch (including literal-slice `Chunks`); `V028` `FOR UPDATE/SHARE` with `DISTINCT`/`GROUP BY`/aggregates/windows; `V029` `DISTINCT` vs `ORDER BY`; `V030` `ToNull()` on non-nullable column; `V031` `qt.Opt[qt.Null[T]]` without `json:",omitzero"` (skips `qlx`-generated files); `V032` `OrderBy`/`Limit`/`Offset`/`FetchFirst` on `qpage` base `SELECT` (follows local variables, conditional SSA branches, and cross-package helpers via `SelectFact`/`QueryFact`); `V033` `qpage.Sorts` validation (`Tiebreak` or full-PK sort, non-struct/ambiguous/missing/mismatched row fields, non-plain-column/duplicate/nullable keys, selected sort columns in `Page`); `V034` unused `//qlx:ignore`; `V035` `MERGE` actions & DML `Old`/`New`/`Excluded` scope; `V036` CTE composition, DML CTE rules & recursive anchor/step checks; `V037` duplicate table/alias in scope; `V038` `COPY` direction/options/`InlineArgs`/`Batch.Queue`; `V039` `Param`/`Prepare`/`Bind` checks; `V040` invalid enums, numeric bounds, zero literals, unhashable `Cache` keys, invalid identifiers, nullable `KeyAsc`/`KeyDesc`, `After(qt.None)`, and `nil` statements.
+  - `V001` discarded immutable builder;
+  - `V002` `Update`/`DeleteFrom` without `Where`/`All`;
+  - `V003`/`V005` `Register` rules;
+  - `V004` discarded `SQL`/`Render`/`Resolve`;
+  - `V006` out-of-scope column (including `SelectExists` with inner/outer scope distinction, correlated `Exists`/`Lateral`/`Scalar`/`InSelect`/`NotInSelect`/`AnySelect`/`AllSelect` assigned to variables or predicate slices without false positives, `pgxexec.Exists`, and `JoinBuilder.Using` vs `DeleteQuery`/`MergeQuery.Using`);
+  - `V007`/`V014` aggregate/GROUP BY mismatch (including `SumNumeric`/`AvgNumeric`);
+  - `V008` missing required INSERT columns (in `Row` and `RowValues`, including `RowValues` rows passed to `Values` or literal-slice `Chunks`, skipped when `RowValues` only feeds `UpdateQuery.SetPatch`);
+  - `V009` feature newer than `-targets`;
+  - `V012`/`V013` malformed/contradictory clauses (empty/`""`/duplicate literal columns in `JoinBuilder.Using`, no false-positive `V012` on `InsertInto(...)` passed to concrete `InsertQuery` parameters like `InsertMany`/`InsertManyReturning`/`Chunks`, `V013` if such a base already has rows or if `RowValues` uses `ToIf` outside `SetPatch` or multi-row inserts, and `SelectExists`/`InSelect`/`AnySelect`/`AllSelect` 1-column width checks);
+  - `V015` EXPLAIN option rules;
+  - `V018` result type `R` vs SELECT columns mismatch (count, order, names, Go types, nullability including `Natural*Join`; resolves `q.Select(cols.Select()...)` from `q.Cols(...)` and `q.SelectExists(...)`);
+  - `V019`/`V020` window rules;
+  - `V021`/`V022` table function / SQL-JSON rules;
+  - `V026` conflict target/assign table mismatch (including literal-slice `Chunks`);
+  - `V028` `FOR UPDATE/SHARE` with `DISTINCT`/`GROUP BY`/aggregates/windows;
+  - `V029` `DISTINCT` vs `ORDER BY`;
+  - `V030` `ToNull()` on non-nullable column;
+  - `V031` `qt.Opt[qt.Null[T]]` without `json:",omitzero"` (skips `qlx`-generated files);
+  - `V032` `OrderBy`/`Limit`/`Offset`/`FetchFirst` on `qpage` base `SELECT` (follows local variables, struct fields, unexported helpers, conditional SSA branches, and cross-package helpers via `SelectFact`/`QueryFact`);
+  - `V033` `qpage.Sorts` validation (`Tiebreak` or full-PK sort, non-struct/ambiguous/missing/mismatched row fields, non-plain-column/duplicate/nullable keys, selected sort columns in `Page`);
+  - `V034` unused `//qlx:ignore`;
+  - `V035` `MERGE` actions & DML `Old`/`New`/`Excluded` scope;
+  - `V036` CTE composition, DML CTE rules & recursive anchor/step checks;
+  - `V037` duplicate table/alias in scope;
+  - `V038` `COPY` direction/options/`InlineArgs`/`Batch.Queue`;
+  - `V039` `Param`/`Prepare`/`Bind` checks;
+  - `V040` invalid enums, numeric bounds, zero literals, unhashable `Cache` keys, invalid identifiers, nullable `KeyAsc`/`KeyDesc`, `After(qt.None)`, and `nil` statements.
 
 ---
 
